@@ -156,10 +156,12 @@ class Transaction(object):
         if not txn_time:
             txn_time = 0
         self.time = txn_time if isinstance(txn_time, int) else int(txn_time)
-        self.rid = rid
+        self.rid = rid if isinstance(rid, str) else ""
         self.transaction_signature = transaction_signature
         self.relationship = relationship
-        self.relationship_hash = relationship_hash
+        self.relationship_hash = (
+            relationship_hash if isinstance(relationship_hash, str) else ""
+        )
         self.public_key = public_key
         self.dh_public_key = dh_public_key if dh_public_key else ""
         self.fee = float(fee)
@@ -323,10 +325,20 @@ class Transaction(object):
         self.never_expire = never_expire
         self.private = private
         self.exact_match = exact_match
-        self.prerotated_key_hash = prerotated_key_hash
-        self.twice_prerotated_key_hash = twice_prerotated_key_hash
-        self.public_key_hash = public_key_hash
-        self.prev_public_key_hash = prev_public_key_hash
+        self.prerotated_key_hash = (
+            prerotated_key_hash if isinstance(prerotated_key_hash, str) else ""
+        )
+        self.twice_prerotated_key_hash = (
+            twice_prerotated_key_hash
+            if isinstance(twice_prerotated_key_hash, str)
+            else ""
+        )
+        self.public_key_hash = (
+            public_key_hash if isinstance(public_key_hash, str) else ""
+        )
+        self.prev_public_key_hash = (
+            prev_public_key_hash if isinstance(prev_public_key_hash, str) else ""
+        )
         self.spent_in_txn = spent_in_txn
 
     @classmethod
@@ -1202,6 +1214,9 @@ class Transaction(object):
 
     async def generate_hash(self):
         from yadacoin.contracts.base import Contract
+
+        if not isinstance(self.public_key, str) or not self.public_key:
+            raise InvalidTransactionException("transaction is missing public_key")
 
         inputs_concat = await self.get_input_hashes()
         outputs_concat = self.get_output_hashes()

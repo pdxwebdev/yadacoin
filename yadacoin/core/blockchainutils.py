@@ -829,6 +829,7 @@ class BlockChainUtils(object):
             "balance": float(balance),
             "max_transferable_value": float(self.floor_to_two_decimal_places(balance)),
             "selection_complete": complete,
+            "selection_max_utxos": max_utxos,
             "last_block_hash": latest_block.get("hash") if latest_block else None,
             "last_block_index": latest_block.get("index") if latest_block else None,
             "cache_time": time(),
@@ -1179,8 +1180,10 @@ class BlockChainUtils(object):
     async def tagged_kel_utxos(self, address, amount_needed=0, max_utxos=None):
         from yadacoin.core.keyeventlog import KeyEventLog
 
-        if max_utxos is None or max_utxos > CHAIN.MAX_INPUTS:
+        if max_utxos is None:
             max_utxos = CHAIN.MAX_INPUTS
+        else:
+            max_utxos = max(1, min(int(max_utxos), 100000))
         try:
             inception = await KeyEventLog.inception_for_address(address)
         except Exception:
@@ -2241,7 +2244,7 @@ class BlockChainUtils(object):
         self,
         address,
         amount_needed=0,
-        min_value=0,
+        min_value=None,
         max_utxos=None,
         from_index=None,
         _kel_expanded=False,
@@ -2260,8 +2263,15 @@ class BlockChainUtils(object):
         max_transferable are aggregated across every address in that KEL while
         balance is the full identity total from ``get_wallet_balance``.
         """
-        if max_utxos is None or max_utxos > CHAIN.MAX_INPUTS:
+        if max_utxos is None:
             max_utxos = CHAIN.MAX_INPUTS
+        else:
+            max_utxos = max(1, min(int(max_utxos), 100000))
+
+        if min_value is None:
+            effective_min = float(getattr(self.config, "balance_min_utxo", 0) or 0)
+        else:
+            effective_min = float(min_value)
 
         if not _kel_expanded:
             tagged = await self.tagged_kel_utxos(
@@ -2421,7 +2431,10 @@ class BlockChainUtils(object):
             at_input_cap = len(cached) >= max_utxos
             complete = bool(cache_doc.get("selection_complete"))
             covers = (not amount_needed) or cached_total >= float(amount_needed)
-            if covers or at_input_cap or complete:
+            cache_cap = cache_doc.get("selection_max_utxos")
+            cache_cap = int(cache_cap) if cache_cap is not None else CHAIN.MAX_INPUTS
+            limit_ok = max_utxos <= cache_cap
+            if limit_ok and (covers or at_input_cap or complete):
                 selectable = cached
                 cache_mode = "HIT"
             else:
@@ -2477,7 +2490,11 @@ class BlockChainUtils(object):
             # If cache was sparse and we still need more, pull fresh newest candidates.
             if len(unspent) < max_utxos:
                 extra, _ = await self._select_spendable_utxos(
-                    address, public_key, max_utxos, amount_needed=amount_needed
+                    address,
+                    public_key,
+                    max_utxos,
+                    amount_needed=amount_needed,
+                    min_value=effective_min,
                 )
                 seen = {u.get("id") for u in unspent}
                 for u in extra:
@@ -2515,7 +2532,7 @@ class BlockChainUtils(object):
                     to_index=from_index,
                     sort_time=-1,
                     limit=max_utxos * 50,
-                    min_value=float(getattr(self.config, "balance_min_utxo", 0) or 0),
+                    min_value=effective_min,
                     sort_by_value=True,
                 )
                 # Exclude mempool-spent before amount trim so under-collection
@@ -2534,7 +2551,11 @@ class BlockChainUtils(object):
                 # Do not early-stop on amount during chain select; mempool may
                 # remove large coins. Cache the chain UTXO set, then overlay.
                 selectable, _ = await self._select_spendable_utxos(
-                    address, public_key, max_utxos, amount_needed=0
+                    address,
+                    public_key,
+                    max_utxos,
+                    amount_needed=0,
+                    min_value=effective_min,
                 )
                 if latest_block:
                     await self._save_wallet_unspent_cache(

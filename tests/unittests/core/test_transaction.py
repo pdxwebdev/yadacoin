@@ -669,6 +669,13 @@ class TestTransactionPureMethods(AsyncTestCase):
         self.assertIsInstance(h, str)
         self.assertEqual(len(h), 64)
 
+    async def test_generate_hash_missing_public_key_raises(self):
+        """A transaction without public_key raises instead of a TypeError."""
+        txn = Transaction(public_key=None, txn_time=0)
+        txn.version = 5
+        with self.assertRaises(InvalidTransactionException):
+            await txn.generate_hash()
+
     async def test_generate_hash_with_node_announcement_relationship(self):
         """Lines 775-776: NodeAnnouncement relationship in generate_hash"""
         from yadacoin.core.nodeannouncement import NodeAnnouncement
