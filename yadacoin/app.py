@@ -80,7 +80,8 @@ from tornado.web import Application, StaticFileHandler
 import yadacoin.core.blockchainutils
 import yadacoin.core.config
 import yadacoin.core.transactionutils
-from yadacoin import version
+from yadacoin import version, version_str
+from yadacoin.core import console as node_console
 from yadacoin.core.block import Block
 from yadacoin.core.blockchain import Blockchain
 from yadacoin.core.chain import CHAIN
@@ -923,18 +924,21 @@ class NodeApplication(Application):
     def configure_logging(self):
         # tornado.log.enable_pretty_logging()
         self.config.app_log = logging.getLogger("tornado.application")
-        tornado.log.enable_pretty_logging(logger=self.config.app_log)
-        for handler in self.config.app_log.handlers:
-            # Only the console (pretty) handler uses the peer-aware prefix; the
-            # rotating file handler keeps its own one-line format.
-            if isinstance(handler, logging.StreamHandler) and not isinstance(
-                handler, RotatingFileHandler
-            ):
-                handler.setFormatter(
-                    PeerLogFormatter(
-                        datefmt=tornado.log.LogFormatter.DEFAULT_DATE_FORMAT
+        if node_console.console_enabled():
+            self.config.app_log.addHandler(node_console.NodeConsoleHandler())
+        else:
+            tornado.log.enable_pretty_logging(logger=self.config.app_log)
+            for handler in self.config.app_log.handlers:
+                # Only the console (pretty) handler uses the peer-aware prefix; the
+                # rotating file handler keeps its own one-line format.
+                if isinstance(handler, logging.StreamHandler) and not isinstance(
+                    handler, RotatingFileHandler
+                ):
+                    handler.setFormatter(
+                        PeerLogFormatter(
+                            datefmt=tornado.log.LogFormatter.DEFAULT_DATE_FORMAT
+                        )
                     )
-                )
         self.config.app_log.addFilter(PeerContextFilter())
         logfile = path.abspath("yada_app.log")
         # Rotate log after reaching 512K, keep 5 old copies.
@@ -958,7 +962,10 @@ class NodeApplication(Application):
             ioloop.slow_callback_duration = asyncio_debug_duration
 
         self.access_log = logging.getLogger("tornado.access")
-        tornado.log.enable_pretty_logging()
+        if node_console.console_enabled():
+            self.access_log.addHandler(node_console.NodeConsoleHandler())
+        else:
+            tornado.log.enable_pretty_logging()
         logfile2 = path.abspath("yada_access.log")
         rotateHandler2 = RotatingFileHandler(logfile2, "a", 512 * 1024, 5)
         formatter2 = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
@@ -1057,6 +1064,21 @@ class NodeApplication(Application):
             self._node_services_started = True
         if MODES.POOL.value in self.config.modes and node_ready:
             self._pool_started = True
+        endpoint = None
+        if MODES.WEB.value in self.config.modes:
+            endpoint = "http://{}:{}".format(
+                self.config.serve_host, self.config.serve_port
+            )
+        node_console.milestone(
+            "NODE ONLINE",
+            [
+                ("version", version_str),
+                ("network", getattr(self.config, "network", "mainnet")),
+                ("modes", ", ".join(self.config.modes or [])),
+                ("p2p", "{}:{}".format(self.config.peer_host, self.config.peer_port)),
+            ]
+            + ([("api", endpoint)] if endpoint else []),
+        )
         self.init_ioloop_tail()
 
     def _start_node_periodics(self):
@@ -1654,53 +1676,12 @@ class NodeApplication(Application):
             url = "http://{}:{}/operator/setup?code={}".format(
                 host, self.config.serve_port, code
             )
-        reset = "\033[0m"
-        bold = "\033[1m"
-        lines = (
-            "██╗   ██╗ █████╗ ██████╗  █████╗  ██████╗ ██████╗ ██╗███╗   ██╗",
-            "╚██╗ ██╔╝██╔══██╗██╔══██╗██╔══██╗██╔════╝██╔═══██╗██║████╗  ██║",
-            " ╚████╔╝ ███████║██║  ██║███████║██║     ██║   ██║██║██╔██╗ ██║",
-            "  ╚██╔╝  ██╔══██║██║  ██║██╔══██║██║     ██║   ██║██║██║╚██╗██║",
-            "   ██║   ██║  ██║██████╔╝██║  ██║╚██████╗╚██████╔╝██║██║ ╚████║",
-            "   ╚═╝   ╚═╝  ╚═╝╚═════╝ ╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚═╝╚═╝  ╚═══╝",
+        node_console.print_banner(
+            version_str, getattr(self.config, "network", "mainnet")
         )
-        colors = (
-            "\033[38;5;39m",
-            "\033[38;5;45m",
-            "\033[38;5;51m",
-            "\033[38;5;50m",
-            "\033[38;5;48m",
-            "\033[38;5;46m",
+        node_console.operator_setup(
+            url, path.join(self._plugin_install_dir(), "operator")
         )
-        out = ["", ""]
-        for color, line in zip(colors, lines):
-            out.append("{}{}{}{}".format(bold, color, line, reset))
-        out.append("")
-        if url is not None:
-            out.append(
-                "{}{}  VISIT {}{}{} TO CONFIGURE YOUR NODE{}".format(
-                    bold,
-                    "\033[38;5;226m",
-                    "\033[1;97m",
-                    url,
-                    "\033[38;5;226m",
-                    reset,
-                )
-            )
-        else:
-            out.append(
-                "{}{}  OPERATOR SETUP UNAVAILABLE - operator plugin not installed{}".format(
-                    bold, "\033[38;5;196m", reset
-                )
-            )
-            out.append(
-                "  Install it in {} and restart the node.".format(
-                    path.join(self._plugin_install_dir(), "operator")
-                )
-            )
-        out.append("")
-        sys.stderr.write("\n".join(out) + "\n")
-        sys.stderr.flush()
 
     def init_http(self):
         self.config.app_log.info(
