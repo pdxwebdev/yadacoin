@@ -126,6 +126,42 @@ class MiningPool(object):
 
             item = self.config.processing_queues.nonce_queue.pop()
 
+    async def _record_share(self, miner, hash_value, nonce, job, index):
+        """Record a share if it meets the pool share target. Returns True if recorded."""
+        target = int(
+            "0x"
+            + (
+                f"0000000000000000000000000000000000000000000000000000000000000000"
+                + f"{hex(0x10000000000000001 // self.config.pool_diff)[2:64]}FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"[
+                    :64
+                ]
+            )[-64:],
+            16,
+        )
+        if index >= CHAIN.BLOCK_V5_FORK:
+            test_hash = int(Blockchain.little_hash(hash_value), 16)
+        else:
+            test_hash = int(hash_value, 16)
+
+        if test_hash < target:
+            await self.mongo.async_db.shares.update_one(
+                {"hash": hash_value},
+                {
+                    "$set": {
+                        "address": miner.address,
+                        "address_only": miner.address_only,
+                        "index": index,
+                        "hash": hash_value,
+                        "nonce": nonce,
+                        "weight": job.miner_diff,
+                        "time": int(time()),
+                    }
+                },
+                upsert=True,
+            )
+            return True
+        return False
+
     async def process_nonce(self, miner, nonce, job, body):
         await self.ensure_fresh_factory()
         if self.block_factory is None:
@@ -135,11 +171,14 @@ class MiningPool(object):
             return False
         nonce = nonce + job.extra_nonce
         header = self.block_factory.header
+        job_header = getattr(job, "header", None)
+        if not isinstance(job_header, str) or not job_header:
+            job_header = header
         self.config.app_log.debug(f"Extra Nonce for job {job.index}: {job.extra_nonce}")
         self.config.app_log.debug(f"Nonce for job {job.index}: {nonce}")
 
         hash1 = await self.block_factory.generate_hash_from_header(
-            job.index, header, nonce
+            job.index, job_header, nonce
         )
         if hash1 != body["params"]["result"]:
             self.app_log.warning(
@@ -148,6 +187,23 @@ class MiningPool(object):
                 )
             )
             return False
+
+        if job_header != header:
+            accepted = await self._record_share(
+                miner, hash1, nonce, job, int(job.index)
+            )
+            self.config.app_log.debug(
+                "Stale job header for index %s (job %s); recorded share=%s",
+                job.index,
+                job.id,
+                accepted,
+            )
+            return {
+                "accepted": accepted,
+                "hash": hash1,
+                "nonce": nonce,
+                "height": job.index,
+            }
 
         self.config.app_log.info(f"Hash1 for job {job.index}: {hash1}")
 
@@ -193,43 +249,9 @@ class MiningPool(object):
             )
             return False
 
-        accepted = False
-
-        target = int(
-            "0x"
-            + (
-                f"0000000000000000000000000000000000000000000000000000000000000000"
-                + f"{hex(0x10000000000000001 // self.config.pool_diff)[2:64]}FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"[
-                    :64
-                ]
-            )[-64:],
-            16,
+        accepted = await self._record_share(
+            miner, block_candidate.hash, nonce, job, block_candidate.index
         )
-
-        if block_candidate.index >= CHAIN.BLOCK_V5_FORK:
-            test_hash = int(Blockchain.little_hash(block_candidate.hash), 16)
-        else:
-            test_hash = int(hash1, 16)
-
-        if test_hash < target:
-            # submit share only now, not to slow down if we had a block
-            await self.mongo.async_db.shares.update_one(
-                {"hash": block_candidate.hash},
-                {
-                    "$set": {
-                        "address": miner.address,
-                        "address_only": miner.address_only,
-                        "index": block_candidate.index,
-                        "hash": block_candidate.hash,
-                        "nonce": nonce,
-                        "weight": job.miner_diff,
-                        "time": int(time()),
-                    }
-                },
-                upsert=True,
-            )
-
-            accepted = True
 
         if block_candidate.index >= CHAIN.BLOCK_V5_FORK:
             test_hash = int(Blockchain.little_hash(block_candidate.hash), 16)
@@ -551,6 +573,7 @@ class MiningPool(object):
             "extra_nonce": extra_nonce,
             "miner_diff": miner_diff,
             "algo": "rx/yada",
+            "header": header,
         }
         return await Job.from_dict(res)
 

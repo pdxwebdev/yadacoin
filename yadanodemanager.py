@@ -152,10 +152,31 @@ class YadaNodeManager:
             print(
                 f"New release available: {latest_tag} (was: {current_tag}). Updating..."
             )
-            subprocess.run(["git", "fetch", "origin", "--tags"])
-            subprocess.run(["git", "stash"])
-            subprocess.run(["git", "checkout", latest_tag])
-            subprocess.run(["git", "stash", "pop"])
+            fetched = subprocess.run(["git", "fetch", "origin", "--tags"])
+            if fetched.returncode != 0:
+                print("git fetch failed. Skipping update this cycle.")
+                return False
+            stashed = subprocess.run(["git", "stash"])
+            if stashed.returncode != 0:
+                print(
+                    "git stash failed (unresolved local changes). "
+                    "Skipping update until the checkout is fixed."
+                )
+                return False
+            checked_out = subprocess.run(["git", "checkout", latest_tag])
+            if checked_out.returncode != 0:
+                print(
+                    f"git checkout {latest_tag} failed. "
+                    "Skipping update until the checkout is fixed."
+                )
+                subprocess.run(["git", "stash", "pop"])
+                return False
+            popped = subprocess.run(["git", "stash", "pop"])
+            if popped.returncode != 0:
+                print(
+                    "Warning: git stash pop failed; local changes may need "
+                    "manual restore."
+                )
             self.ensure_compose_v2()
             return True
 

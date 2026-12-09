@@ -416,11 +416,39 @@ class TestProcessNonce(AsyncTestCase):
             r = await pool.process_nonce(miner, "n", job, body)
         self.assertIsNotNone(r)
 
+    async def test_stale_job_header_credits_share_without_block(self):
+        """A template rebuilt at the same height must not reject in-flight shares.
+
+        process_nonce must hash against the job's own header. A share for the
+        previous (stale) header is still valid work and must be recorded, but it
+        cannot be accepted as a block for the current template.
+        """
+        pool = _mk_pool()
+        live_header = '{"nonce": "{nonce}", "txn": "new"}'
+        job_header = '{"nonce": "{nonce}", "txn": "old"}'
+        bf = _mk_block_factory(
+            index=100, target=10**70, hash_value="00" * 32, header=live_header
+        )
+        pool.block_factory = bf
+        pool.config.pool_diff = 1
+        pool.mongo.async_db.shares.update_one = AsyncMock()
+        pool.accept_block = AsyncMock()
+        job = MagicMock(index=100, extra_nonce="x", miner_diff=1000, header=job_header)
+        body = {"params": {"result": bf.hash}}
+
+        r = await pool.process_nonce(
+            MagicMock(address="a", address_only="ao"), "n", job, body
+        )
+
+        bf.generate_hash_from_header.assert_awaited_once_with(100, job_header, "nx")
+        self.assertIsNotNone(r)
+        self.assertTrue(r["accepted"])
+        pool.mongo.async_db.shares.update_one.assert_awaited_once()
+        pool.accept_block.assert_not_called()
+
     async def test_header_mismatch_after_copy(self):
         pool = _mk_pool()
-        bf = _mk_block_factory(
-            index=100, target=10**70, hash_value="00", header="orig"
-        )
+        bf = _mk_block_factory(index=100, target=10**70, hash_value="00", header="orig")
         # make copy return a candidate with different header
         cand = _mk_block_factory(
             index=100, target=10**70, hash_value="00", header="changed"

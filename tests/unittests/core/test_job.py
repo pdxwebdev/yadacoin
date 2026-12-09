@@ -85,6 +85,24 @@ class TestJob(unittest.IsolatedAsyncioTestCase):
         d = job.to_dict()
         self.assertNotIn("peer_id", d)
 
+    async def test_header_captured_but_not_sent_to_miner(self):
+        job_data = {
+            "peer_id": "peer123",
+            "job_id": "job1",
+            "difficulty": 1,
+            "target": "ff",
+            "blob": "00",
+            "seed_hash": "sh",
+            "height": 1,
+            "extra_nonce": "en",
+            "miner_diff": 1,
+            "algo": "rx/0",
+            "header": '{"prev_hash": "abc", "nonce": "{nonce}"}',
+        }
+        job = await Job.from_dict(job_data)
+        self.assertEqual(job.header, job_data["header"])
+        self.assertNotIn("header", job.to_dict())
+
 
 if __name__ == "__main__":
     unittest.main(argv=["first-arg-is-ignored"], exit=False)

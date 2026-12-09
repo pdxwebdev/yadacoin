@@ -85,3 +85,98 @@ class PluginTagSyncTest(unittest.TestCase):
         checkouts = [cmd for cmd in commands if "checkout" in cmd]
         self.assertEqual(len(checkouts), 1)
         self.assertIn("v1.0.7", checkouts[0])
+
+
+class GitUpdateGuardTest(unittest.TestCase):
+    """A failed checkout must not be reported as an available update.
+
+    Reporting True makes the manager tear down the node, pull the image and
+    re-exec itself. If the checkout keeps failing (e.g. an unmerged path) the
+    timer resets on every re-exec, so the node is recreated in an endless loop
+    and the site goes offline.
+    """
+
+    def _manager(self):
+        manager = yadanodemanager.YadaNodeManager.__new__(
+            yadanodemanager.YadaNodeManager
+        )
+        manager.repo_path = "/tmp"
+        manager.ensure_compose_v2 = mock.MagicMock()
+        return manager
+
+    def _run_result(self, code):
+        return mock.Mock(returncode=code)
+
+    def test_failed_checkout_returns_false_and_does_not_compose(self):
+        manager = self._manager()
+        results = [
+            self._run_result(0),
+            self._run_result(0),
+            self._run_result(1),
+            self._run_result(0),
+        ]
+        with mock.patch.object(
+            manager, "get_latest_release_tag", return_value="v2.0.0"
+        ):
+            with mock.patch.object(yadanodemanager.os, "chdir"):
+                with mock.patch.object(
+                    yadanodemanager.subprocess,
+                    "check_output",
+                    return_value=b"v1.0.0\n",
+                ):
+                    with mock.patch.object(
+                        yadanodemanager.subprocess,
+                        "run",
+                        side_effect=results,
+                    ):
+                        self.assertFalse(manager.git_pull_latest())
+        manager.ensure_compose_v2.assert_not_called()
+
+    def test_failed_stash_returns_false(self):
+        manager = self._manager()
+        results = [self._run_result(0), self._run_result(1)]
+        with mock.patch.object(
+            manager, "get_latest_release_tag", return_value="v2.0.0"
+        ):
+            with mock.patch.object(yadanodemanager.os, "chdir"):
+                with mock.patch.object(
+                    yadanodemanager.subprocess,
+                    "check_output",
+                    return_value=b"v1.0.0\n",
+                ):
+                    with mock.patch.object(
+                        yadanodemanager.subprocess,
+                        "run",
+                        side_effect=results,
+                    ):
+                        self.assertFalse(manager.git_pull_latest())
+        manager.ensure_compose_v2.assert_not_called()
+
+    def test_successful_checkout_returns_true(self):
+        manager = self._manager()
+        results = [
+            self._run_result(0),
+            self._run_result(0),
+            self._run_result(0),
+            self._run_result(0),
+        ]
+        with mock.patch.object(
+            manager, "get_latest_release_tag", return_value="v2.0.0"
+        ):
+            with mock.patch.object(yadanodemanager.os, "chdir"):
+                with mock.patch.object(
+                    yadanodemanager.subprocess,
+                    "check_output",
+                    return_value=b"v1.0.0\n",
+                ):
+                    with mock.patch.object(
+                        yadanodemanager.subprocess,
+                        "run",
+                        side_effect=results,
+                    ):
+                        self.assertTrue(manager.git_pull_latest())
+        manager.ensure_compose_v2.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main(argv=["first-arg-is-ignored"], exit=False)
