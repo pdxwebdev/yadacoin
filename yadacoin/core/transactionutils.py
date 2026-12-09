@@ -683,6 +683,93 @@ class TU(object):  # Transaction Utilities
         config.last_mempool_clean = time.time()
 
     @classmethod
+    async def _onchain_kel_tip_pkh(cls, config, inception_pkh):
+        pipeline = [
+            {"$match": {"transactions.inception_public_key_hash": inception_pkh}},
+            {"$unwind": "$transactions"},
+            {"$match": {"transactions.inception_public_key_hash": inception_pkh}},
+            {"$sort": {"transactions.counter": -1}},
+            {"$limit": 1},
+            {"$project": {"_id": 0, "pkh": "$transactions.public_key_hash"}},
+        ]
+        rows = await config.mongo.async_db.blocks.aggregate(pipeline).to_list(
+            length=None
+        )
+        return rows[0].get("pkh") if rows else None
+
+    @classmethod
+    async def clean_unreachable_kel_mempool(cls, config, grace_seconds=3600):
+        """Remove KEL mempool entries that cannot be reached from the on-chain tip.
+
+        For each inception with counter-tagged mempool entries, an entry is
+        reachable when its prev_public_key_hash is the on-chain tip (or an
+        already-reachable mempool entry), or when it is a root (no prev, or a
+        recovery inception).  Entries that stay unreachable past the grace
+        period are moved to failed_transactions.  The grace period lets
+        out-of-order pairs arrive before their predecessor.
+        """
+        coll = config.mongo.async_db.miner_transactions
+        inceptions = await coll.distinct(
+            "inception_public_key_hash",
+            {
+                "inception_public_key_hash": {"$nin": [None, ""]},
+                "counter": {"$ne": None},
+            },
+        )
+        cutoff = time.time() - grace_seconds
+        removed = 0
+        for inception_pkh in inceptions:
+            entries = [
+                d
+                async for d in coll.find(
+                    {
+                        "inception_public_key_hash": inception_pkh,
+                        "counter": {"$ne": None},
+                    }
+                )
+            ]
+            if not entries:
+                continue
+            tip_pkh = await cls._onchain_kel_tip_pkh(config, inception_pkh)
+            reachable_pkhs = {tip_pkh} if tip_pkh else set()
+            reachable_sigs = set()
+            changed = True
+            while changed:
+                changed = False
+                for d in entries:
+                    sig = d.get("id")
+                    if sig in reachable_sigs:
+                        continue
+                    prev = d.get("prev_public_key_hash") or ""
+                    rel = d.get("relationship")
+                    root = not prev or (isinstance(rel, dict) and "recovers" in rel)
+                    if root or prev in reachable_pkhs:
+                        reachable_sigs.add(sig)
+                        if d.get("public_key_hash"):
+                            reachable_pkhs.add(d["public_key_hash"])
+                        changed = True
+            for d in entries:
+                if d.get("id") in reachable_sigs:
+                    continue
+                seen = d.get("time") or d.get("first_seen") or 0
+                if seen > cutoff:
+                    continue
+                await config.mongo.async_db.failed_transactions.insert_one(
+                    {
+                        "reason": "MempoolCleaner: unreachable KEL entry",
+                        "txn": d,
+                        "first_seen": d.get("first_seen") or d.get("time"),
+                    }
+                )
+                await coll.delete_many({"id": d.get("id")})
+                removed += 1
+        if removed:
+            config.app_log.info(
+                f"[CLEANER] Removed {removed} unreachable KEL mempool entries."
+            )
+        return removed
+
+    @classmethod
     async def clean_txn_tracking(cls, config):
         """
         Removes old transaction confirmations from `txn_tracking` that are older than 24 hours.

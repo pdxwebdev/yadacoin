@@ -109,7 +109,9 @@ class ReanchorTriplet:
     signer_private_key: str  # hex — key that signs the coinbase (Kn)
     signer_public_key: str  # hex — block / coinbase public key
     coinbase_prerotated: str  # address — coinbase's prerotated_key_hash (Kn+1)
-    coinbase_twice_prerotated: str  # address — coinbase's twice_prerotated_key_hash (Kn+2)
+    coinbase_twice_prerotated: (
+        str  # address — coinbase's twice_prerotated_key_hash (Kn+2)
+    )
     coinbase_public_key_hash: str  # address — coinbase's public_key_hash (Kn)
     coinbase_prev_public_key_hash: str  # address — coinbase's prev_public_key_hash
     coinbase_counter: object = None  # int | None — tip.counter + 1
@@ -904,12 +906,37 @@ class NodeKeyRotationManager:
             )
             latest = None
 
-        depth = (latest.counter + 1) if latest is not None else 0
         cur = self._k0
-        for _ in range(depth):
-            cur = derive_secure_path(
-                cur["private_key"], cur["chain_code"], second_factor
-            )
+        depth = 0
+        target = (
+            getattr(latest, "prerotated_key_hash", None) if latest is not None else None
+        )
+        if isinstance(target, str) and target:
+            while True:
+                cur = derive_secure_path(
+                    cur["private_key"], cur["chain_code"], second_factor
+                )
+                depth += 1
+                cur_addr = str(
+                    P2PKHBitcoinAddress.from_pubkey(
+                        _CoincurvePrivateKey(cur["private_key"]).public_key.format(
+                            compressed=True
+                        )
+                    )
+                )
+                if cur_addr == target:
+                    break
+                if depth >= DERIVE_TIP_SIGNER_MAX_STEPS:
+                    raise KelMiningRatchetNotReady(
+                        "cannot derive KEL anchor for tip prerotated={} "
+                        "after {} steps".format(target, depth)
+                    )
+        else:
+            depth = (latest.counter + 1) if latest is not None else 0
+            for _ in range(depth):
+                cur = derive_secure_path(
+                    cur["private_key"], cur["chain_code"], second_factor
+                )
         return cur, depth
 
     async def _active_peer_branch_bridge(self, identity_announcement: str):
@@ -1485,6 +1512,23 @@ class NodeKeyRotationManager:
             # Confirming.public_key_hash == unconfirmed.prerotated_key_hash, so
             # an $or filter would replace the BranchAnnouncement with the
             # confirming sibling and drop the on-chain commit from the mempool.
+            if (
+                latest_kel is not None
+                and isinstance(getattr(latest_kel, "prerotated_key_hash", None), str)
+                and (
+                    kn_address != latest_kel.prerotated_key_hash
+                    or unconfirmed_txn.prev_public_key_hash
+                    != latest_kel.public_key_hash
+                )
+            ):
+                raise KelMiningRatchetNotReady(
+                    "refusing to publish branch announcement that does not extend "
+                    "the current KEL tip (tip pkh={} pre={} signer={})".format(
+                        latest_kel.public_key_hash,
+                        latest_kel.prerotated_key_hash,
+                        kn_address,
+                    )
+                )
             for txn in (unconfirmed_txn, confirming_txn):
                 try:
                     doc = txn.to_dict()
@@ -2420,15 +2464,15 @@ class NodeKeyRotationManager:
         stats["total_peer_branch_docs"] = total
         # total from top-50 only — also count globally if possible
         try:
-            stats[
-                "total_peer_branch_docs"
-            ] = await self.config.mongo.async_db.key_event_log.count_documents(
-                {
-                    "branch_inception_public_key_hash": {
-                        "$exists": True,
-                        "$ne": "",
+            stats["total_peer_branch_docs"] = (
+                await self.config.mongo.async_db.key_event_log.count_documents(
+                    {
+                        "branch_inception_public_key_hash": {
+                            "$exists": True,
+                            "$ne": "",
+                        }
                     }
-                }
+                )
             )
         except Exception:
             pass
@@ -3002,17 +3046,41 @@ class NodeKeyRotationManager:
 
     async def _sweep_legacy_to_kel(self, sweep_target: str, total: float) -> bool:
         """Build and broadcast a transaction sweeping legacy address UTXOs to
-        ``sweep_target``, signed by ``config.private_key``.
+        ``sweep_target``, signed by the derived K0 private key.
 
         Returns True when a txn was written to the mempool, False on failure.
         """
         from yadacoin.core.transaction import Transaction
 
         config = self.config
+        k0 = getattr(self, "_k0", None) or {}
+        k0_priv = k0.get("private_key")
+        if not k0_priv:
+            config.app_log.warning(
+                "NodeKeyRotationManager: legacy sweep skipped — K0 private key unavailable"
+            )
+            return False
+        k0_priv_hex = (
+            k0_priv.hex() if isinstance(k0_priv, (bytes, bytearray)) else str(k0_priv)
+        )
+        k0_pub_hex = (
+            _CoincurvePrivateKey.from_hex(k0_priv_hex)
+            .public_key.format(compressed=True)
+            .hex()
+        )
+        k0_addr = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(k0_pub_hex)))
+        if config.address != k0_addr:
+            config.app_log.warning(
+                "NodeKeyRotationManager: legacy sweep skipped — config.address %s "
+                "does not match derived K0 address %s",
+                config.address,
+                k0_addr,
+            )
+            return False
         try:
             txn = Transaction(
                 txn_time=int(time.time()),
-                public_key=config.public_key,
+                public_key=k0_pub_hex,
                 outputs=[{"to": sweep_target, "value": total}],
                 inputs=[],
                 fee=0.0,
@@ -3038,8 +3106,17 @@ class NodeKeyRotationManager:
 
             txn.hash = await txn.generate_hash()
             txn.transaction_signature = NodeKeyRotationManager._sign(
-                config.private_key, txn.hash
+                k0_priv_hex, txn.hash
             )
+            try:
+                txn.verify_signature(k0_addr)
+            except Exception as exc:
+                config.app_log.error(
+                    "NodeKeyRotationManager: legacy sweep signature does not match K0; "
+                    "refusing to submit: %s",
+                    exc,
+                )
+                return False
 
             await config.mongo.async_db.miner_transactions.replace_one(
                 {"id": txn.transaction_signature},

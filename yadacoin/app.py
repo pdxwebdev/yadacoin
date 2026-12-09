@@ -815,6 +815,7 @@ class NodeApplication(Application):
 
             await Transaction.ensure_kel_slot_index(self.config)
             await self.config.TU.clean_mempool(self.config)
+            await self.config.TU.clean_unreachable_kel_mempool(self.config)
             await self.config.TU.clean_txn_tracking(self.config)
             self.config.health.mempool_cleaner.last_activity = int(time())
         except Exception:

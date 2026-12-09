@@ -423,3 +423,98 @@ class TestEnsureKelSlotIndex(unittest.IsolatedAsyncioTestCase):
         await Transaction.ensure_kel_slot_index(cfg)
         cfg.app_log.error.assert_called()
         cfg.mongo.async_db.migrations.update_one.assert_not_awaited()
+
+
+class TestMempoolKelAdmissionGuard(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from coincurve import PrivateKey
+
+        self.public_key = PrivateKey().public_key.format(compressed=True).hex()
+        for patcher in (
+            patch.object(Transaction, "are_kel_fields_populated", lambda self: True),
+            patch.object(Transaction, "generate_hash", AsyncMock(return_value="h")),
+            patch.object(
+                Transaction, "is_kel_slot_taken", AsyncMock(return_value=False)
+            ),
+            patch.object(Transaction, "kel_slot_in_batch", lambda self, batch: False),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _txn(self, sig="a", pkh="P", prev="", pre=""):
+        txn = Transaction.__new__(Transaction)
+        txn.transaction_signature = sig
+        txn.public_key_hash = pkh
+        txn.prev_public_key_hash = prev
+        txn.prerotated_key_hash = pre
+        txn.public_key = self.public_key
+        txn.relationship = ""
+        txn.coinbase = False
+        txn.template_kel = False
+        txn.inputs = []
+        txn.outputs = []
+        txn.counter = 0
+        txn.config = MagicMock()
+        txn.config.mongo.async_db.miner_transactions.find_one = AsyncMock(
+            return_value=None
+        )
+        return txn
+
+    async def test_rejects_self_prerotation_at_mempool_admission(self):
+        from yadacoin.core.transaction import InvalidTransactionException
+
+        txn = self._txn(pkh="P", pre="P")
+        with self.assertRaisesRegex(InvalidTransactionException, "prerotate"):
+            await txn.verify(check_kel=True, mempool=True)
+
+    async def test_rejects_self_predecessor_at_mempool_admission(self):
+        from yadacoin.core.transaction import InvalidTransactionException
+
+        txn = self._txn(pkh="P", prev="P", pre="Q")
+        with self.assertRaisesRegex(InvalidTransactionException, "reference itself"):
+            await txn.verify(check_kel=True, mempool=True)
+
+    async def test_rejects_duplicate_pkh_pending_in_mempool(self):
+        from yadacoin.core.transaction import InvalidTransactionException
+
+        txn = self._txn(pkh="P", prev="X", pre="Q")
+        txn.config.mongo.async_db.miner_transactions.find_one = AsyncMock(
+            return_value={"id": "other"}
+        )
+        with self.assertRaisesRegex(InvalidTransactionException, "Duplicate KEL"):
+            await txn.verify(check_kel=True, mempool=True)
+
+    async def test_allows_distinct_kel_entry(self):
+        txn = self._txn(pkh="P", prev="X", pre="Q")
+        await txn.reject_malformed_kel_mempool_entry()
+
+    async def test_branch_root_self_reference_allowed(self):
+        txn = self._txn(pkh="P", prev="P", pre="P")
+        txn.branch_public_key_hash_path = "branch/path"
+        await txn.reject_malformed_kel_mempool_entry()
+
+    async def test_rejects_zero_output_inception(self):
+        from yadacoin.core.transaction import InvalidTransactionException
+
+        txn = self._txn(pkh="P", prev="", pre="Q")
+        txn.counter = 0
+        txn.outputs = []
+        with self.assertRaisesRegex(InvalidTransactionException, "exactly one output"):
+            await txn.verify(check_kel=True, mempool=True)
+
+    async def test_rejects_inception_output_not_to_prerotation(self):
+        from yadacoin.core.transaction import InvalidTransactionException
+
+        txn = self._txn(pkh="P", prev="", pre="Q")
+        txn.counter = 0
+        txn.outputs = [MagicMock(to="R")]
+        with self.assertRaisesRegex(
+            InvalidTransactionException, "equal prerotated_key_hash"
+        ):
+            await txn.verify(check_kel=True, mempool=True)
+
+    async def test_allows_valid_inception(self):
+        txn = self._txn(pkh="P", prev="", pre="Q")
+        txn.counter = 0
+        txn.outputs = [MagicMock(to="Q")]
+        await txn.reject_malformed_kel_mempool_entry()

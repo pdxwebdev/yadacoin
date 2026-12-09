@@ -59,6 +59,12 @@ _VALID_PRIV = bytes.fromhex(
 )
 
 
+def _k0_address(pub_hex):
+    from bitcoin.wallet import P2PKHBitcoinAddress
+
+    return str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(pub_hex)))
+
+
 # ---------------------------------------------------------------------------
 # Pure helper functions
 # ---------------------------------------------------------------------------
@@ -2117,8 +2123,10 @@ class TestSweepLegacyToKel(AsyncTestCase):
         priv_hex = "511d55726e3e3bf1c10b2a7202136eeaa1a17746c91a82305d6da89c8257f694"
         pub_hex = "02610faeab27d8a467c637848a6d581b9d9df9d6e7266096467e15427db698cc29"
         cfg = _make_config(private_key=priv_hex, public_key=pub_hex)
+        cfg.address = _k0_address(cfg.public_key)
         cfg.mongo.async_db.miner_transactions.replace_one = AsyncMock()
         mgr = NodeKeyRotationManager(cfg)
+        mgr._k0 = {"private_key": bytes.fromhex(priv_hex)}
 
         async def _do_money(self):
             self.inputs = [MagicMock()]
@@ -2138,12 +2146,53 @@ class TestSweepLegacyToKel(AsyncTestCase):
         self.assertTrue(ok)
         cfg.mongo.async_db.miner_transactions.replace_one.assert_awaited_once()
 
+    async def test_signs_with_k0_when_config_private_key_is_stale(self):
+        import base64
+
+        from coincurve import verify_signature as _vs
+
+        from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+        k0_priv = "511d55726e3e3bf1c10b2a7202136eeaa1a17746c91a82305d6da89c8257f694"
+        k0_pub = "02610faeab27d8a467c637848a6d581b9d9df9d6e7266096467e15427db698cc29"
+        stale_priv = "11" * 32
+        cfg = _make_config(private_key=stale_priv, public_key=k0_pub)
+        cfg.address = _k0_address(cfg.public_key)
+        cfg.mongo.async_db.miner_transactions.replace_one = AsyncMock()
+        mgr = NodeKeyRotationManager(cfg)
+        mgr._k0 = {"private_key": bytes.fromhex(k0_priv)}
+
+        async def _do_money(self):
+            self.inputs = [MagicMock()]
+
+        with patch("yadacoin.core.transaction.Transaction.do_money", new=_do_money):
+            with patch(
+                "yadacoin.core.transaction.Transaction.generate_hash",
+                new=AsyncMock(return_value="HASH"),
+            ):
+                ok = await mgr._sweep_legacy_to_kel(
+                    sweep_target="1KELTarget", total=5.0
+                )
+
+        self.assertTrue(ok)
+        doc = cfg.mongo.async_db.miner_transactions.replace_one.call_args[0][1]
+        self.assertEqual(doc["public_key"], k0_pub)
+        self.assertTrue(
+            _vs(
+                base64.b64decode(doc["id"]),
+                b"HASH",
+                bytes.fromhex(k0_pub),
+            )
+        )
+
     async def test_empty_inputs_skips_mempool_write(self):
         from yadacoin.core.keyrotation import NodeKeyRotationManager
 
         cfg = _make_config()
+        cfg.address = _k0_address(cfg.public_key)
         cfg.mongo.async_db.miner_transactions.replace_one = AsyncMock()
         mgr = NodeKeyRotationManager(cfg)
+        mgr._k0 = {"private_key": bytes.fromhex(cfg.private_key)}
 
         async def _do_money(self):
             self.inputs = []
@@ -2158,10 +2207,12 @@ class TestSweepLegacyToKel(AsyncTestCase):
         from yadacoin.core.keyrotation import NodeKeyRotationManager
 
         cfg = _make_config()
+        cfg.address = _k0_address(cfg.public_key)
         cfg.mongo.async_db.miner_transactions.replace_one = AsyncMock(
             side_effect=Exception("db error")
         )
         mgr = NodeKeyRotationManager(cfg)
+        mgr._k0 = {"private_key": bytes.fromhex(cfg.private_key)}
 
         async def _do_money(self):
             self.inputs = [MagicMock()]
@@ -2182,6 +2233,7 @@ class TestSweepLegacyToKel(AsyncTestCase):
         priv_hex = "511d55726e3e3bf1c10b2a7202136eeaa1a17746c91a82305d6da89c8257f694"
         pub_hex = "02610faeab27d8a467c637848a6d581b9d9df9d6e7266096467e15427db698cc29"
         cfg = _make_config(private_key=priv_hex, public_key=pub_hex, modes=["node"])
+        cfg.address = _k0_address(cfg.public_key)
         cfg.mongo.async_db.miner_transactions.replace_one = AsyncMock()
 
         peer_stream = MagicMock()
@@ -2199,6 +2251,7 @@ class TestSweepLegacyToKel(AsyncTestCase):
         cfg.nodeClient.retry_messages = {}
 
         mgr = NodeKeyRotationManager(cfg)
+        mgr._k0 = {"private_key": bytes.fromhex(priv_hex)}
 
         async def _do_money(self):
             self.inputs = [MagicMock()]
@@ -2218,11 +2271,13 @@ class TestSweepLegacyToKel(AsyncTestCase):
         priv_hex = "511d55726e3e3bf1c10b2a7202136eeaa1a17746c91a82305d6da89c8257f694"
         pub_hex = "02610faeab27d8a467c637848a6d581b9d9df9d6e7266096467e15427db698cc29"
         cfg = _make_config(private_key=priv_hex, public_key=pub_hex, modes=["node"])
+        cfg.address = _k0_address(cfg.public_key)
         cfg.mongo.async_db.miner_transactions.replace_one = AsyncMock()
         cfg.peer = MagicMock()
         cfg.peer.get_sync_peers = MagicMock(side_effect=Exception("peer error"))
 
         mgr = NodeKeyRotationManager(cfg)
+        mgr._k0 = {"private_key": bytes.fromhex(priv_hex)}
 
         async def _do_money(self):
             self.inputs = [MagicMock()]

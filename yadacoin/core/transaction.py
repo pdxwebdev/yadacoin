@@ -798,6 +798,8 @@ class Transaction(object):
                 raise InvalidTransactionException(
                     "Duplicate KEL entry: another entry in this block occupies the same key event slot"
                 )
+            if check_kel and mempool and block is None:
+                await self.reject_malformed_kel_mempool_entry()
 
         if check_kel:
             from yadacoin.core.keyeventlog import KeyEvent
@@ -1892,6 +1894,66 @@ class Transaction(object):
             {"id": 1},
         )
         return result is not None
+
+    async def reject_malformed_kel_mempool_entry(self):
+        """Reject KEL entries that would poison block templates.
+
+        Mempool admission validates signatures and ``(prev, pkh)`` slots, but
+        a malformed self-referential event (``pre == pkh`` or ``prev == pkh``)
+        or a second pending event with the same ``public_key_hash`` cannot be
+        mined.  Block verification rejects the *entire* candidate on such a
+        collision, so drop the offending entry at admission instead of letting
+        it stall every future block.
+        """
+        from yadacoin.core.keyeventlog import (
+            is_branch_root_entry,
+            is_recovers_inception,
+        )
+
+        pkh = self.public_key_hash or ""
+        if not pkh:
+            return
+        pre = self.prerotated_key_hash or ""
+        prev = self.prev_public_key_hash or ""
+        recovery = is_recovers_inception(self)
+        branch_root = is_branch_root_entry(self)
+        if pre and pre == pkh and not (recovery or branch_root):
+            raise InvalidTransactionException(
+                "KEL entry cannot prerotate to its own public key"
+            )
+        if prev and prev == pkh and not (recovery or branch_root):
+            raise InvalidTransactionException(
+                "KEL entry cannot reference itself as predecessor"
+            )
+        if (
+            not prev
+            and not self.inputs
+            and pre
+            and getattr(self, "counter", None) in (0, None)
+        ):
+            # KEL inception (non-spend): consensus requires a single output to
+            # prerotated_key_hash.  Block selection discards malformed roots,
+            # but without this check they persist in the mempool forever.
+            if len(self.outputs) != 1:
+                raise InvalidTransactionException(
+                    "KEL inception must have exactly one output"
+                )
+            if self.outputs[0].to != pre:
+                raise InvalidTransactionException(
+                    "KEL inception output must equal prerotated_key_hash"
+                )
+        duplicate = await self.config.mongo.async_db.miner_transactions.find_one(
+            {
+                "id": {"$ne": self.transaction_signature},
+                "public_key_hash": pkh,
+                "prerotated_key_hash": {"$nin": [None, ""]},
+            },
+            {"id": 1},
+        )
+        if duplicate:
+            raise InvalidTransactionException(
+                "Duplicate KEL public_key_hash already pending in mempool"
+            )
 
     async def mempool_doc(self):
         collection = self.config.mongo.async_db.miner_transactions
