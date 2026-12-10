@@ -139,6 +139,12 @@ class TestCleanUnreachableKelMempool(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(removed, 0)
         cfg.mongo.async_db.failed_transactions.insert_one.assert_not_awaited()
 
+    async def test_skips_inception_when_entries_disappear_before_scan(self):
+        cfg, store = _config([], tip_pkh="TIP")
+        cfg.mongo.async_db.miner_transactions.distinct = AsyncMock(return_value=[INC])
+        removed = await TransactionUtils.clean_unreachable_kel_mempool(cfg)
+        self.assertEqual(removed, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

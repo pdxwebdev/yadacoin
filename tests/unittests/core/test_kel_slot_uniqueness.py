@@ -460,6 +460,10 @@ class TestMempoolKelAdmissionGuard(unittest.IsolatedAsyncioTestCase):
         )
         return txn
 
+    async def test_no_public_key_hash_is_allowed(self):
+        txn = self._txn(pkh="", pre="", prev="")
+        await txn.reject_malformed_kel_mempool_entry()
+
     async def test_rejects_self_prerotation_at_mempool_admission(self):
         from yadacoin.core.transaction import InvalidTransactionException
 

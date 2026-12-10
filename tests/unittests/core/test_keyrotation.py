@@ -2146,6 +2146,51 @@ class TestSweepLegacyToKel(AsyncTestCase):
         self.assertTrue(ok)
         cfg.mongo.async_db.miner_transactions.replace_one.assert_awaited_once()
 
+    async def test_sweep_fails_without_k0(self):
+        from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+        cfg = _make_config()
+        cfg.address = _k0_address(cfg.public_key)
+        mgr = NodeKeyRotationManager(cfg)
+        mgr._k0 = {}
+
+        self.assertFalse(await mgr._sweep_legacy_to_kel("1KEL", 1.0))
+
+    async def test_sweep_refuses_when_config_address_does_not_match_k0(self):
+        from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+        cfg = _make_config()
+        cfg.address = "1NotTheDerivedK0Address"
+        mgr = NodeKeyRotationManager(cfg)
+        mgr._k0 = {"private_key": bytes.fromhex(cfg.private_key)}
+
+        self.assertFalse(await mgr._sweep_legacy_to_kel("1KEL", 1.0))
+
+    async def test_sweep_refuses_invalid_signature_before_submit(self):
+        from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+        cfg = _make_config()
+        cfg.address = _k0_address(cfg.public_key)
+        cfg.mongo.async_db.miner_transactions.replace_one = AsyncMock()
+        mgr = NodeKeyRotationManager(cfg)
+        mgr._k0 = {"private_key": bytes.fromhex(cfg.private_key)}
+
+        async def _do_money(self):
+            self.inputs = [MagicMock()]
+
+        with patch(
+            "yadacoin.core.transaction.Transaction.do_money", new=_do_money
+        ), patch(
+            "yadacoin.core.transaction.Transaction.generate_hash",
+            new=AsyncMock(return_value="HASH"),
+        ), patch(
+            "yadacoin.core.transaction.Transaction.verify_signature",
+            side_effect=Exception("bad signature"),
+        ):
+            self.assertFalse(await mgr._sweep_legacy_to_kel("1KEL", 1.0))
+
+        cfg.mongo.async_db.miner_transactions.replace_one.assert_not_awaited()
+
     async def test_signs_with_k0_when_config_private_key_is_stale(self):
         import base64
 
@@ -2589,6 +2634,34 @@ class TestPeerBranchAuthRatchet(AsyncTestCase):
             "yadacoin.core.keyeventlog.KeyEventLog.get_latest",
             new=AsyncMock(return_value=fake_entry),
         )
+
+    async def test_peer_branch_announcement_rejects_mismatched_tip(self):
+        from yadacoin.core.keyrotation import KelMiningRatchetNotReady
+
+        cfg = _make_branch_config(self.PRIV_HEX, self.PUB_HEX, self._cc_hex())
+        cfg.LatestBlock = MagicMock()
+        cfg.LatestBlock.block.index = 0
+        mgr = self._make_mgr(cfg)
+        latest = MagicMock()
+        latest.public_key_hash = "1MismatchedTip"
+        latest.prerotated_key_hash = "1WrongTipTarget"
+        latest.counter = 7
+        latest.inception_public_key_hash = "1MainInception"
+
+        with patch.object(
+            mgr,
+            "_resolve_latest_kel_anchor",
+            new=AsyncMock(return_value=(mgr._k0, 0)),
+        ), patch(
+            "yadacoin.core.keyeventlog.KeyEventLog.get_latest",
+            new=AsyncMock(return_value=latest),
+        ), patch(
+            "yadacoin.core.transaction.Config", return_value=cfg
+        ):
+            with self.assertRaises(KelMiningRatchetNotReady):
+                await mgr.advance_peer_auth_ratchet("peerA_username_signature")
+
+        self.assertEqual(cfg.mongo.async_db.miner_transactions.docs, [])
 
     async def test_peer_branch_anchor_first_use_creates_branch(self):
         """peer_branch_anchor_pub is read-only, but once
@@ -3407,6 +3480,69 @@ class TestPeerBranchAuthRatchet(AsyncTestCase):
         self.assertEqual(depth, 0)
         # depth 0 → 0 derivation steps applied → kn is just K0 itself.
         self.assertEqual(kn["private_key"], mgr._k0["private_key"])
+
+    async def test_resolve_latest_kel_anchor_uses_prerotated_target(self):
+        from bitcoin.wallet import P2PKHBitcoinAddress
+        from coincurve import PrivateKey
+
+        from yadacoin.core.keyrotation import derive_secure_path
+
+        cfg = _make_branch_config(self.PRIV_HEX, self.PUB_HEX, self._cc_hex())
+        mgr = self._make_mgr(cfg)
+        cur = mgr._k0
+        for _ in range(2):
+            cur = derive_secure_path(cur["private_key"], cur["chain_code"], "mysecret")
+        target = str(
+            P2PKHBitcoinAddress.from_pubkey(
+                PrivateKey(cur["private_key"]).public_key.format(compressed=True)
+            )
+        )
+        latest = MagicMock()
+        latest.prerotated_key_hash = target
+        latest.counter = 1
+        with patch(
+            "yadacoin.core.keyeventlog.KeyEventLog.get_latest",
+            new=AsyncMock(return_value=latest),
+        ):
+            resolved, depth = await mgr._resolve_latest_kel_anchor()
+
+        self.assertEqual(depth, 2)
+        self.assertEqual(resolved["private_key"], cur["private_key"])
+
+    async def test_resolve_latest_kel_anchor_raises_when_target_unreachable(self):
+        from yadacoin.core import keyrotation as kr
+
+        cfg = _make_branch_config(self.PRIV_HEX, self.PUB_HEX, self._cc_hex())
+        mgr = self._make_mgr(cfg)
+        latest = MagicMock()
+        latest.prerotated_key_hash = "1NotADerivableKELTipKey"
+        latest.counter = 1
+        with patch(
+            "yadacoin.core.keyeventlog.KeyEventLog.get_latest",
+            new=AsyncMock(return_value=latest),
+        ), patch.object(kr, "DERIVE_TIP_SIGNER_MAX_STEPS", 2):
+            with self.assertRaises(kr.KelMiningRatchetNotReady):
+                await mgr._resolve_latest_kel_anchor()
+
+    async def test_resolve_latest_kel_anchor_non_string_target_uses_counter(self):
+        from yadacoin.core.keyrotation import derive_secure_path
+
+        cfg = _make_branch_config(self.PRIV_HEX, self.PUB_HEX, self._cc_hex())
+        mgr = self._make_mgr(cfg)
+        latest = MagicMock()
+        latest.prerotated_key_hash = None
+        latest.counter = 0
+        expected = derive_secure_path(
+            mgr._k0["private_key"], mgr._k0["chain_code"], "mysecret"
+        )
+        with patch(
+            "yadacoin.core.keyeventlog.KeyEventLog.get_latest",
+            new=AsyncMock(return_value=latest),
+        ):
+            resolved, depth = await mgr._resolve_latest_kel_anchor()
+
+        self.assertEqual(depth, 1)
+        self.assertEqual(resolved["private_key"], expected["private_key"])
 
     def _seed_peer_branch(self, mgr, peer_key="peerA_username_signature"):
         """Pre-load an existing counter-0 branch so advance only does the tip write."""
