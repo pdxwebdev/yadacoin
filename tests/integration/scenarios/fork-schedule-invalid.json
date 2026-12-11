@@ -1,0 +1,17 @@
+{
+  "id": "fork-schedule-invalid",
+  "title": "Broken fork order is rejected",
+  "description": "Overrides PQ_SIGNATURE_FORK below PQ_COMMITMENT_FORK and confirms the schedule validator catches it before any feature work could rely on it.",
+  "features": ["tokens", "multi_rotation", "pq"],
+  "tags": ["fork", "negative"],
+  "config": {
+    "KEL_MULTI_ROTATION_FORK": 630000,
+    "KEL_ROTATION_PAIR_REMOVAL_FORK": 630144,
+    "TOKEN_OPERATIONS_FORK": 640000,
+    "PQ_COMMITMENT_FORK": 650000,
+    "PQ_SIGNATURE_FORK": 640000
+  },
+  "steps": [
+    {"action": "fork.assert_order", "expect_error": "fork order expected valid=True"}
+  ]
+}

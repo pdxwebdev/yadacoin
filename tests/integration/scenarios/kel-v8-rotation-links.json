@@ -1,0 +1,23 @@
+{
+  "id": "kel-v8-rotation-links",
+  "title": "v8 fused rotation: links, signatures and deterministic preimage",
+  "description": "Builds a two-element rotation chain, signs the confirming reveal, verifies it through the transaction gate, and confirms the preimage is deterministic. Also checks the rotation cap.",
+  "features": ["multi_rotation"],
+  "tags": ["smoke", "active"],
+  "config": {
+    "height": 630000,
+    "KEL_MULTI_ROTATION_FORK": 630000
+  },
+  "steps": [
+    {"action": "rotation.build", "save_as": "rot", "count": 2, "seed": "kel-links"},
+    {"action": "rotation.assert", "rotations": "$rot", "max": 4},
+    {"action": "identity.create", "id": "alice"},
+    {"action": "txn.hash", "identity": "alice", "rotations": "$rot", "save_as": "h8"},
+    {"action": "txn.sign_rotations", "txn": "$h8_txn", "keys": "$rot_keys", "hash": "$h8"},
+    {"action": "txn.verify_rotations", "txn": "$h8_txn", "height": 630000},
+    {"action": "rotation.build", "save_as": "rot2", "count": 2, "seed": "kel-links"},
+    {"action": "txn.hash", "identity": "alice", "rotations": "$rot2", "save_as": "h8b"},
+    {"action": "assert.equal", "actual": "$h8", "expected": "$h8b"},
+    {"action": "rotation.build", "save_as": "rot5", "count": 5, "seed": "kel-cap", "max": 4, "expect_error": "exceeds the maximum"}
+  ]
+}

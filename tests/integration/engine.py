@@ -1,0 +1,983 @@
+"""Configurable integration scenarios for YadaCoin.
+
+Scenarios are JSON documents under ``tests/integration/scenarios``. A scenario
+is a list of declarative steps executed against the real core modules: the KEL
+v8 rotation scaffold, the token ledger, the PQ hybrid envelope, and the fork
+gates. No external services are required.
+"""
+
+import asyncio
+import base64
+import hashlib
+import importlib
+import inspect
+import json
+import re
+import time
+import traceback
+from pathlib import Path
+from types import SimpleNamespace
+
+from bitcoin.wallet import P2PKHBitcoinAddress
+from coincurve import PrivateKey
+
+from yadacoin.core.chain import CHAIN
+from yadacoin.core.config import Config
+from yadacoin.core.keyrotation import derive_secure_path
+from yadacoin.core.transaction import Transaction
+
+SCENARIO_DIR = Path(__file__).resolve().parent / "scenarios"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FORK_KEYS = (
+    "KEL_MULTI_ROTATION_FORK",
+    "KEL_ROTATION_PAIR_REMOVAL_FORK",
+    "TOKEN_OPERATIONS_FORK",
+    "PQ_COMMITMENT_FORK",
+    "PQ_SIGNATURE_FORK",
+)
+SCENARIO_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+_REF_RE = re.compile(r"^(?:\$\{([A-Za-z0-9_.\-]+)\}|\$([A-Za-z0-9_.\-]+))$")
+_STEP_KEYS = {"action", "label", "expect_error", "save_as"}
+
+_ACTION_ORDER = []
+_MISSING = object()
+
+
+class ScenarioError(Exception):
+    pass
+
+
+class ScenarioSkipped(Exception):
+    pass
+
+
+def action(name):
+    def register(handler):
+        ACTIONS[name] = handler
+        _ACTION_ORDER.append(name)
+        return handler
+
+    return register
+
+
+ACTIONS = {}
+
+FEATURE_MODULES = {
+    "multi_rotation": "yadacoin.core.dualrotation",
+    "pq": "yadacoin.core.pqcrypto",
+    "tokens": "yadacoin.core.tokenoperation",
+}
+_feature_cache = {}
+
+
+def _feature_module(name):
+    module_name = FEATURE_MODULES.get(name)
+    if module_name is None:
+        return None
+    if name in _feature_cache:
+        return _feature_cache[name]
+    try:
+        module = importlib.import_module(module_name)
+    except Exception:
+        module = False
+    _feature_cache[name] = module
+    return module
+
+
+def feature_available(name):
+    if name not in FEATURE_MODULES:
+        return True
+    module = _feature_module(name)
+    if not module:
+        return False
+    if name == "multi_rotation":
+        return hasattr(CHAIN, "MULTI_ROTATION_TXN_VERSION") and hasattr(
+            Transaction, "_verify_multi_rotation"
+        )
+    return True
+
+
+def scenario_availability(spec):
+    missing = [
+        name for name in spec.get("features") or [] if not feature_available(name)
+    ]
+    if missing:
+        return False, "feature unavailable: " + ", ".join(missing)
+    return True, ""
+
+
+def _require_feature(name):
+    if not feature_available(name):
+        raise ScenarioSkipped(f"{name} code is not present on this branch")
+    return _feature_module(name)
+
+
+def _token_operation_class():
+    return _require_feature("tokens").TokenOperation
+
+
+def mldsa_available():
+    module = _feature_module("pq")
+    if not module:
+        return False
+    try:
+        return bool(module.mldsa_available())
+    except Exception:
+        return False
+
+
+def _ensure_config():
+    instance = Config._instance
+    if instance is not None and getattr(instance, "initialized", False):
+        return instance
+    return Config(
+        {
+            "modes": ["node"],
+            "public_key": (
+                "021487409d61f795be71d51f3af9b23fb08f024b51888af52edb1ad4a191c888c4"
+            ),
+            "private_key": (
+                "3bb355f8fff1b894320fb5764b3f16e3395d37493b87cb5889e517e0d474376a"
+            ),
+            "mongodb_host": "localhost",
+            "database": "yadacoin_integration",
+            "site_database": "yadacoin_integrationsite",
+            "peer_host": "198.51.100.10",
+            "peer_port": 8000,
+            "serve_host": "127.0.0.1",
+            "serve_port": 8011,
+            "callbackurl": "http://127.0.0.1:8011/create-relationship",
+            "network": "regnet",
+        }
+    )
+
+
+def _json_safe(value):
+    try:
+        return json.loads(json.dumps(value, default=str))
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _identity_key(seed):
+    digest = hashlib.sha256(
+        b"yadacoin-integration-identity:" + str(seed).encode("utf-8")
+    ).digest()
+    return PrivateKey(digest)
+
+
+def _address_of(public_key_bytes):
+    return str(P2PKHBitcoinAddress.from_pubkey(public_key_bytes))
+
+
+class ScenarioContext:
+    def __init__(self, spec, overrides=None, emit=None):
+        self.spec = spec
+        self.config = dict(spec.get("config") or {})
+        self.config.update(overrides or {})
+        self.emit = emit or (lambda event: None)
+        self._ledger = None
+        self.identities = {}
+        self.pq = {}
+        self.vars = {}
+        self.height = int(self.config.get("height", 0))
+        self.token_events = []
+        self._txn_seq = 0
+        self._saved_forks = {}
+
+    @property
+    def ledger(self):
+        if self._ledger is None:
+            self._ledger = _require_feature("tokens").TokenLedger()
+        return self._ledger
+
+    def identity(self, name):
+        try:
+            return self.identities[name]
+        except KeyError:
+            raise ScenarioError(f"unknown identity: {name!r}")
+
+    def lookup(self, path):
+        parts = path.split(".")
+        root_name = parts[0]
+        if root_name in self.identities:
+            current = self.identities[root_name]
+        elif root_name in self.pq:
+            current = self.pq[root_name]
+        elif root_name in self.vars:
+            current = self.vars[root_name]
+        elif root_name == "config":
+            current = self.config
+        elif root_name == "height":
+            return self.height if len(parts) == 1 else None
+        else:
+            raise ScenarioError(f"unknown reference: {path!r}")
+        for part in parts[1:]:
+            if isinstance(current, dict):
+                if part not in current:
+                    raise ScenarioError(f"unknown reference: {path!r}")
+                current = current[part]
+            else:
+                current = getattr(current, part, None)
+        return current
+
+    def deref(self, value):
+        if isinstance(value, str):
+            match = _REF_RE.match(value)
+            if match:
+                return self.lookup(match.group(1) or match.group(2))
+        return value
+
+    def resolve(self, value):
+        if isinstance(value, dict):
+            return {key: self.resolve(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self.resolve(item) for item in value]
+        if isinstance(value, str):
+            match = _REF_RE.match(value)
+            if match:
+                return self.lookup(match.group(1) or match.group(2))
+        return value
+
+    def next_txn_id(self, label):
+        self._txn_seq += 1
+        seed = f"{self.height}:{self._txn_seq}:{label}:{time.time_ns()}"
+        return hashlib.sha256(seed.encode("utf-8")).hexdigest()
+
+    def apply_fork_overrides(self):
+        for key in FORK_KEYS:
+            if key in self.config:
+                self._saved_forks[key] = getattr(CHAIN, key, _MISSING)
+                setattr(CHAIN, key, int(self.config[key]))
+        if "MAX_ROTATIONS_PER_TXN" in self.config:
+            self._saved_forks["MAX_ROTATIONS_PER_TXN"] = getattr(
+                CHAIN, "MAX_ROTATIONS_PER_TXN", _MISSING
+            )
+            setattr(
+                CHAIN,
+                "MAX_ROTATIONS_PER_TXN",
+                int(self.config["MAX_ROTATIONS_PER_TXN"]),
+            )
+
+    def restore_fork_overrides(self):
+        for key, value in self._saved_forks.items():
+            if value is _MISSING:
+                if hasattr(CHAIN, key):
+                    delattr(CHAIN, key)
+            else:
+                setattr(CHAIN, key, value)
+        self._saved_forks = {}
+
+
+@action("identity.create")
+def identity_create(ctx, step):
+    name = step.get("id") or step.get("name")
+    if not name:
+        raise ScenarioError("identity.create requires id")
+    key = _identity_key(step.get("seed", name))
+    public_key = key.public_key.format(compressed=True)
+    identity = {
+        "name": name,
+        "private_key": key.secret.hex(),
+        "public_key": public_key.hex(),
+        "address": _address_of(public_key),
+    }
+    ctx.identities[name] = identity
+    ctx.emit(
+        {
+            "type": "note",
+            "message": f"identity {name} = {identity['address']}",
+        }
+    )
+    return {"address": identity["address"]}
+
+
+@action("chain.advance")
+def chain_advance(ctx, step):
+    blocks = int(step.get("blocks", 1))
+    if blocks < 0:
+        raise ScenarioError("blocks must be >= 0")
+    ctx.height += blocks
+    return {"height": ctx.height}
+
+
+@action("chain.reorg")
+def chain_reorg(ctx, step):
+    target = int(step["to_height"])
+    if target >= ctx.height:
+        raise ScenarioError(
+            f"reorg target {target} must be below current height {ctx.height}"
+        )
+    revert = [event for event in ctx.token_events if event.block_index > target]
+    ctx.ledger.reverse(revert)
+    ctx.token_events = [
+        event for event in ctx.token_events if event.block_index <= target
+    ]
+    ctx.height = target
+    return {"height": target, "reverted_events": len(revert)}
+
+
+@action("token.op")
+def token_op(ctx, step):
+    _ensure_config()
+    step = ctx.resolve(step)
+    actor_name = step["actor"]
+    actor = ctx.identity(actor_name)["address"]
+    op_name = step["op"]
+    ignored = _STEP_KEYS | {"actor", "op", "txn_id"}
+    fields = {key: value for key, value in step.items() if key not in ignored}
+    op = _token_operation_class()(op_name, **fields)
+    op.validate_structure()
+    txn_id = step.get("txn_id") or ctx.next_txn_id(f"{actor_name}:{op_name}")
+    events = ctx.ledger.apply(op, actor, block_index=ctx.height, txn_id=txn_id)
+    ctx.token_events.extend(events)
+    if op_name == "create":
+        ctx.vars.setdefault("token_ids", {})[actor_name] = txn_id
+        ctx.vars.setdefault("token", txn_id)
+        if step.get("save_as"):
+            ctx.vars[step["save_as"]] = txn_id
+    return {
+        "token_id": txn_id,
+        "op": op_name,
+        "events": len(events),
+        "height": ctx.height,
+    }
+
+
+@action("assert.token")
+def assert_token(ctx, step):
+    step = ctx.resolve(step)
+    token_id = step["token_id"]
+    kind = step["kind"]
+    if kind == "balance":
+        actual = ctx.ledger.balance_of(token_id, step["account"])
+        expected = int(step["expected"])
+    elif kind == "supply":
+        actual = ctx.ledger.total_supply(token_id)
+        expected = int(step["expected"])
+    elif kind == "allowance":
+        actual = ctx.ledger.allowance_of(token_id, step["owner"], step["spender"])
+        expected = int(step["expected"])
+    elif kind == "exists":
+        actual = ctx.ledger.token_exists(token_id)
+        expected = bool(step["expected"])
+    elif kind == "paused":
+        token = ctx.ledger.get_token(token_id)
+        actual = None if token is None else token["paused"]
+        expected = bool(step["expected"])
+    else:
+        raise ScenarioError(f"unknown token assertion: {kind!r}")
+    if actual != expected:
+        raise AssertionError(f"{kind} expected {expected!r}, got {actual!r}")
+    return {"kind": kind, "actual": actual}
+
+
+@action("token.roundtrip")
+def token_roundtrip(ctx, step):
+    _ensure_config()
+    step = ctx.resolve(step)
+    payload = step["op"]
+    token_module = _require_feature("tokens")
+    TokenOperation = token_module.TokenOperation
+    op = TokenOperation.from_dict(payload)
+    identity = ctx.identity(step["identity"])
+    txn = Transaction(
+        relationship={TokenOperation.RELATIONSHIP_KEY: op.to_dict()},
+        public_key=identity["public_key"],
+        version=int(step.get("version", CHAIN.MULTI_ROTATION_TXN_VERSION)),
+    )
+    if not isinstance(txn.relationship, TokenOperation):
+        raise AssertionError("Transaction did not parse the token relationship")
+    data = txn.to_dict()
+    wrapped = data.get("relationship")
+    if not isinstance(wrapped, dict) or TokenOperation.RELATIONSHIP_KEY not in wrapped:
+        raise AssertionError("Transaction.to_dict did not wrap the token relationship")
+    parsed = Transaction.from_dict(data)
+    if not isinstance(parsed.relationship, TokenOperation):
+        raise AssertionError("Transaction.from_dict did not restore TokenOperation")
+    if parsed.relationship.to_dict() != op.to_dict():
+        raise AssertionError("token relationship did not round-trip")
+    return {
+        "op": parsed.relationship.op,
+        "token_string": parsed.relationship.to_string(),
+    }
+
+
+@action("rotation.build")
+def rotation_build(ctx, step):
+    count = int(step.get("count", 2))
+    max_rotations = int(step.get("max", getattr(CHAIN, "MAX_ROTATIONS_PER_TXN", 4)))
+    dual = _require_feature("multi_rotation")
+    if count < 2:
+        raise ScenarioError("rotation count must be >= 2")
+    seed = str(step.get("seed", "rotation"))
+    private_key = hashlib.sha256(("rot-key:" + seed).encode("utf-8")).digest()
+    chain_code = hashlib.sha256(("rot-cc:" + seed).encode("utf-8")).digest()
+    second_factor = str(step.get("second_factor", "integration"))
+    current = {"private_key": private_key, "chain_code": chain_code}
+    keys = []
+    for _ in range(count + 2):
+        current = derive_secure_path(
+            current["private_key"], current["chain_code"], second_factor
+        )
+        keys.append(dict(current))
+
+    def derive(index):
+        key = PrivateKey(keys[index]["private_key"])
+        public_key = key.public_key.format(compressed=True)
+        return _address_of(public_key), public_key.hex()
+
+    elements = []
+    for index in range(count):
+        public_key_hash, public_key = derive(index)
+        signature = ""
+        if index:
+            placeholder = PrivateKey(keys[index]["private_key"]).sign(
+                b"rotation-placeholder"
+            )
+            signature = base64.b64encode(placeholder).decode("utf-8")
+        elements.append(
+            dual.KELRotationElement(
+                public_key_hash=public_key_hash,
+                prerotated_key_hash=derive(index + 1)[0],
+                twice_prerotated_key_hash=derive(index + 2)[0],
+                public_key=public_key if index else "",
+                signature=signature,
+            )
+        )
+    dual.validate_rotations(elements, max_rotations=max_rotations, reveals_keys=True)
+    name = step.get("save_as", "rotations")
+    ctx.vars[name] = elements
+    ctx.vars[name + "_keys"] = [key["private_key"].hex() for key in keys]
+    ctx.vars[name + "_pkh"] = [derive(index)[0] for index in range(count)]
+    return {"count": count, "max": max_rotations}
+
+
+@action("rotation.assert")
+def rotation_assert(ctx, step):
+    step = ctx.resolve(step)
+    rotations = step["rotations"]
+    max_rotations = int(step.get("max", getattr(CHAIN, "MAX_ROTATIONS_PER_TXN", 4)))
+    dual = _require_feature("multi_rotation")
+    dual.validate_rotations(rotations, max_rotations=max_rotations, reveals_keys=True)
+    serialized = dual.rotations_to_string(rotations)
+    if step.get("contains") and step["contains"] not in serialized:
+        raise AssertionError(f"{step['contains']!r} missing from rotation preimage")
+    return {"elements": len(rotations), "preimage_length": len(serialized)}
+
+
+@action("txn.hash")
+async def txn_hash(ctx, step):
+    _ensure_config()
+    step = ctx.resolve(step)
+    identity = ctx.identity(step["identity"])
+    version = int(step.get("version", getattr(CHAIN, "MULTI_ROTATION_TXN_VERSION", 8)))
+    rotations = [
+        element.to_dict() if hasattr(element, "to_dict") else element
+        for element in (step.get("rotations") or [])
+    ]
+    relationship = ""
+    relationship_hash = ""
+    if step.get("token_op"):
+        relationship = _token_operation_class().from_dict(step["token_op"])
+        relationship_hash = hashlib.sha256(
+            relationship.to_string().encode("utf-8")
+        ).hexdigest()
+    first = rotations[0] if rotations else None
+    txn = Transaction(
+        txn_time=int(step.get("time", 0)),
+        transaction_signature="",
+        relationship=relationship,
+        relationship_hash=relationship_hash,
+        public_key=identity["public_key"],
+        fee=step.get("fee", 0),
+        version=version,
+        prerotated_key_hash=first["prerotated_key_hash"] if first else "",
+        twice_prerotated_key_hash=(first["twice_prerotated_key_hash"] if first else ""),
+        public_key_hash=first["public_key_hash"] if first else "",
+        prev_public_key_hash=step.get("prev_public_key_hash", "1IntegrationPrev"),
+        rotations=(
+            rotations
+            if version == getattr(CHAIN, "MULTI_ROTATION_TXN_VERSION", 8)
+            else None
+        ),
+        pq_public_key=step.get("pq_public_key", ""),
+        inputs=[],
+        outputs=[],
+    )
+    value = await txn.generate_hash()
+    name = step.get("save_as", "hash")
+    ctx.vars[name] = value
+    ctx.vars[name + "_txn"] = txn
+    ctx.vars[name + "_rotations"] = list(txn.rotations)
+    return {"hash": value, "version": version}
+
+
+@action("txn.sign_rotations")
+def txn_sign_rotations(ctx, step):
+    step = ctx.resolve(step)
+    txn = ctx.deref(step["txn"])
+    keys = ctx.deref(step["keys"])
+    hash_value = ctx.deref(step["hash"])
+    if len(txn.rotations) > len(keys):
+        raise ScenarioError("not enough rotation keys to sign elements")
+    signed = 0
+    for index, element in enumerate(txn.rotations):
+        if index == 0:
+            continue
+        key = PrivateKey(bytes.fromhex(keys[index]))
+        signature = key.sign(hash_value.encode("utf-8"))
+        element.signature = base64.b64encode(signature).decode("utf-8")
+        signed += 1
+    return {"signed": signed}
+
+
+@action("txn.verify_rotations")
+async def txn_verify_rotations(ctx, step):
+    step = ctx.resolve(step)
+    txn = ctx.deref(step["txn"])
+    height = int(step.get("height", ctx.height))
+    fork_active = step.get("fork_active")
+    verify_hash = await txn.generate_hash()
+    await txn._verify_multi_rotation(
+        verify_hash, SimpleNamespace(index=height), fork_active
+    )
+    return {"verified": True, "height": height}
+
+
+@action("pq.keygen")
+def pq_keygen(ctx, step):
+    if not mldsa_available():
+        raise ScenarioSkipped("ML-DSA-65 is not available in this environment")
+    name = step.get("id") or step.get("name")
+    if not name:
+        raise ScenarioError("pq.keygen requires id")
+    pqcrypto = _require_feature("pq")
+    private_key, public_key = pqcrypto.pq_keypair_from_material(
+        str(step.get("seed", name)), str(step.get("second_factor", ""))
+    )
+    ctx.pq[name] = {
+        "private_key": private_key,
+        "public": public_key,
+        "public_hex": public_key.hex(),
+    }
+    return {"public_hex_length": len(public_key.hex())}
+
+
+@action("pq.sign")
+def pq_sign(ctx, step):
+    step = ctx.resolve(step)
+    identity = ctx.identity(step["identity"])
+    pq = ctx.pq[step["pq"]]
+    pqcrypto = _require_feature("pq")
+    message = str(step["message"]).encode("utf-8")
+    signature = pqcrypto.hybrid_sign(
+        message, identity["private_key"], pq["private_key"], pq["public"]
+    )
+    name = step.get("save_as", "signature")
+    ctx.vars[name] = signature
+    return {"signature_length": len(signature)}
+
+
+@action("pq.verify")
+def pq_verify(ctx, step):
+    step = ctx.resolve(step)
+    identity = ctx.identity(step["identity"])
+    signature = ctx.deref(step["signature"])
+    pqcrypto = _require_feature("pq")
+    message = str(step["message"]).encode("utf-8")
+    if step.get("tampered"):
+        message = message + b"|tampered"
+    expected_key = step.get("expected_key", "committed")
+    if expected_key == "committed":
+        expected = ctx.pq[step["pq"]]["public"]
+    elif expected_key == "other":
+        expected = ctx.pq[step["other_pq"]]["public"]
+    elif expected_key == "none":
+        expected = None
+    else:
+        raise ScenarioError(f"unknown expected_key: {expected_key!r}")
+    actual = pqcrypto.verify_hybrid(
+        signature,
+        message,
+        bytes.fromhex(identity["public_key"]),
+        expected_pq_public=expected,
+    )
+    expected_result = bool(step.get("expected", True))
+    if actual != expected_result:
+        raise AssertionError(
+            f"pq verification expected {expected_result}, got {actual}"
+        )
+    return {"verified": actual}
+
+
+@action("pq.available")
+def pq_available(ctx, step):
+    expected = bool(step.get("expected", True))
+    actual = mldsa_available()
+    if actual != expected:
+        raise AssertionError(f"ML-DSA availability expected {expected}, got {actual}")
+    return {"available": actual}
+
+
+def _fork_value(name):
+    value = getattr(CHAIN, name, None)
+    if value is None:
+        raise ScenarioSkipped(f"{name} is not present on this branch")
+    return int(value)
+
+
+@action("fork.assert_order")
+def fork_assert_order(ctx, step):
+    values = {name: _fork_value(name) for name in FORK_KEYS}
+    ordered = (
+        values["KEL_MULTI_ROTATION_FORK"]
+        <= values["KEL_ROTATION_PAIR_REMOVAL_FORK"]
+        < values["TOKEN_OPERATIONS_FORK"]
+        <= values["PQ_COMMITMENT_FORK"]
+        < values["PQ_SIGNATURE_FORK"]
+    )
+    expected = bool(step.get("expected", True))
+    if ordered != expected:
+        raise AssertionError(
+            f"fork order expected valid={expected}, got valid={ordered}: {values}"
+        )
+    return values
+
+
+@action("fork.gate")
+def fork_gate(ctx, step):
+    height = int(step["height"])
+    kind = step["kind"]
+    if kind == "v8":
+        method = getattr(CHAIN, "multi_rotation_fork_active", None)
+        if method is None:
+            raise ScenarioSkipped("v8 fork gate is not present on this branch")
+        actual = method(height)
+    elif kind == "pair_removal":
+        method = getattr(CHAIN, "rotation_pair_removal_active", None)
+        if method is None:
+            raise ScenarioSkipped("pair removal gate is not present on this branch")
+        actual = method(height)
+    elif kind == "tokens":
+        actual = height >= _fork_value("TOKEN_OPERATIONS_FORK")
+    elif kind == "pq_commitment":
+        actual = height >= _fork_value("PQ_COMMITMENT_FORK")
+    elif kind == "pq_signature":
+        actual = height >= _fork_value("PQ_SIGNATURE_FORK")
+    else:
+        raise ScenarioError(f"unknown fork gate: {kind!r}")
+    expected = bool(step["expected"])
+    if actual != expected:
+        raise AssertionError(
+            f"{kind} gate at height {height} expected {expected}, got {actual}"
+        )
+    return {"kind": kind, "height": height, "active": actual}
+
+
+@action("assert.equal")
+def assert_equal(ctx, step):
+    step = ctx.resolve(step)
+    if step["actual"] != step["expected"]:
+        raise AssertionError(
+            f"values differ: {step['actual']!r} != {step['expected']!r}"
+        )
+    return {"equal": True}
+
+
+@action("assert.not_equal")
+def assert_not_equal(ctx, step):
+    step = ctx.resolve(step)
+    if step["left"] == step["right"]:
+        raise AssertionError(f"values unexpectedly equal: {step['left']!r}")
+    return {"different": True}
+
+
+@action("assert.var")
+def assert_var(ctx, step):
+    step = ctx.resolve(step)
+    actual = step["actual"]
+    if "equals" in step and actual != step["equals"]:
+        raise AssertionError(f"{actual!r} != {step['equals']!r}")
+    if "contains" in step and step["contains"] not in actual:
+        raise AssertionError(f"{step['contains']!r} not in {actual!r}")
+    return {"ok": True}
+
+
+def load_scenario(path):
+    path = Path(path)
+    with path.open(encoding="utf-8") as handle:
+        spec = json.load(handle)
+    spec.setdefault("source", str(path))
+    return spec
+
+
+def validate_scenario(spec):
+    if not isinstance(spec, dict):
+        raise ScenarioError("scenario must be a JSON object")
+    scenario_id = spec.get("id")
+    if not isinstance(scenario_id, str) or not SCENARIO_ID_RE.match(scenario_id):
+        raise ScenarioError(f"invalid scenario id: {scenario_id!r}")
+    if not spec.get("title"):
+        raise ScenarioError(f"{scenario_id}: title is required")
+    steps = spec.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise ScenarioError(f"{scenario_id}: steps must be a non-empty list")
+    if not isinstance(spec.get("config", {}), dict):
+        raise ScenarioError(f"{scenario_id}: config must be an object")
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict) or "action" not in step:
+            raise ScenarioError(f"{scenario_id}: step {index} has no action")
+        if step["action"] not in ACTIONS:
+            raise ScenarioError(
+                f"{scenario_id}: step {index} unknown action {step['action']!r}"
+            )
+    return spec
+
+
+def discover_scenarios(directory=None):
+    directory = Path(directory or SCENARIO_DIR)
+    scenarios = []
+    seen = set()
+    for path in sorted(directory.glob("*.json")):
+        spec = load_scenario(path)
+        validate_scenario(spec)
+        if spec["id"] in seen:
+            raise ScenarioError(f"duplicate scenario id: {spec['id']}")
+        seen.add(spec["id"])
+        scenarios.append(spec)
+    return scenarios
+
+
+def find_scenario(scenario_id, directory=None):
+    for spec in discover_scenarios(directory):
+        if spec["id"] == scenario_id:
+            return spec
+    raise ScenarioError(f"unknown scenario: {scenario_id}")
+
+
+def _step_status(step, exception, expect_error):
+    if exception is None:
+        if expect_error:
+            return "failed", f"expected error containing {expect_error!r}"
+        return "passed", ""
+    if expect_error and expect_error in str(exception):
+        return "expected_error", str(exception)
+    return "failed", f"{type(exception).__name__}: {exception}"
+
+
+async def run_scenario(spec, overrides=None, emit=None, include_pending=False):
+    validate_scenario(spec)
+    emit = emit or (lambda event: None)
+    scenario_id = spec["id"]
+    started = time.time()
+    result = {
+        "id": scenario_id,
+        "title": spec.get("title", ""),
+        "features": list(spec.get("features") or []),
+        "status": "running",
+        "started_at": started,
+        "finished_at": None,
+        "duration_ms": 0,
+        "config": dict(spec.get("config") or {}),
+        "steps": [],
+        "error": None,
+    }
+    result["config"].update(overrides or {})
+
+    if spec.get("blocked_by"):
+        result["status"] = "skipped"
+        result["error"] = f"blocked by {spec['blocked_by']}"
+        result["finished_at"] = time.time()
+        result["duration_ms"] = int((result["finished_at"] - started) * 1000)
+        emit(
+            {
+                "type": "scenario_finished",
+                "scenario": scenario_id,
+                "status": result["status"],
+                "reason": result["error"],
+                "at": result["finished_at"],
+            }
+        )
+        return result
+
+    available, unavailable_reason = scenario_availability(spec)
+    if not available:
+        result["status"] = "skipped"
+        result["error"] = unavailable_reason
+        result["finished_at"] = time.time()
+        result["duration_ms"] = int((result["finished_at"] - started) * 1000)
+        emit(
+            {
+                "type": "scenario_finished",
+                "scenario": scenario_id,
+                "status": result["status"],
+                "reason": result["error"],
+                "at": result["finished_at"],
+            }
+        )
+        return result
+
+    if spec.get("requires_mldsa") and not mldsa_available():
+        result["status"] = "skipped"
+        result["error"] = "ML-DSA-65 is not available in this environment"
+        result["finished_at"] = time.time()
+        result["duration_ms"] = int((result["finished_at"] - started) * 1000)
+        emit(
+            {
+                "type": "scenario_finished",
+                "scenario": scenario_id,
+                "status": result["status"],
+                "reason": result["error"],
+                "at": result["finished_at"],
+            }
+        )
+        return result
+
+    _ensure_config()
+    ctx = ScenarioContext(spec, overrides=overrides, emit=emit)
+    ctx.apply_fork_overrides()
+    emit(
+        {
+            "type": "scenario_started",
+            "scenario": scenario_id,
+            "title": result["title"],
+            "features": result["features"],
+            "config": result["config"],
+            "at": started,
+        }
+    )
+    try:
+        for index, raw_step in enumerate(spec["steps"]):
+            action_name = raw_step["action"]
+            label = raw_step.get("label") or action_name
+            expect_error = raw_step.get("expect_error")
+            step_started = time.time()
+            emit(
+                {
+                    "type": "step_started",
+                    "scenario": scenario_id,
+                    "index": index,
+                    "action": action_name,
+                    "name": label,
+                    "at": step_started,
+                }
+            )
+            output = None
+            try:
+                step = ctx.resolve(raw_step)
+                outcome = ACTIONS[action_name](ctx, step)
+                if inspect.isawaitable(outcome):
+                    outcome = await outcome
+                output = _json_safe(outcome)
+            except ScenarioSkipped:
+                raise
+            except Exception as exc:
+                status, message = _step_status(raw_step, exc, expect_error)
+                duration = int((time.time() - step_started) * 1000)
+                step_result = {
+                    "index": index,
+                    "action": action_name,
+                    "name": label,
+                    "status": status,
+                    "duration_ms": duration,
+                    "message": message,
+                }
+                result["steps"].append(step_result)
+                emit(
+                    {
+                        "type": "step_finished",
+                        "scenario": scenario_id,
+                        "index": index,
+                        "action": action_name,
+                        "name": label,
+                        "status": status,
+                        "duration_ms": duration,
+                        "message": message,
+                        "at": time.time(),
+                    }
+                )
+                if status == "failed":
+                    result["status"] = "failed"
+                    result["error"] = f"step {index} ({action_name}): {message}"
+                    result["traceback"] = traceback.format_exc()
+                break
+            else:
+                status, message = _step_status(raw_step, None, expect_error)
+                duration = int((time.time() - step_started) * 1000)
+                step_result = {
+                    "index": index,
+                    "action": action_name,
+                    "name": label,
+                    "status": status,
+                    "duration_ms": duration,
+                    "message": message,
+                    "output": output,
+                }
+                result["steps"].append(step_result)
+                emit(
+                    {
+                        "type": "step_finished",
+                        "scenario": scenario_id,
+                        "index": index,
+                        "action": action_name,
+                        "name": label,
+                        "status": status,
+                        "duration_ms": duration,
+                        "message": message,
+                        "output": output,
+                        "at": time.time(),
+                    }
+                )
+                if status == "failed":
+                    result["status"] = "failed"
+                    result["error"] = f"step {index} ({action_name}): {message}"
+                    break
+    except ScenarioSkipped as exc:
+        result["status"] = "skipped"
+        result["error"] = str(exc)
+    finally:
+        ctx.restore_fork_overrides()
+
+    if result["status"] == "running":
+        result["status"] = "passed"
+    result["finished_at"] = time.time()
+    result["duration_ms"] = int((result["finished_at"] - started) * 1000)
+    emit(
+        {
+            "type": "scenario_finished",
+            "scenario": scenario_id,
+            "status": result["status"],
+            "reason": result["error"],
+            "duration_ms": result["duration_ms"],
+            "at": result["finished_at"],
+        }
+    )
+    return result
+
+
+def run_scenario_sync(spec, overrides=None, emit=None, include_pending=False):
+    return asyncio.run(
+        run_scenario(
+            spec, overrides=overrides, emit=emit, include_pending=include_pending
+        )
+    )
+
+
+def scenario_metadata(spec):
+    available, unavailable_reason = scenario_availability(spec)
+    return {
+        "id": spec["id"],
+        "title": spec.get("title", ""),
+        "description": spec.get("description", ""),
+        "features": list(spec.get("features") or []),
+        "tags": list(spec.get("tags") or []),
+        "blocked_by": spec.get("blocked_by"),
+        "requires_mldsa": bool(spec.get("requires_mldsa")),
+        "available": available,
+        "unavailable_reason": unavailable_reason,
+        "pending": bool(spec.get("blocked_by")),
+        "step_count": len(spec.get("steps") or []),
+        "config": dict(spec.get("config") or {}),
+        "source": spec.get("source", ""),
+    }

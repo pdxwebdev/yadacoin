@@ -1,0 +1,25 @@
+{
+  "id": "kel-v8-preimage",
+  "title": "v8 preimage commits rotations and the PQ key",
+  "description": "The fused transaction hash must differ from the legacy v7 hash, must change with different rotations, and must change when an ML-DSA commitment is attached.",
+  "features": ["multi_rotation", "pq"],
+  "tags": ["preimage"],
+  "requires_mldsa": true,
+  "config": {
+    "height": 640000,
+    "KEL_MULTI_ROTATION_FORK": 630000
+  },
+  "steps": [
+    {"action": "identity.create", "id": "alice"},
+    {"action": "rotation.build", "save_as": "rot", "count": 2, "seed": "kel-preimage"},
+    {"action": "txn.hash", "identity": "alice", "rotations": "$rot", "save_as": "h8"},
+    {"action": "txn.hash", "identity": "alice", "rotations": "$rot", "version": 7, "save_as": "h7"},
+    {"action": "assert.not_equal", "left": "$h8", "right": "$h7"},
+    {"action": "rotation.build", "save_as": "rot_alt", "count": 2, "seed": "kel-preimage-alt"},
+    {"action": "txn.hash", "identity": "alice", "rotations": "$rot_alt", "save_as": "h8_alt"},
+    {"action": "assert.not_equal", "left": "$h8", "right": "$h8_alt"},
+    {"action": "pq.keygen", "id": "pqalice", "seed": "kel-preimage-pq"},
+    {"action": "txn.hash", "identity": "alice", "rotations": "$rot", "pq_public_key": "$pqalice.public_hex", "save_as": "h8_pq"},
+    {"action": "assert.not_equal", "left": "$h8", "right": "$h8_pq"}
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "coinbase-v8-collapse",
+  "title": "Coinbase and pool payout use one fused v8 transaction",
+  "description": "Covers the block-production side: coinbase re-anchoring and pool payout must collapse to a single v8 transaction and never split a KEL step across a block boundary.",
+  "features": ["multi_rotation"],
+  "tags": ["pending"],
+  "blocked_by": "I3 (coinbase/pool payout v8 collapse)",
+  "config": {
+    "height": 631000,
+    "KEL_MULTI_ROTATION_FORK": 630000
+  },
+  "steps": [
+    {"action": "identity.create", "id": "miner"}
+  ]
+}

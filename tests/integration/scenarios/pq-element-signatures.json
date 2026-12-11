@@ -1,0 +1,17 @@
+{
+  "id": "pq-element-signatures",
+  "title": "Hybrid signatures on rotation elements",
+  "description": "At/after PQ_SIGNATURE_FORK every confirming rotation element must present a hybrid ML-DSA envelope, not just the transaction signature.",
+  "features": ["multi_rotation", "pq"],
+  "tags": ["pending"],
+  "blocked_by": "I4 (hybrid element signatures)",
+  "requires_mldsa": true,
+  "config": {
+    "height": 650001,
+    "PQ_COMMITMENT_FORK": 650000,
+    "PQ_SIGNATURE_FORK": 650001
+  },
+  "steps": [
+    {"action": "identity.create", "id": "alice"}
+  ]
+}

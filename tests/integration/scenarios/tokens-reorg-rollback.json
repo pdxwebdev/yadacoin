@@ -1,0 +1,32 @@
+{
+  "id": "tokens-reorg-rollback",
+  "title": "Token events reverse cleanly on reorg",
+  "description": "Applies a mint and a transfer, rewinds past the transfer, verifies the ledger state was restored, then replays the transfer at a new height.",
+  "features": ["tokens"],
+  "tags": ["reorg"],
+  "config": {
+    "height": 100,
+    "KEL_MULTI_ROTATION_FORK": 0,
+    "TOKEN_OPERATIONS_FORK": 0,
+    "PQ_COMMITMENT_FORK": 1000000000,
+    "PQ_SIGNATURE_FORK": 1000000001
+  },
+  "steps": [
+    {"action": "identity.create", "id": "alice"},
+    {"action": "identity.create", "id": "bob"},
+    {"action": "token.op", "actor": "alice", "op": "create", "name": "Rewind", "symbol": "RWD", "decimals": 2, "max_supply": "10000", "minter": "$alice.address", "save_as": "token"},
+    {"action": "token.op", "actor": "alice", "op": "mint", "token_id": "$token", "to": "$alice.address", "amount": "1000"},
+    {"action": "chain.advance", "blocks": 1},
+    {"action": "token.op", "actor": "alice", "op": "transfer", "token_id": "$token", "transfers": [{"to": "$bob.address", "amount": "400"}]},
+    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$alice.address", "expected": 600},
+    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$bob.address", "expected": 400},
+    {"action": "chain.reorg", "to_height": 100},
+    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$alice.address", "expected": 1000},
+    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$bob.address", "expected": 0},
+    {"action": "assert.token", "kind": "supply", "token_id": "$token", "expected": 1000},
+    {"action": "chain.advance", "blocks": 1},
+    {"action": "token.op", "actor": "alice", "op": "transfer", "token_id": "$token", "transfers": [{"to": "$bob.address", "amount": "400"}]},
+    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$alice.address", "expected": 600},
+    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$bob.address", "expected": 400}
+  ]
+}

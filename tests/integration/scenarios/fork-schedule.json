@@ -1,0 +1,23 @@
+{
+  "id": "fork-schedule",
+  "title": "Combined fork schedule invariants",
+  "description": "Asserts the shipped constants satisfy v8 <= pair removal < tokens <= PQ commitment < PQ signature and that every gate flips at the expected height.",
+  "features": ["tokens", "multi_rotation", "pq"],
+  "tags": ["fork", "smoke"],
+  "config": {
+    "height": 640000
+  },
+  "steps": [
+    {"action": "fork.assert_order"},
+    {"action": "fork.gate", "kind": "v8", "height": 629999, "expected": false},
+    {"action": "fork.gate", "kind": "v8", "height": 630000, "expected": true},
+    {"action": "fork.gate", "kind": "pair_removal", "height": 630143, "expected": false},
+    {"action": "fork.gate", "kind": "pair_removal", "height": 630144, "expected": true},
+    {"action": "fork.gate", "kind": "tokens", "height": 999999999, "expected": false},
+    {"action": "fork.gate", "kind": "tokens", "height": 1000000000, "expected": true},
+    {"action": "fork.gate", "kind": "pq_commitment", "height": 999999999, "expected": false},
+    {"action": "fork.gate", "kind": "pq_commitment", "height": 1000000000, "expected": true},
+    {"action": "fork.gate", "kind": "pq_signature", "height": 1000000000, "expected": false},
+    {"action": "fork.gate", "kind": "pq_signature", "height": 1000000001, "expected": true}
+  ]
+}

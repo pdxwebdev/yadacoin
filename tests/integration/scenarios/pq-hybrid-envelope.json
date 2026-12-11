@@ -1,0 +1,24 @@
+{
+  "id": "pq-hybrid-envelope",
+  "title": "Hybrid ML-DSA + secp256k1 envelope",
+  "description": "Signs with a committed ML-DSA key and checks the committed, mismatched, tampered and unbound verification paths.",
+  "features": ["pq"],
+  "tags": ["pq", "crypto"],
+  "requires_mldsa": true,
+  "config": {
+    "height": 650000,
+    "PQ_COMMITMENT_FORK": 650000,
+    "PQ_SIGNATURE_FORK": 650001
+  },
+  "steps": [
+    {"action": "identity.create", "id": "alice"},
+    {"action": "pq.available", "expected": true},
+    {"action": "pq.keygen", "id": "pqalice", "seed": "pq-alice"},
+    {"action": "pq.keygen", "id": "pqother", "seed": "pq-other"},
+    {"action": "pq.sign", "identity": "alice", "pq": "pqalice", "message": "hello yadacoin", "save_as": "sig"},
+    {"action": "pq.verify", "identity": "alice", "pq": "pqalice", "signature": "$sig", "message": "hello yadacoin", "expected_key": "committed", "expected": true},
+    {"action": "pq.verify", "identity": "alice", "pq": "pqalice", "signature": "$sig", "message": "hello yadacoin", "expected_key": "other", "other_pq": "pqother", "expected": false},
+    {"action": "pq.verify", "identity": "alice", "pq": "pqalice", "signature": "$sig", "message": "hello yadacoin", "tampered": true, "expected": false},
+    {"action": "pq.verify", "identity": "alice", "pq": "pqalice", "signature": "$sig", "message": "hello yadacoin", "expected_key": "none", "expected": true}
+  ]
+}

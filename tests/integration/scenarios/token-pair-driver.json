@@ -1,0 +1,15 @@
+{
+  "id": "token-pair-driver",
+  "title": "Legacy token pair applies once on confirmation",
+  "description": "Covers the pre-Phase-B driver: a token op in the unconfirmed half must not mutate the ledger until the confirming transaction is included, and must never apply twice.",
+  "features": ["tokens", "multi_rotation"],
+  "tags": ["pending"],
+  "blocked_by": "I2 (fused/legacy pairing driver)",
+  "config": {
+    "height": 630100,
+    "TOKEN_OPERATIONS_FORK": 630288
+  },
+  "steps": [
+    {"action": "identity.create", "id": "alice"}
+  ]
+}

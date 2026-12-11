@@ -1,0 +1,20 @@
+{
+  "id": "generic-smoke",
+  "title": "Generic engine smoke test (runs on any branch)",
+  "description": "Verifies identity creation, config/height handling and assertions without importing any feature module. Safe to run on master and on every feature worktree.",
+  "features": [],
+  "tags": ["smoke", "portable"],
+  "config": {
+    "height": 3,
+    "custom_flag": "on"
+  },
+  "steps": [
+    {"action": "identity.create", "id": "alice"},
+    {"action": "identity.create", "id": "bob"},
+    {"action": "assert.not_equal", "left": "$alice.address", "right": "$bob.address"},
+    {"action": "assert.equal", "actual": "$height", "expected": 3},
+    {"action": "assert.equal", "actual": "$config.custom_flag", "expected": "on"},
+    {"action": "chain.advance", "blocks": 2},
+    {"action": "assert.equal", "actual": "$height", "expected": 5}
+  ]
+}

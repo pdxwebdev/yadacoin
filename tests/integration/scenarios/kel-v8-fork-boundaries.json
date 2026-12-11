@@ -1,0 +1,23 @@
+{
+  "id": "kel-v8-fork-boundaries",
+  "title": "v8 activation is height gated",
+  "description": "A structurally valid fused rotation is rejected below KEL_MULTI_ROTATION_FORK and accepted at the fork height, both through the height-derived gate and an explicit flag.",
+  "features": ["multi_rotation"],
+  "tags": ["fork"],
+  "config": {
+    "height": 629999,
+    "KEL_MULTI_ROTATION_FORK": 630000
+  },
+  "steps": [
+    {"action": "identity.create", "id": "alice"},
+    {"action": "rotation.build", "save_as": "rot", "count": 2, "seed": "kel-fork"},
+    {"action": "txn.hash", "identity": "alice", "rotations": "$rot", "save_as": "h8"},
+    {"action": "txn.sign_rotations", "txn": "$h8_txn", "keys": "$rot_keys", "hash": "$h8"},
+    {"action": "fork.gate", "kind": "v8", "height": 629999, "expected": false},
+    {"action": "txn.verify_rotations", "txn": "$h8_txn", "height": 629999, "expect_error": "not allowed before fork"},
+    {"action": "chain.advance", "blocks": 1},
+    {"action": "fork.gate", "kind": "v8", "height": 630000, "expected": true},
+    {"action": "txn.verify_rotations", "txn": "$h8_txn", "height": 630000},
+    {"action": "txn.verify_rotations", "txn": "$h8_txn", "height": 630000, "fork_active": false, "expect_error": "not allowed before fork"}
+  ]
+}

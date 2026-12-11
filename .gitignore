@@ -27,3 +27,6 @@ data/fileannouncement-paid/
 
 # Each app under clients/ is an independent Git repository
 clients/*/
+
+# Integration lab run artifacts
+.integration-work/

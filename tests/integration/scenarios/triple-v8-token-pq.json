@@ -1,0 +1,34 @@
+{
+  "id": "triple-v8-token-pq",
+  "title": "Triple carrier: token operation in a PQ-committed v8 transaction",
+  "description": "Builds one transaction that carries a token relationship and a rotation array, seals an ML-DSA commitment into the preimage, signs the confirming reveal, verifies the fused structure and applies the token transfer to the ledger.",
+  "features": ["tokens", "multi_rotation", "pq"],
+  "tags": ["triple", "smoke"],
+  "requires_mldsa": true,
+  "config": {
+    "height": 640000,
+    "KEL_MULTI_ROTATION_FORK": 630000,
+    "KEL_ROTATION_PAIR_REMOVAL_FORK": 630144,
+    "TOKEN_OPERATIONS_FORK": 640000,
+    "PQ_COMMITMENT_FORK": 650000,
+    "PQ_SIGNATURE_FORK": 650001
+  },
+  "steps": [
+    {"action": "identity.create", "id": "alice"},
+    {"action": "identity.create", "id": "bob"},
+    {"action": "pq.keygen", "id": "pqalice", "seed": "triple-pq"},
+    {"action": "token.op", "actor": "alice", "op": "create", "name": "Triple", "symbol": "TRP", "decimals": 0, "max_supply": "1000000", "minter": "$alice.address", "save_as": "token"},
+    {"action": "token.op", "actor": "alice", "op": "mint", "token_id": "$token", "to": "$alice.address", "amount": "1000"},
+    {"action": "rotation.build", "save_as": "rot", "count": 2, "seed": "triple-rotation"},
+    {"action": "txn.hash", "identity": "alice", "rotations": "$rot", "token_op": {"op": "transfer", "token_id": "$token", "transfers": [{"to": "$bob.address", "amount": "10"}]}, "save_as": "h_plain"},
+    {"action": "txn.hash", "identity": "alice", "rotations": "$rot", "token_op": {"op": "transfer", "token_id": "$token", "transfers": [{"to": "$bob.address", "amount": "10"}]}, "pq_public_key": "$pqalice.public_hex", "save_as": "h_pq"},
+    {"action": "assert.not_equal", "left": "$h_plain", "right": "$h_pq"},
+    {"action": "txn.sign_rotations", "txn": "$h_pq_txn", "keys": "$rot_keys", "hash": "$h_pq"},
+    {"action": "txn.verify_rotations", "txn": "$h_pq_txn", "height": 640000},
+    {"action": "token.roundtrip", "identity": "alice", "op": {"op": "transfer", "token_id": "$token", "transfers": [{"to": "$bob.address", "amount": "10"}]}},
+    {"action": "token.op", "actor": "alice", "op": "transfer", "token_id": "$token", "transfers": [{"to": "$bob.address", "amount": "10"}]},
+    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$bob.address", "expected": 10},
+    {"action": "fork.assert_order"},
+    {"action": "pq.available", "expected": true}
+  ]
+}

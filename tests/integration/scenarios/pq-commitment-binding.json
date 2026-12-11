@@ -1,0 +1,23 @@
+{
+  "id": "pq-commitment-binding",
+  "title": "PQ envelope binds to the committed ML-DSA key",
+  "description": "A hybrid signature produced with one key must not verify against another identity's commitment, even though both envelopes are internally consistent.",
+  "features": ["pq"],
+  "tags": ["pq", "negative"],
+  "requires_mldsa": true,
+  "config": {
+    "height": 650001,
+    "PQ_COMMITMENT_FORK": 650000,
+    "PQ_SIGNATURE_FORK": 650001
+  },
+  "steps": [
+    {"action": "identity.create", "id": "alice"},
+    {"action": "identity.create", "id": "bob"},
+    {"action": "pq.keygen", "id": "pqalice", "seed": "binding-alice"},
+    {"action": "pq.keygen", "id": "pqbob", "seed": "binding-bob"},
+    {"action": "pq.sign", "identity": "alice", "pq": "pqalice", "message": "commitment", "save_as": "sig"},
+    {"action": "pq.verify", "identity": "alice", "pq": "pqalice", "signature": "$sig", "message": "commitment", "expected_key": "committed", "expected": true},
+    {"action": "pq.verify", "identity": "alice", "pq": "pqalice", "signature": "$sig", "message": "commitment", "expected_key": "other", "other_pq": "pqbob", "expected": false},
+    {"action": "pq.verify", "identity": "alice", "pq": "pqalice", "signature": "$sig", "message": "commitment", "expected_key": "none", "expected": true}
+  ]
+}
