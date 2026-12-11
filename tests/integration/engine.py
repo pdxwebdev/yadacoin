@@ -484,27 +484,33 @@ async def txn_hash(ctx, step):
             relationship.to_string().encode("utf-8")
         ).hexdigest()
     first = rotations[0] if rotations else None
-    txn = Transaction(
-        txn_time=int(step.get("time", 0)),
-        transaction_signature="",
-        relationship=relationship,
-        relationship_hash=relationship_hash,
-        public_key=identity["public_key"],
-        fee=step.get("fee", 0),
-        version=version,
-        prerotated_key_hash=first["prerotated_key_hash"] if first else "",
-        twice_prerotated_key_hash=(first["twice_prerotated_key_hash"] if first else ""),
-        public_key_hash=first["public_key_hash"] if first else "",
-        prev_public_key_hash=step.get("prev_public_key_hash", "1IntegrationPrev"),
-        rotations=(
+    parameters = inspect.signature(Transaction.__init__).parameters
+    txn_kwargs = {
+        "txn_time": int(step.get("time", 0)),
+        "transaction_signature": "",
+        "relationship": relationship,
+        "relationship_hash": relationship_hash,
+        "public_key": identity["public_key"],
+        "fee": step.get("fee", 0),
+        "version": version,
+        "prerotated_key_hash": first["prerotated_key_hash"] if first else "",
+        "twice_prerotated_key_hash": (
+            first["twice_prerotated_key_hash"] if first else ""
+        ),
+        "public_key_hash": first["public_key_hash"] if first else "",
+        "prev_public_key_hash": step.get("prev_public_key_hash", "1IntegrationPrev"),
+        "inputs": [],
+        "outputs": [],
+    }
+    if "rotations" in parameters:
+        txn_kwargs["rotations"] = (
             rotations
             if version == getattr(CHAIN, "MULTI_ROTATION_TXN_VERSION", 8)
             else None
-        ),
-        pq_public_key=step.get("pq_public_key", ""),
-        inputs=[],
-        outputs=[],
-    )
+        )
+    if "pq_public_key" in parameters:
+        txn_kwargs["pq_public_key"] = step.get("pq_public_key", "")
+    txn = Transaction(**txn_kwargs)
     value = await txn.generate_hash()
     name = step.get("save_as", "hash")
     ctx.vars[name] = value

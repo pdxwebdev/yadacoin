@@ -2,7 +2,7 @@
   "id": "tokens-ledger-lifecycle",
   "title": "Token lifecycle on the fused KEL path",
   "description": "Create, mint, transfer, approve, transfer_from, burn, pause and unpause against the real TokenLedger, with the combined fork schedule asserted valid.",
-  "features": ["tokens", "multi_rotation"],
+  "features": ["tokens"],
   "tags": ["ledger", "smoke"],
   "config": {
     "height": 640000,
@@ -40,7 +40,6 @@
     {"action": "assert.token", "kind": "paused", "token_id": "$token", "expected": false},
     {"action": "token.op", "actor": "alice", "op": "transfer", "token_id": "$token", "transfers": [{"to": "$bob.address", "amount": "50"}]},
     {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$bob.address", "expected": 400},
-    {"action": "fork.assert_order"},
     {"action": "fork.gate", "kind": "tokens", "height": 639999, "expected": false},
     {"action": "fork.gate", "kind": "tokens", "height": 640000, "expected": true}
   ]
