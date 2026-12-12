@@ -96,7 +96,7 @@ activation fork; v8 is the only valid version at/after it.
 Required ordering, with all live features at one coordinated activation height:
 
 ```
-PQ_COMMITMENT_FORK  <=  ACTIVATION
+PQ_COMMITMENT_FORK = ACTIVATION
 KEL_MULTI_ROTATION_FORK = ACTIVATION
 KEL_ROTATION_PAIR_REMOVAL_FORK = ACTIVATION
 TOKEN_OPERATIONS_FORK = ACTIVATION
@@ -106,9 +106,11 @@ PQ_SIGNATURE_FORK = ACTIVATION
 - Everything goes live at one fork: v8 is the only transaction format, legacy
   pairs are rejected, PQ signatures (transaction and element) are mandatory,
   and token operations are active.
-- PQ commitments may be registered before `ACTIVATION` (enrollment window);
-  without a pre-fork commitment window, existing identities cannot be ready on
-  the activation block.
+- There is **no pre-fork PQ enrollment window**. Commitments and signatures
+  both activate at `ACTIVATION`. Existing identities must enroll at/after the
+  fork; the enrollment transaction itself must be allowed without a hybrid
+  signature because it is what establishes the commitment. Every subsequent
+  KEL transaction is PQ-mandatory.
 - Current placeholders are temporary and must be collapsed to the activation
   height in one release: v8 `630000`, pair removal `630144`, tokens `10**9`,
   PQ commitment `1_000_000_000`, PQ signature `1_000_000_001`.
@@ -432,11 +434,12 @@ resolve before activation, not before integration work.
 
 Resolved: one activation fork enables v8-only transactions, legacy-pair
 rejection, PQ signatures (transaction + element), token operations and verifier
-claims; v7 is rejected at that fork; coinbase is a single v8 transaction; the
-release version is 14.0.0 and `MIN_VERSION` moves to 14.0.0 at activation.
+claims; v7 is rejected at that fork; coinbase is a single v8 transaction; there
+is no PQ pre-enrollment window; the release version is 14.0.0 and `MIN_VERSION`
+moves to 14.0.0 at activation.
 
-1. Activation height for the single fork (PQ commitment enrollment may be
-   earlier).
+1. Activation height for the single fork; PQ commitments and signatures share
+   it, with no pre-fork enrollment window.
 2. Client ship dates: all JS/hardware/password clients must ship v8 + ML-DSA
    before the activation height.
 3. Coinbase PQ policy: v8 coinbase with hybrid signature from launch, or an
@@ -460,6 +463,9 @@ release version is 14.0.0 and `MIN_VERSION` moves to 14.0.0 at activation.
 14. Credential v1 sunset behavior and v2 issuance/receipt migration.
 15. Whether token operations require verifier claims at launch, and which
     trust list applies.
+16. Enrollment bootstrap rule at activation: allow the first
+    commitment-bearing enrollment transaction without a hybrid signature
+    (recommended), or require another migration path.
 
 ## 8. Hard prohibitions on this branch
 

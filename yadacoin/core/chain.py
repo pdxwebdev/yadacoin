@@ -202,8 +202,8 @@ class CHAIN(object):
     # infrastructure readiness is confirmed.
     PQ_COMMITMENT_FORK = 1_000_000_000
     PQ_SIGNATURE_FORK = 1_000_000_001
-    if PQ_SIGNATURE_FORK <= PQ_COMMITMENT_FORK:
-        raise ValueError("PQ_SIGNATURE_FORK must be after PQ_COMMITMENT_FORK")
+    if PQ_SIGNATURE_FORK < PQ_COMMITMENT_FORK:
+        raise ValueError("PQ_SIGNATURE_FORK must be at or after PQ_COMMITMENT_FORK")
 
     @classmethod
     def target_block_time(cls, network: str):
