@@ -1,7 +1,7 @@
 # Quadruple Implementation: Custom Tokens + ML-DSA-65 + KEL v8 Multi-Rotation + Verifier Claims
 
 Status: **combined scaffolds integrated, consensus wiring still gated off.**
-Branch: `feat/triple-implementation` (renamed to `feat/quadruple-implementation` when the verifier branch merges; worktree `/home/t/yadacoin-triple-implementation`,
+Branch: `feat/quadruple-implementation` (worktree `/home/t/yadacoin-triple-implementation`,
 based on `refs/heads/master` @ `c172634b`).
 This document is the integration contract for the four feature lines below.
 Where it conflicts with an individual design doc, this document wins for the
@@ -280,9 +280,9 @@ Merged scaffolds:
 - Design docs: `docs/custom_tokens_plan.md`, `docs/token_design.md`,
   `docs/post_quantum.md`, `docs/post_quantum_merge_orchestrator.md`,
   `docs/kel_dual_rotation_v8.md`
-- Verifier claims: `feat/verifier-onboarding` is committed but **not yet
-  merged** into this branch; its claim, revocation and trust-anchor modules,
-  tests and three credentials lab scenarios join at integration time.
+- Verifier claims: merged from `feat/verifier-onboarding` in `b12f6cda`;
+  claim, revocation, trust-anchor and verifier modules plus the three
+  credentials lab scenarios are present.
 - Integration lab: `tests/integration/` with 14 configurable JSON scenarios
   (11 active, 3 pending) and a JSONL runner with live state. The kickoff /
   monitoring dashboard lives in the local `plugins/integrationlab` plugin and only
@@ -412,10 +412,11 @@ Combined regressions must cover:
 
 Verified in this worktree so far:
 
-- `test_dualrotation.py`, `test_pqcrypto.py`, `test_tokenoperation.py`:
-  **114 passed**.
-- Integration lab (`pytest tests/integration`): **19 passed**; scenario runner
-  `--all`: **11 passed, 3 skipped (pending)**; plugin contract tests
+- `test_dualrotation.py`, `test_pqcrypto.py`, `test_tokenoperation.py`,
+  `test_transaction.py`, `test_block.py`: **418 passed**.
+- Verifier and claim/revocation/trust-anchor tests: **148 passed**.
+- Integration lab (`pytest tests/integration`): **25 passed**; scenario runner
+  `--all`: **15 passed, 0 failed, 3 skipped (pending)**; plugin contract tests
   (`pytest plugins/integrationlab/tests`): **4 passed**.
 - Broader core regression (transaction, keyeventlog, keyrotation, chain,
   identity/branch announcements, mongo, miningpool, payout, blockchain):
