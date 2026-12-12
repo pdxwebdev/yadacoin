@@ -432,40 +432,50 @@ Verified in this worktree so far:
 Consolidated from the four design sources (token, PQ, KEL v8, verifier);
 resolve before activation, not before integration work.
 
-Resolved: one activation fork enables v8-only transactions, legacy-pair
-rejection, PQ signatures (transaction + element), token operations and verifier
-claims; v7 is rejected at that fork; coinbase is a single v8 transaction; there
-is no PQ pre-enrollment window; a fused transaction pays one fee and occupies
-one slot regardless of rotation count (`MAX_ROTATIONS_PER_TXN = 4` bounds the
-verification cost); the release version is 14.0.0 and `MIN_VERSION` moves to
-14.0.0 at activation.
+Resolved:
 
-1. Activation height for the single fork; PQ commitments and signatures share
-   it, with no pre-fork enrollment window.
+- One activation fork enables v8-only transactions, legacy-pair rejection, PQ
+  transaction and element signatures, token operations and verifier claims.
+- v7 is rejected at that fork; there is no pair-removal or v7 buffer.
+- Coinbase is a single v8 transaction with a hybrid signature from launch.
+- PQ is v8-only with no pre-enrollment window; commitments and signatures share
+  the activation height.
+- A fused transaction pays one fee and occupies one slot regardless of rotation
+  count; `MAX_ROTATIONS_PER_TXN = 4` bounds verification cost.
+- Versions above 8 are always rejected; v7 is rejected at activation.
+- Tokens are v8-only and applied on fused-transaction inclusion.
+- Verifier claims are merged and activate at the same fork.
+- `VERSION` is 14.0.0; `MIN_VERSION` moves to 14.0.0 at activation.
+
+Still open:
+
+1. Activation height for the single fork.
 2. Client ship dates: all JS/hardware/password clients must ship v8 + ML-DSA
-   before the activation height.
-3. Coinbase PQ policy: v8 coinbase with hybrid signature from launch, or an
-   explicit exception.
-4. Hybrid element signatures: implement and enforce at `PQ_SIGNATURE_FORK`
-   (task I4).
-5. `MAX_ROTATIONS_PER_TXN` (currently 4) and rotation-aware block weighting if
-   raised.
-7. PQ migration of existing identities and whether element keys require their
-   own PQ commitments.
-8. Takedown exemption for token KEL entries.
-9. Token recipient inception requirement, pause scope, batch caps.
-10. Bridge trust model (federation vs dynamic-node threshold vs light client).
-11. Unknown-version rejection is resolved: versions above 8 are always
-    rejected; v7 is rejected at the activation fork.
-12. Trust-root anchoring: pinned identity transaction only vs on-chain trust
-    list anchor hash; rotation procedure and distribution.
-13. Claim registry governance, delegation policy and verifier disclosure rules.
-14. Credential v1 sunset behavior and v2 issuance/receipt migration.
-15. Whether token operations require verifier claims at launch, and which
-    trust list applies.
-16. Enrollment bootstrap rule at activation: allow the first
-    commitment-bearing enrollment transaction without a hybrid signature
-    (recommended), or require another migration path.
+   and QR v2 before activation.
+3. PQ migration of existing identities and whether rotation elements inherit
+   the inception commitment (recommended) or need their own.
+4. Token authority and rules: creator/issuer/minter, pause, recipient KEL
+   inception, supply cap, batch/size caps and fee priority.
+5. Token bridge/wrapping scope and trust model (native-only v1 recommended).
+6. Takedown interaction: token ledger state independent of relationship
+   takedown, issuer pause only (recommended).
+7. Token-claim coupling: no mandatory verifier claims for token operations at
+   launch (recommended).
+8. Trust-root anchoring: pinned identity transaction plus signed rotation
+   statement; whether the trust-list hash is also anchored on-chain.
+9. Claim registry governance: who publishes claims, delegation policy (one hop
+   recommended), registry versioning and disclosure rules.
+10. Credential v1 sunset behavior and v2 issuance/receipt migration.
+11. Verifier surfaces: HTTP/API, issuer/trust-root tooling, wallet/credential
+    UI order.
+12. QR v2 payload and client split: per-element WIFs, 32-byte PQ seed, JS
+    derives ML-DSA and signs while the device displays (recommended); v1 QR
+    only before activation.
+13. Enrollment bootstrap: exempt the first commitment-bearing enrollment
+    transaction from the hybrid requirement (recommended) or define another
+    migration path.
+14. Release gates: 100% core coverage, green full suite, audits, regnet soak
+    and `h-1/h/h+1` activation rehearsal.
 
 ## 8. Hard prohibitions on this branch
 
