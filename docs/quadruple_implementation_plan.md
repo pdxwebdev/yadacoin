@@ -435,8 +435,10 @@ resolve before activation, not before integration work.
 Resolved: one activation fork enables v8-only transactions, legacy-pair
 rejection, PQ signatures (transaction + element), token operations and verifier
 claims; v7 is rejected at that fork; coinbase is a single v8 transaction; there
-is no PQ pre-enrollment window; the release version is 14.0.0 and `MIN_VERSION`
-moves to 14.0.0 at activation.
+is no PQ pre-enrollment window; a fused transaction pays one fee and occupies
+one slot regardless of rotation count (`MAX_ROTATIONS_PER_TXN = 4` bounds the
+verification cost); the release version is 14.0.0 and `MIN_VERSION` moves to
+14.0.0 at activation.
 
 1. Activation height for the single fork; PQ commitments and signatures share
    it, with no pre-fork enrollment window.
@@ -446,9 +448,7 @@ moves to 14.0.0 at activation.
    explicit exception.
 4. Hybrid element signatures: implement and enforce at `PQ_SIGNATURE_FORK`
    (task I4).
-5. Fee policy for fused transactions: one tx carrying N rotations pays for one
-   slot or N (affects miner preference).
-6. `MAX_ROTATIONS_PER_TXN` (currently 4) and rotation-aware block weighting if
+5. `MAX_ROTATIONS_PER_TXN` (currently 4) and rotation-aware block weighting if
    raised.
 7. PQ migration of existing identities and whether element keys require their
    own PQ commitments.

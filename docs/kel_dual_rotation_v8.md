@@ -276,8 +276,9 @@ Ordered; each phase is independently reviewable.
 2. Anti-DoS: cap on `len(rotations)` is consensus (`MAX_ROTATIONS_PER_TXN`);
    verify cost per transaction scales linearly, so block tx-count limits
    (`block.py:1676`) need a rotation-aware weighting if the cap is ever raised.
-3. Fee market: a fused transaction should pay for **two** key-event slots, or
-   miners will prefer legacy pairs until Phase B. Decide in P3.
+3. Fee market: **resolved** — a fused transaction pays one fee and occupies
+   one slot regardless of rotation count. `MAX_ROTATIONS_PER_TXN = 4` bounds
+   the verification cost; revisit only if the cap is raised.
 4. Malleability check: element signatures are over the hash, and the hash
    covers element `public_key` but not `signature`, so a third party cannot
    substitute another element signature without changing the hash. Add an
@@ -294,16 +295,15 @@ Ordered; each phase is independently reviewable.
 
 ## 7. Open decisions
 
-1. **Activation buffer size** — `KEL_ROTATION_PAIR_REMOVAL_FORK` is currently
-   activation + 144 blocks (~24 h at 10 min targets). Needs an operator
-   adoption signal before it is fixed.
+1. **Activation buffer** — **resolved**: there is no buffer. v8 activation,
+   pair removal and v7 disable share one height.
 2. **`MAX_ROTATIONS_PER_TXN`** — currently 4. Higher caps need the fee/slot
    weighting in P6.3 first.
-3. **Do fused transactions pay two slots in fees?** Open; affects P3 and P6.3.
-4. **Coinbase re-anchor under v8** — the coinbase confirming template
-   (`keyrotation.py:2694`) exists only because a coinbase cannot carry a second
-   signature. A v8 coinbase *can* (the confirming element signs it), which
-   removes `template_kel` entirely — attractive but a larger mining change.
+3. **Fused fees** — **resolved**: one fee and one slot per transaction,
+   regardless of rotation count.
+4. **Coinbase under v8** — **resolved**: coinbase is a single v8 transaction
+   at launch. Remove the confirming-template/re-anchor path (`template_kel`)
+   as part of the v8 producer migration.
 5. **secp256r1 `RotationAnnouncement`** — should each element optionally carry
    its own P-256 announcement, or stay on element 0 only? Currently untouched.
 6. **`counter`** — not covered by any signature today (no preimage, no
