@@ -1080,7 +1080,10 @@ class BlockChainUtils(object):
             return None
         utxos = await self._load_tagged_utxos(inception)
         if not utxos:
-            return 0.0
+            # No tagged outputs for this inception: historical outputs are not
+            # tagged, so fall back to the legacy per-address scan instead of
+            # reporting a false zero balance.
+            return None
         candidates = {
             out.get("to")
             for item in utxos

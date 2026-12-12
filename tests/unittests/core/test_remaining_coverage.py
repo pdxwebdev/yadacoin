@@ -225,7 +225,7 @@ class RemainingBUCoverage(AsyncTestCase):
             with patch.object(self.bu.mongo, "balance_executor", None):
                 self.assertIsNone(await self.bu._tagged_kel_balance("addr"))
             self.bu._load_tagged_utxos = AsyncMock(return_value=[])
-            self.assertEqual(await self.bu._tagged_kel_balance("addr"), 0.0)
+            self.assertIsNone(await self.bu._tagged_kel_balance("addr"))
             self.bu._load_tagged_utxos = AsyncMock(
                 return_value=[
                     {
@@ -483,4 +483,9 @@ class RemainingKelCoverage(AsyncTestCase):
             await KeyEventLog.stamp_known_block_outputs(
                 5, [txn_obj, txn_dict, txn_empty]
             )
-        mock_db.blocks.update_one.assert_awaited()
+            mock_db.blocks.update_one.assert_awaited()
+
+            # No output addresses at all -> early return, no DB writes.
+            mock_db.blocks.update_one.reset_mock()
+            await KeyEventLog.stamp_known_block_outputs(5, [txn_empty, Txn([Out(None)])])
+        mock_db.blocks.update_one.assert_not_awaited()
