@@ -26,6 +26,11 @@ combined branch; the individual docs remain the detail references.
   the KEL and checks the signature.
 - **Hardware wallet** holds seeds, derives/provisions PQ keys and rotation
   precommitments, and the JS wallet signs. It does not sign ML-DSA on-device.
+- **KELs can transition from secp256k1 to PQ**: precommitment addresses/hashes
+  carry a type/version, so the verifier selects the address/hash algorithm from
+  the committed type rather than from the chain position. Legacy untyped
+  hashes are treated as secp; once a PQ key is recognized, subsequent
+  precommitments use the PQ address format.
 - **Tokens and verifier claims are v8-only**; v7 users can still transfer
   legacy value and may convert at any time.
 - **Version 14.0.0**; `MIN_VERSION` moves at activation because old nodes
@@ -279,6 +284,37 @@ transaction at/after the fork; v2 + PQ QR -> v8 hybrid where PQ is active;
 old v7 JS/firmware rejected at the fork; wrong-chain QR; truncated/chunked
 payload; new JS with old firmware only in the pre-fork window.
 
+### 2.10 Key event log transition from secp256k1 to PQ
+
+A KEL may transition key type without creating a new identity. The rule:
+
+- Every `public_key_hash`, `prerotated_key_hash` and
+  `twice_prerotated_key_hash` value is a typed address/hash: legacy secp
+  P2PKH, or the PQ address format. Legacy untyped values are interpreted as
+  secp.
+- The verifier chooses the address/hash algorithm from the typed value. It
+  never guesses from field position or key length.
+- A rotation entry signed by the current secp key may commit to PQ next/twice
+  addresses. That entry is a v7 transaction (secp authorization). Once the PQ
+  key is recognized, subsequent KEL entries are v8 PQ-only transactions.
+- `prev_public_key_hash`, `twice_prerotated_key_hash` and slot uniqueness must
+  work across the type boundary; each link carries its own type.
+- A PQ address is the KEL/identity transaction reference described in §0, so
+  the precommitment hash is the hash/address of that reference, not an embedded
+  ML-DSA public key.
+- Value conversion and key-type transition are separate: v7 UTXOs remain
+  spendable, conversion is one transaction per direction, and KEL transition
+  changes the authorization key for future entries.
+
+Recommended: **no PQ-to-secp KEL downgrade.** Once an identity is on a PQ key,
+it should not be able to rotate back to secp, to avoid a quantum downgrade
+attack. Value can still move to v7 addresses in either direction.
+
+Open details: the exact type marker/prefix, the PQ address hash algorithm,
+whether transition is a distinct transaction type or just a typed rotation
+entry, legacy KEL indexing, hardware precommitment provisioning and the
+mixed-type test matrix.
+
 ## 3. Merge provenance and conflict resolution
 
 Patches were exported from the three worktrees without modifying them, applied
@@ -473,6 +509,9 @@ Resolved:
 - Hardware wallet holds seeds, provisions PQ keys/rotation precommitments; JS
   signs. No on-device ML-DSA signing.
 - Tokens and verifier claims are v8-only.
+- KELs can transition from secp256k1 to PQ; precommitment addresses are typed
+  so the verifier selects the hash algorithm. No PQ-to-secp downgrade
+  (recommended).
 - Versions above 8 are always rejected.
 - One activation fork enables v8, PQ, tokens and verifier claims; v7 continues.
 - `VERSION` is 14.0.0; `MIN_VERSION` moves to 14.0.0 at activation.
@@ -492,13 +531,16 @@ Still open:
    before use.
 6. Hardware provisioning contract: seed/PQ key export, rotation precommitment
    format, dual v7/v8 QR support, and secure storage.
-7. Migration/conversion tests: v7->PQ and PQ->v7 outputs, old UTXO spend,
+7. KEL transition details: exact type marker/prefix, PQ address hash algorithm,
+   transition transaction shape, legacy indexing, and whether any PQ-to-secp
+   downgrade is ever allowed (recommended: no).
+8. Migration/conversion tests: v7->PQ and PQ->v7 outputs, old UTXO spend,
    reorg, restart, and address resolution through KEL.
-8. Trust-root anchoring, claim registry governance, credential v1 sunset,
+9. Trust-root anchoring, claim registry governance, credential v1 sunset,
    verifier surfaces.
-9. Token rules, bridge/wrapping scope, takedown independence and token-claim
-   coupling.
-10. Release gates: 100% core coverage, full suite, audits, regnet soak and
+10. Token rules, bridge/wrapping scope, takedown independence and token-claim
+    coupling.
+11. Release gates: 100% core coverage, full suite, audits, regnet soak and
     activation rehearsal.
 
 ## 8. Hard prohibitions on this branch
