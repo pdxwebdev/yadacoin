@@ -99,7 +99,8 @@ A scenario is a JSON object:
 - Steps support `label` (display name) and `expect_error` (substring that must
   appear in the raised error; the step is then reported as `expected_error`).
 - `features` drives availability. A scenario runs only when the feature code it
-  names is present on the current branch (`multi_rotation`, `pq`, `tokens`);
+  names is present on the current branch (`multi_rotation`, `pq`, `tokens`,
+`credentials`, `revocation`);
   otherwise it is reported as `skipped` with `feature unavailable: ...` and
   listed as unavailable in the dashboard. Unknown feature names are treated as
   informational. This lets the same catalog run on master and on every feature
@@ -134,6 +135,11 @@ Step values starting with `$` resolve against the run context:
 | `txn.hash` | compute the real v7/v8 preimage (optionally with token op and PQ key) |
 | `txn.sign_rotations` | sign each confirming reveal over the transaction hash |
 | `txn.verify_rotations` | call the real `_verify_multi_rotation` gate (height or explicit flag) |
+| `claim.build` / `claim.verify` / `claim.roundtrip` | sign, verify and Transaction round-trip a claim announcement |
+| `credential.build` / `credential.roundtrip` | build a v1/v2 credential announcement and round-trip its relationship |
+| `revocation.build` / `revocation.verify` | sign and verify a revocation announcement |
+| `revocation.index` / `revocation.assert` | build a verified revocation index and assert issuer/claim decisions |
+| `announcement.verify` | call `Transaction.verify` on a claim or revocation announcement, including the fork gate |
 | `pq.keygen` / `pq.sign` / `pq.verify` | deterministic ML-DSA keys and hybrid envelope checks |
 | `pq.available` | assert ML-DSA availability |
 | `fork.assert_order` / `fork.gate` | schedule invariant and per-feature height gates |
@@ -153,6 +159,15 @@ Active (must pass where available):
 - `pq-hybrid-envelope` — committed, mismatched, tampered, unbound verification.
 - `pq-commitment-binding` — envelope binds to the identity's committed key.
 - `triple-v8-token-pq` — token op in a PQ-committed v8 carrier, end to end.
+- `credentials-claim-announcement` — claim announcements validate structure,
+  round-trip, and are fork-gated; the carrying transaction is the signature.
+  Delegator claims list the claim transaction IDs they may issue. Delegation is one hop: only the root may issue a delegator claim.
+- `credentials-credential-claim-binding` — v2 requires `claim_transaction_id`
+  and commits it to the preimage; v1 keeps its historical preimage including
+  the legacy `issuer_username_signature`.
+- `credentials-revocation-announcement` — revocations name the grant
+  transaction ID they withdraw, carry no nested signature, and revoked grants
+  map back to issuer/claim pairs.
 - `fork-schedule` — shipped constants satisfy the combined ordering invariant.
 - `fork-schedule-invalid` — broken override is rejected.
 

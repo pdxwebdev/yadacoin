@@ -348,16 +348,24 @@ class Mongo(object):
             name="__txn_rel_content_takedown_id",
             sparse=True,
         )
+        __txn_rel_revocation_grant = IndexModel(
+            [
+                (
+                    "transactions.relationship.revocation.grant_transaction_id",
+                    ASCENDING,
+                )
+            ],
+            name="__txn_rel_revocation_grant",
+            sparse=True,
+        )
         __txn_profile_fields = [
             "transactions.relationship.node.identity.username",
             "transactions.relationship.agent.identity.username",
             "transactions.relationship.node.identity.username_signature",
             "transactions.relationship.agent.identity.username_signature",
             "transactions.relationship.credential.subject_username_signature",
-            "transactions.relationship.credential.issuer_username_signature",
             "transactions.relationship.node.identity_announcement",
             "transactions.relationship.branch.identity_announcement",
-            "transactions.relationship.credential.issuer_identity_announcement",
         ]
         __txn_profile_indexes = [
             IndexModel(
@@ -431,6 +439,7 @@ class Mongo(object):
                 __txn_rel_file_id,
                 __txn_rel_file_thumbnail_id,
                 __txn_rel_content_takedown_id,
+                __txn_rel_revocation_grant,
                 __public_key_outputs_to,
                 __txn_public_key_outputs_to,
             ]
@@ -591,10 +600,8 @@ class Mongo(object):
             "relationship.node.identity.username_signature",
             "relationship.agent.identity.username_signature",
             "relationship.credential.subject_username_signature",
-            "relationship.credential.issuer_username_signature",
             "relationship.node.identity_announcement",
             "relationship.branch.identity_announcement",
-            "relationship.credential.issuer_identity_announcement",
         ]
         __mempool_profile_indexes = [
             IndexModel(

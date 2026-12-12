@@ -17,6 +17,7 @@ import time
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from bitcoin.wallet import P2PKHBitcoinAddress
 from coincurve import PrivateKey
@@ -34,6 +35,7 @@ FORK_KEYS = (
     "TOKEN_OPERATIONS_FORK",
     "PQ_COMMITMENT_FORK",
     "PQ_SIGNATURE_FORK",
+    "CREDENTIAL_CLAIMS_FORK",
 )
 SCENARIO_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _REF_RE = re.compile(r"^(?:\$\{([A-Za-z0-9_.\-]+)\}|\$([A-Za-z0-9_.\-]+))$")
@@ -66,6 +68,8 @@ FEATURE_MODULES = {
     "multi_rotation": "yadacoin.core.dualrotation",
     "pq": "yadacoin.core.pqcrypto",
     "tokens": "yadacoin.core.tokenoperation",
+    "credentials": "yadacoin.core.claimannouncement",
+    "revocation": "yadacoin.core.revocationannouncement",
 }
 _feature_cache = {}
 
@@ -403,6 +407,243 @@ def token_roundtrip(ctx, step):
     }
 
 
+def _claim_module():
+    return _require_feature("credentials")
+
+
+def _credential_module():
+    _require_feature("credentials")
+    from yadacoin.core import credentialannouncement
+
+    return credentialannouncement
+
+
+def _revocation_module():
+    return _require_feature("revocation")
+
+
+@action("claim.build")
+def claim_build(ctx, step):
+    module = _claim_module()
+    claim = module.ClaimAnnouncement(
+        claim_id=step["claim_id"],
+        claim_version=int(step.get("claim_version", 1)),
+        description=step["description"],
+        fields=list(step["fields"]),
+        issued_at=int(step.get("issued_at", time.time())),
+        delegates=step.get("delegates"),
+    )
+    doc = claim.to_dict()
+    ctx.vars[step.get("save_as", "claim")] = doc
+    return {"claim_id": doc["claim_id"], "claim_version": doc["claim_version"]}
+
+
+@action("claim.roundtrip")
+def claim_roundtrip(ctx, step):
+    _ensure_config()
+    module = _claim_module()
+    doc = ctx.deref(step["doc"])
+    identity = ctx.identity(step["identity"])
+    version = int(step.get("version", getattr(CHAIN, "MULTI_ROTATION_TXN_VERSION", 7)))
+    txn = Transaction(
+        relationship={"claim": doc},
+        public_key=identity["public_key"],
+        version=version,
+    )
+    if not isinstance(txn.relationship, module.ClaimAnnouncement):
+        raise AssertionError("Transaction did not parse the claim relationship")
+    data = txn.to_dict()
+    wrapped = data.get("relationship")
+    if not isinstance(wrapped, dict) or "claim" not in wrapped:
+        raise AssertionError("Transaction.to_dict did not wrap the claim relationship")
+    parsed = Transaction.from_dict(data)
+    if not isinstance(parsed.relationship, module.ClaimAnnouncement):
+        raise AssertionError("Transaction.from_dict did not restore ClaimAnnouncement")
+    original = module.ClaimAnnouncement.from_dict(doc)
+    if parsed.relationship.to_dict() != original.to_dict():
+        raise AssertionError("claim relationship did not round-trip")
+    ctx.vars[step.get("save_as", "claim_announcement")] = parsed.relationship
+    return {"preimage": parsed.relationship.to_string()}
+
+
+@action("credential.build")
+def credential_build(ctx, step):
+    module = _credential_module()
+    identity = ctx.identity(step["identity"])
+    expires = int(step.get("expires", time.time() + 3600))
+    claim = step["claim"]
+    vc = {
+        "@context": ["https://www.w3.org/ns/credentials/v2"],
+        "type": [
+            "VerifiableCredential",
+            step.get("credential_type", claim[:1].upper() + claim[1:] + "Credential"),
+        ],
+        "issuer": step.get("vc_issuer", "did:yadacoin:" + identity["name"]),
+        "credentialSubject": {
+            "id": step["subject"],
+            **step.get("subject_fields", {claim: True}),
+        },
+        "expires": expires,
+        "proof": {
+            "commitment": "02" + "11" * 32,
+            "R": "02" + "22" * 32,
+            "s": "33" * 32,
+        },
+    }
+    credential = module.CredentialAnnouncement(
+        subject_username_signature=step["subject"],
+        claim=claim,
+        expires=expires,
+        vc=vc,
+        version=int(step.get("version", 2)),
+        subject_identity_announcement=step.get("subject_identity_announcement"),
+        issuer_identity_announcement=step.get("issuer_identity_announcement"),
+        issuer_username_signature=step.get("issuer_username_signature"),
+        claim_transaction_id=step.get("claim_transaction_id"),
+    )
+    ctx.vars[step.get("save_as", "credential")] = credential
+    return credential.to_dict()
+
+
+@action("credential.roundtrip")
+def credential_roundtrip(ctx, step):
+    _ensure_config()
+    module = _credential_module()
+    credential = ctx.deref(step["credential"])
+    identity = ctx.identity(step["identity"])
+    version = int(step.get("version", getattr(CHAIN, "MULTI_ROTATION_TXN_VERSION", 7)))
+    txn = Transaction(
+        relationship={"credential": credential.to_dict()},
+        public_key=identity["public_key"],
+        version=version,
+    )
+    if not isinstance(txn.relationship, module.CredentialAnnouncement):
+        raise AssertionError("Transaction did not parse the credential relationship")
+    data = txn.to_dict()
+    wrapped = data.get("relationship")
+    if not isinstance(wrapped, dict) or "credential" not in wrapped:
+        raise AssertionError(
+            "Transaction.to_dict did not wrap the credential relationship"
+        )
+    parsed = Transaction.from_dict(data)
+    if not isinstance(parsed.relationship, module.CredentialAnnouncement):
+        raise AssertionError(
+            "Transaction.from_dict did not restore CredentialAnnouncement"
+        )
+    if parsed.relationship.to_dict() != credential.to_dict():
+        raise AssertionError("credential relationship did not round-trip")
+    preimage = parsed.relationship.to_string()
+    ctx.vars[step.get("save_as", "credential_preimage")] = preimage
+    return {
+        "preimage": preimage,
+        "version": parsed.relationship.version,
+        "claim_transaction_id": parsed.relationship.claim_transaction_id,
+    }
+
+
+@action("revocation.build")
+def revocation_build(ctx, step):
+    module = _revocation_module()
+    revocation = module.RevocationAnnouncement(
+        grant_transaction_id=step["grant_transaction_id"],
+        reason=step.get("reason", "other"),
+        issued_at=int(step.get("issued_at", time.time())),
+    )
+    doc = revocation.to_dict()
+    ctx.vars[step.get("save_as", "revocation")] = doc
+    return {
+        "grant_transaction_id": doc["grant_transaction_id"],
+        "reason": doc["reason"],
+    }
+
+
+@action("revocation.index")
+def revocation_index(ctx, step):
+    module = _revocation_module()
+    docs = [ctx.deref(doc) for doc in step.get("docs") or []]
+    index = module.build_revocation_index(docs)
+    ctx.vars[step.get("save_as", "revocation_index")] = index
+    ctx.vars[step.get("count_as", "revocation_count")] = len(index)
+    return {"revoked": len(index)}
+
+
+@action("revocation.assert")
+def revocation_assert(ctx, step):
+    index = ctx.deref(step["index"])
+    actual = index.is_revoked(step["grant_transaction_id"])
+    expected = bool(step.get("expected", True))
+    if actual != expected:
+        raise AssertionError(f"revocation expected {expected}, got {actual}")
+    return {"revoked": actual}
+
+
+@action("revocation.revoked_claims")
+def revocation_revoked_claims(ctx, step):
+    index = ctx.deref(step["index"])
+    grants = ctx.deref(step.get("grants") or [])
+    values = sorted(
+        f"{issuer}::{claim}" for issuer, claim in index.revoked_issuer_claims(grants)
+    )
+    ctx.vars[step.get("save_as", "revoked_claims")] = values
+    return {"revoked_claims": values}
+
+
+@action("announcement.verify")
+async def announcement_verify(ctx, step):
+    _ensure_config()
+    kind = step["kind"]
+    if kind == "claim":
+        module = _claim_module()
+        relationship_key = "claim"
+        relationship_class = module.ClaimAnnouncement
+    elif kind == "revocation":
+        module = _revocation_module()
+        relationship_key = "revocation"
+        relationship_class = module.RevocationAnnouncement
+    else:
+        raise ScenarioError(f"unknown announcement kind: {kind!r}")
+    doc = ctx.deref(step["doc"])
+    identity = ctx.identity(step["identity"])
+    version = int(step.get("version", 7))
+    txn = Transaction(
+        relationship={relationship_key: doc},
+        public_key=identity["public_key"],
+        version=version,
+    )
+    if not isinstance(txn.relationship, relationship_class):
+        raise AssertionError("Transaction did not parse the announcement relationship")
+    txn.relationship_hash = hashlib.sha256(
+        txn.relationship.to_string().encode("utf-8")
+    ).hexdigest()
+    txn.hash = await txn.generate_hash()
+    signature = PrivateKey(bytes.fromhex(identity["private_key"])).sign(
+        txn.hash.encode("utf-8")
+    )
+    txn.transaction_signature = base64.b64encode(signature).decode("ascii")
+    # Announcement txns are value-less; marking them coinbase-shaped skips the
+    # UTXO spend walk, which needs a full block and database.
+    txn.coinbase = True
+    block = SimpleNamespace(index=int(step.get("height", ctx.height)))
+    verify_kwargs = {
+        "check_credential_announcement": bool(step.get("check", False)),
+        "block": block,
+        "mempool": bool(step.get("mempool", False)),
+    }
+    if kind == "revocation":
+        # The grant and its issuer live in chain storage; the lab has no database
+        # rows, so the issuer-binding check is covered by unit tests instead.
+        with patch.object(txn, "assert_revocation_issuer", new=AsyncMock()):
+            await txn.verify(**verify_kwargs)
+    else:
+        # Claim uniqueness and delegate resolution read chain storage; the lab has
+        # no database rows, so both are covered by unit tests instead.
+        with patch.object(txn, "assert_unique_claim", new=AsyncMock()), patch.object(
+            txn, "assert_delegate_references", new=AsyncMock()
+        ):
+            await txn.verify(**verify_kwargs)
+    return {"verified": True, "height": block.index}
+
+
 @action("rotation.build")
 def rotation_build(ctx, step):
     count = int(step.get("count", 2))
@@ -671,6 +912,10 @@ def fork_gate(ctx, step):
         actual = height >= _fork_value("PQ_COMMITMENT_FORK")
     elif kind == "pq_signature":
         actual = height >= _fork_value("PQ_SIGNATURE_FORK")
+    elif kind == "credential_announcement":
+        actual = height >= _fork_value("CREDENTIAL_ANNOUNCEMENT_FORK")
+    elif kind == "credential_claims":
+        actual = height >= _fork_value("CREDENTIAL_CLAIMS_FORK")
     else:
         raise ScenarioError(f"unknown fork gate: {kind!r}")
     expected = bool(step["expected"])
@@ -707,6 +952,8 @@ def assert_var(ctx, step):
         raise AssertionError(f"{actual!r} != {step['equals']!r}")
     if "contains" in step and step["contains"] not in actual:
         raise AssertionError(f"{step['contains']!r} not in {actual!r}")
+    if "not_contains" in step and step["not_contains"] in actual:
+        raise AssertionError(f"{step['not_contains']!r} unexpectedly in {actual!r}")
     return {"ok": True}
 
 
@@ -907,7 +1154,7 @@ async def run_scenario(spec, overrides=None, emit=None, include_pending=False):
                     result["status"] = "failed"
                     result["error"] = f"step {index} ({action_name}): {message}"
                     result["traceback"] = traceback.format_exc()
-                break
+                    break
             else:
                 status, message = _step_status(raw_step, None, expect_error)
                 duration = int((time.time() - step_started) * 1000)

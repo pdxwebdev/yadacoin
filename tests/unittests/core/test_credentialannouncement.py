@@ -75,8 +75,6 @@ def _ann(expires=None):
     }
     return CredentialAnnouncement(
         subject_username_signature=_SUBJECT,
-        issuer_username_signature=_ISSUER,
-        issuer_identity_announcement=_ISSUER_ID,
         claim=CLAIM_AGE_OVER_18,
         expires=expires,
         vc=vc,
@@ -97,7 +95,7 @@ class TestCredentialAnnouncement(unittest.TestCase):
         c, R, s = ann.proof_parts()
         self.assertEqual(
             ann.to_string(),
-            _SUBJECT + _ISSUER + _ISSUER_ID + CLAIM_AGE_OVER_18 + "123" + c + R + s,
+            _SUBJECT + CLAIM_AGE_OVER_18 + "123" + c + R + s,
         )
 
     def test_zkp_verify_helper(self):
@@ -127,19 +125,13 @@ class TestCredentialAnnouncement(unittest.TestCase):
         proof = generate_proof("11" * 32, prev_key_hash=_SUBJECT)
         vc = {"proof": proof}
         with self.assertRaises(ValueError):
-            CredentialAnnouncement("", _ISSUER, _ISSUER_ID, CLAIM_AGE_OVER_18, 1, vc)
+            CredentialAnnouncement("", _ISSUER_ID, CLAIM_AGE_OVER_18, 1, vc)
         with self.assertRaises(ValueError):
-            CredentialAnnouncement(
-                _SUBJECT, _ISSUER, _ISSUER_ID, CLAIM_AGE_OVER_18, "nope", vc
-            )
+            CredentialAnnouncement(_SUBJECT, _ISSUER_ID, CLAIM_AGE_OVER_18, "nope", vc)
         with self.assertRaises(ValueError):
-            CredentialAnnouncement(
-                _SUBJECT, _ISSUER, _ISSUER_ID, CLAIM_AGE_OVER_18, 0, vc
-            )
+            CredentialAnnouncement(_SUBJECT, _ISSUER_ID, CLAIM_AGE_OVER_18, 0, vc)
         with self.assertRaises(ValueError):
-            CredentialAnnouncement(
-                _SUBJECT, _ISSUER, _ISSUER_ID, CLAIM_AGE_OVER_18, 1, {}
-            )
+            CredentialAnnouncement(_SUBJECT, _ISSUER_ID, CLAIM_AGE_OVER_18, 1, {})
 
     def test_get_string_none_and_extra_fields(self):
         ann = _ann()
@@ -193,6 +185,26 @@ class TestCredentialAnnouncementFork(AsyncTestCase):
         self.assertIn(
             "Credential announcement transactions not allowed", str(ctx.exception)
         )
+
+    async def test_v1_sunset_at_claims_fork(self):
+        from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+        txn = await Transaction.generate(
+            public_key=yadacoin.core.config.CONFIG.public_key,
+            private_key=yadacoin.core.config.CONFIG.private_key,
+        )
+        ann = _ann()
+        txn.relationship = ann
+        txn.relationship_hash = hashlib.sha256(ann.to_string().encode()).digest().hex()
+        txn.hash = await txn.generate_hash()
+        txn.transaction_signature = NodeKeyRotationManager._sign(
+            yadacoin.core.config.CONFIG.private_key, txn.hash
+        )
+        block = MagicMock()
+        block.index = CHAIN.CREDENTIAL_CLAIMS_FORK
+        with self.assertRaises(InvalidTransactionException) as ctx:
+            await txn.verify(check_credential_announcement=True, block=block)
+        self.assertIn("sunset", str(ctx.exception))
 
     async def test_parse_from_dict(self):
         ann = _ann()
@@ -275,7 +287,7 @@ class TestUniqueCredentialIssuance(AsyncTestCase):
         self.assertIsNone(Transaction._credential_issuance_combo({"credential": "bad"}))
         self.assertIsNone(
             Transaction._credential_issuance_combo(
-                {"credential": {"issuer_username_signature": "x"}}
+                {"credential": {"issuer_identity_announcement": "x"}}
             )
         )
         a = self._holder("aaa")
@@ -295,7 +307,7 @@ class TestUniqueCredentialIssuance(AsyncTestCase):
             "id": "aaa",
             "relationship": {
                 "credential": {
-                    "issuer_username_signature": _ISSUER,
+                    "issuer_identity_announcement": _ISSUER_ID,
                     "claim": CLAIM_AGE_OVER_18,
                     "subject_username_signature": _SUBJECT,
                 }
@@ -328,7 +340,7 @@ class TestUniqueCredentialIssuance(AsyncTestCase):
 
         combo = {
             "credential": {
-                "issuer_username_signature": _ISSUER,
+                "issuer_identity_announcement": _ISSUER_ID,
                 "claim": CLAIM_AGE_OVER_18,
                 "subject_username_signature": _SUBJECT,
             }
