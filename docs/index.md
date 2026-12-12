@@ -11,7 +11,7 @@ Welcome to the YadaCoin developer documentation.
 * [Custom Tokens and Token Wrapping (plan)](./custom_tokens_plan) - Design rationale and open decisions for account-style tokens carried by KEL entries.
 * [Custom Tokens (implementation design)](./token_design) - Implementation contract for the token ledger, consensus wiring and activation.
 * [KEL Multi-Rotation Transactions (v8)](./kel_dual_rotation_v8) - Single-transaction KEL advance and the remaining implementation phases.
-* [Triple Implementation Plan](./triple_implementation_plan) - Combined tokens + ML-DSA-65 + KEL v8 integration contract.
+* [Quadruple Implementation Plan](./quadruple_implementation_plan) - Combined tokens + ML-DSA-65 + KEL v8 + verifier claims integration contract.
 * [Integration Testing](./integration_testing) - Configurable scenario catalog, runner and kickoff/monitoring dashboard.
 * [`API`](./API) - Create a new project.
     * [`explorer`](./API/explorer) - Explorer endpoints will return relevant blockchain information for various search terms.

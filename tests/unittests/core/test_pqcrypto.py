@@ -346,3 +346,73 @@ def test_pq_commitment_changes_v7_hash():
     legacy_hash = asyncio.run(legacy.generate_hash())
     committed_hash = asyncio.run(committed.generate_hash())
     assert legacy_hash != committed_hash
+
+
+def test_pq_signature_requirement_is_v8_only():
+    from coincurve import PrivateKey
+
+    from yadacoin.core.chain import CHAIN
+    from yadacoin.core.transaction import Transaction
+
+    priv = "06" * 32
+    pub = PrivateKey.from_hex(priv).public_key.format(compressed=True).hex()
+    kel = dict(
+        public_key=pub,
+        inputs=[],
+        outputs=[],
+        public_key_hash="a" * 40,
+        prerotated_key_hash="b" * 40,
+    )
+    legacy = Transaction(version=7, **kel)
+    fused = Transaction(version=CHAIN.MULTI_ROTATION_TXN_VERSION, **kel)
+    assert legacy.requires_pq_signature() is False
+    assert fused.requires_pq_signature() is True
+    coinbase = Transaction(coinbase=True, public_key=pub, inputs=[], outputs=[])
+    assert coinbase.requires_pq_signature() is True
+
+
+def test_hybrid_signature_rejected_on_v7():
+    import asyncio
+
+    from coincurve import PrivateKey
+
+    from yadacoin.core.transaction import (
+        InvalidTransactionException,
+        Transaction,
+    )
+
+    priv = "07" * 32
+    pub = PrivateKey.from_hex(priv).public_key.format(compressed=True).hex()
+    pq_priv, pq_pub = pqcrypto.pq_keypair_from_material("v7 reject", "sf")
+    txn = Transaction(
+        public_key=pub,
+        inputs=[],
+        outputs=[],
+        version=7,
+        public_key_hash="a" * 40,
+        prerotated_key_hash="b" * 40,
+    )
+    txn.transaction_signature = pqcrypto.hybrid_sign(
+        b"x", priv, pq_priv, pq_pub
+    )
+    with pytest.raises(InvalidTransactionException, match="version 8"):
+        asyncio.run(txn.verify())
+
+
+def test_unknown_transaction_versions_are_rejected():
+    import asyncio
+
+    from coincurve import PrivateKey
+
+    from yadacoin.core.transaction import (
+        InvalidTransactionException,
+        Transaction,
+    )
+
+    priv = "08" * 32
+    pub = PrivateKey.from_hex(priv).public_key.format(compressed=True).hex()
+    txn = Transaction(public_key=pub, inputs=[], outputs=[], version=9)
+    with pytest.raises(
+        InvalidTransactionException, match="unsupported transaction version"
+    ):
+        asyncio.run(txn.verify())

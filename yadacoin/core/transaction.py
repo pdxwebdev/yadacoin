@@ -749,14 +749,42 @@ class Transaction(object):
                 {"id": txn.spent_in_txn.transaction_signature}
             )
 
-    def requires_pq_signature(self) -> bool:
-        """Return True for transactions authenticated by the KEL/node layer.
+    def _require_supported_version(self):
+        """Reject transaction versions newer than the known format.
 
-        Ordinary wallet transfers remain legacy-compatible until the wallet
-        ecosystem has ML-DSA address support; KEL and miner signatures are
-        node-controlled and are included in the first PQ activation.
+        Version 7 remains valid before the activation fork and version 8 at or
+        after it; versions above 8 have no defined consensus rules and must
+        never be accepted.
         """
-        return bool(self.coinbase or self.are_kel_fields_populated())
+        version = getattr(self, "version", None)
+        if version is None:
+            return
+        try:
+            version = int(version)
+        except (TypeError, ValueError):
+            raise InvalidTransactionException(
+                f"invalid transaction version: {version!r}"
+            )
+        if version > CHAIN.MULTI_ROTATION_TXN_VERSION:
+            raise InvalidTransactionException(
+                "unsupported transaction version {}; maximum is {}".format(
+                    version, CHAIN.MULTI_ROTATION_TXN_VERSION
+                )
+            )
+
+    def requires_pq_signature(self) -> bool:
+        """Return True for transactions that must present a hybrid signature.
+
+        PQ signatures are a version-8 capability. Version 7 KEL transactions
+        remain accepted with classical secp256k1 signatures so existing
+        browser and mobile clients keep working; they are not post-quantum.
+        Coinbase keeps its hybrid exception until the coinbase format decision.
+        """
+        if self.coinbase:
+            return True
+        if not self.are_kel_fields_populated():
+            return False
+        return getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
 
     @staticmethod
     def _pq_key_from_bytes(value):
@@ -1122,16 +1150,23 @@ class Transaction(object):
                 )
                 or 0
             ) + (1 if mempool else 0)
+        self._require_supported_version()
         self._require_pq_commitments_allowed(_pq_gate_height)
         from yadacoin.core import pqcrypto as _pqc_gate
 
-        if (
-            _pqc_gate.is_hybrid_signature(self.transaction_signature)
-            and _pq_gate_height < CHAIN.PQ_COMMITMENT_FORK
-        ):
-            raise InvalidTransactionException(
-                "hybrid signatures are not active at this height"
-            )
+        if _pqc_gate.is_hybrid_signature(self.transaction_signature):
+            if (
+                not self.coinbase
+                and getattr(self, "version", None)
+                != CHAIN.MULTI_ROTATION_TXN_VERSION
+            ):
+                raise InvalidTransactionException(
+                    "hybrid signatures are only valid on version 8 transactions"
+                )
+            if _pq_gate_height < CHAIN.PQ_COMMITMENT_FORK:
+                raise InvalidTransactionException(
+                    "hybrid signatures are not active at this height"
+                )
 
         verify_hash = await self.generate_hash()
         address = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(self.public_key)))

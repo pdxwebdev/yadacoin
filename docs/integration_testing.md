@@ -156,7 +156,7 @@ Active (must pass where available):
 - `fork-schedule` — shipped constants satisfy the combined ordering invariant.
 - `fork-schedule-invalid` — broken override is rejected.
 
-Pending (blocked, reported as skipped with the blocking task from the triple
+Pending (blocked, reported as skipped with the blocking task from the quadruple
 plan): `token-pair-driver` (I2), `pq-element-signatures` (I4),
 `coinbase-v8-collapse` (I3). Feature scenarios are additionally skipped, with
 an availability reason, on branches that do not contain their modules.

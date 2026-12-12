@@ -1,0 +1,470 @@
+# Quadruple Implementation: Custom Tokens + ML-DSA-65 + KEL v8 Multi-Rotation + Verifier Claims
+
+Status: **combined scaffolds integrated, consensus wiring still gated off.**
+Branch: `feat/triple-implementation` (renamed to `feat/quadruple-implementation` when the verifier branch merges; worktree `/home/t/yadacoin-triple-implementation`,
+based on `refs/heads/master` @ `c172634b`).
+This document is the integration contract for the four feature lines below.
+Where it conflicts with an individual design doc, this document wins for the
+combined branch; the individual docs remain the detail references.
+
+## 1. Why these four belong together
+
+All four features modify the same KEL/transaction spine:
+
+| Feature | Source | Base | Carries changes in |
+|---|---|---|---|
+| Custom tokens | `feat/custom-tokens` | `7d98dbd7` | `chain.py`, `transaction.py`, new `tokenoperation.py` |
+| Post-quantum hybrid | `feat/post-quantum-hybrid` | `130239c1` | 12 core files incl. `transaction.py`, `block.py`, `keyrotation.py`, `node.py`, new `pqcrypto.py` |
+| KEL v8 multi-rotation | `feat/kel-dual-rotation` | `c172634b` | 10 core files incl. `transaction.py`, `keyeventlog.py`, `keyrotation.py`, new `dualrotation.py` |
+| Verifier claims | `feat/verifier-onboarding` | `aa09d68e` | `claimannouncement.py`, `revocationannouncement.py`, `trustanchor.py`, `yadacoin/verifier/*`, plus `chain.py`, `transaction.py`, `mongo.py`, 3 lab scenarios |
+
+The individual designs already anticipated each other:
+
+- The token design states the single-transaction model is expected and requires
+  keeping pairing/apply logic in one module (`docs/token_design.md` §2.7, §8).
+- The v8 design fuses exactly the unconfirmed + confirming pair that token ops
+  were designed to ride (`docs/kel_dual_rotation_v8.md` §1–2).
+- The PQ design makes KEL and block signatures hybrid and is explicit that KEL
+  transaction formats must not silently downgrade
+  (`docs/post_quantum_merge_orchestrator.md` §7.2).
+
+Combining them is therefore not a convenience merge: tokens need v8 to avoid
+building a pairing model that v8 removes, and PQ must cover the v8 element
+signatures or the fused form would be a signature downgrade.
+
+## 2. Combined architecture
+
+### 2.1 One KEL step = one transaction (v8)
+
+- A KEL advance is one version-8 transaction whose `rotations` array carries
+  the unconfirmed element plus N confirming elements
+  (`yadacoin/core/dualrotation.py`, `Transaction._verify_multi_rotation`).
+- Element 0 keeps the transaction-level scalar KEL fields, inputs, outputs and
+  the transaction signature. Elements >= 1 are bare key reveals that each carry
+  their own signature.
+- Legacy unconfirmed + confirming pairs stay valid until
+  `CHAIN.KEL_ROTATION_PAIR_REMOVAL_FORK` (Phase B).
+
+### 2.2 Token operations ride the fused transaction
+
+- Every token op is `TokenOperation.RELATIONSHIP_KEY = "token"` attached to
+  element 0's relationship. The fused transaction is signed by the acting
+  identity's current key and consumes the same slots as any KEL step.
+- Token semantics previously defined as "apply when the confirming entry is
+  included" become "apply when the fused transaction is included". The fused
+  transaction *is* the pair; there is no separate confirming transaction.
+- The pairing/apply logic must live in one module (`tokenoperation.py`) and be
+  driven from two drivers: the legacy v7 pair driver (pre-Phase B) and the v8
+  driver (Phase B onward). A token op is never applied twice and never applied
+  from an unconfirmed half alone.
+- Token balances remain keyed by KEL inception tag, so they survive rotation.
+
+### 2.3 PQ hybrid signatures
+
+- The transaction signature is hybrid (ML-DSA-65 + secp256k1) for version-8
+  KEL transactions at/after `PQ_SIGNATURE_FORK`
+  (`Transaction.verify_signature`, `requires_pq_signature`). Version 7 KEL
+  transactions remain accepted with classical secp256k1 signatures; hybrid
+  signatures on version 7 are rejected. Coinbase keeps its hybrid exception
+  until a coinbase-format decision.
+- Every rotation element signature must also be hybrid at/after
+  `PQ_SIGNATURE_FORK`. The element signature path
+  (`Transaction._verify_detached_signature`) currently verifies secp256k1 DER
+  only; it must accept the hybrid envelope and require it on the same schedule.
+  This is **not yet implemented**; it is task I4 below.
+- The PQ commitment is per KEL inception and unique. Resolution must see the
+  fused transaction's commitment fields and every element, not only element 0.
+- Ordinary wallet transfers remain legacy; tokens are KEL-carried, so token ops
+  are inside the PQ boundary by construction.
+
+### 2.4 Hash preimage
+
+The v8 preimage is the v7 preimage plus `rotations_to_string(self.rotations)`
+appended after `prev_public_key_hash`. The integration additionally appends the
+same `|pq:<ml_dsa_public_key>|` suffix used by v7 when a commitment is present.
+This was a gap found during integration: the textually merged v8 branch omitted
+the PQ suffix, which would have let a v8 transaction's PQ commitment be swapped
+without invalidating the transaction signature. Fixed in
+`Transaction.generate_hash`.
+
+Unknown-version rejection is unconditional: `Transaction.verify` rejects any
+version above `MULTI_ROTATION_TXN_VERSION` (8). v7 is valid only before the
+activation fork; v8 is the only valid version at/after it.
+
+### 2.5 Fork schedule constraints
+
+Required ordering, with all live features at one coordinated activation height:
+
+```
+PQ_COMMITMENT_FORK  <=  ACTIVATION
+KEL_MULTI_ROTATION_FORK = ACTIVATION
+KEL_ROTATION_PAIR_REMOVAL_FORK = ACTIVATION
+TOKEN_OPERATIONS_FORK = ACTIVATION
+PQ_SIGNATURE_FORK = ACTIVATION
+```
+
+- Everything goes live at one fork: v8 is the only transaction format, legacy
+  pairs are rejected, PQ signatures (transaction and element) are mandatory,
+  and token operations are active.
+- PQ commitments may be registered before `ACTIVATION` (enrollment window);
+  without a pre-fork commitment window, existing identities cannot be ready on
+  the activation block.
+- Current placeholders are temporary and must be collapsed to the activation
+  height in one release: v8 `630000`, pair removal `630144`, tokens `10**9`,
+  PQ commitment `1_000_000_000`, PQ signature `1_000_000_001`.
+- Nothing in this branch activates any of these forks.
+- Versions above 8 are rejected at every height; v7 is rejected at `ACTIVATION`
+  by the clean-break gate.
+- Version policy: this line is **14.0.0** because it changes block validation
+  rules and adds consensus forks. `MIN_VERSION` stays at its current value
+  until the activation release, then moves to 14.0.0; bumping it early would
+  fence existing v7-compatible nodes.
+- **Clean-break launch**: `KEL_MULTI_ROTATION_FORK` is also the v7-disable
+  height. At/after it, only version 8 transactions are accepted; v7 and legacy
+  rotation pairs are rejected. `KEL_ROTATION_PAIR_REMOVAL_FORK` collapses to
+  the same height. There is no v7 buffer.
+
+### 2.6 Clean-break v8 launch and client cutover
+
+Decision: at `KEL_MULTI_ROTATION_FORK` the chain stops accepting version 7.
+Version 8 is the only transaction version from that height:
+
+- KEL steps carry the fused `rotations` array; standalone unconfirmed +
+  confirming pairs are rejected at the same fork.
+- Coinbase is a single version 8 transaction with no rotations.
+- Pool payouts, wallet spends, identity/branch announcements and token ops
+  all emit version 8.
+- Unknown transaction versions are rejected.
+
+There is no v7 fallback and no compatibility buffer. Every client must ship
+version 8 before the fork; old clients are cut off by consensus, so the fork
+height must follow a coordinated client release.
+
+Known client implementations:
+
+| Client | Source / artifact | State and required work |
+|---|---|---|
+| JS KEL wallet + Base/BSC bridge | `/home/t/yadakeyeventwallet` (repo `pdxwebdev/yadacoinwallet`); built bytes copied into `plugins/yadacoinwallet/web/assets/main-Dmyzboa0.js` | YadaCoin v7 builder in `src/blockchains/YadaCoin.js`, plus Base/BSC bridge support; scans the ESP32 QR payloads with `jsqr`. Add ML-DSA-65, v8 rotations/preimage, hybrid element signatures, PQ key storage, Web Worker signing, then rebuild and copy `dist/` |
+| Hardware KEL wallet | `/home/t/yada-wallet` (repo `pdxwebdev/yada-wallet`), ESP32 firmware | Air-gapped YadaCoin/BSC/Base key derivation, rotation index and QR key display; it produces the QR codes the JS wallet scans. Currently no transaction broadcasting. It must emit the additional key material v8/PQ needs (see §2.7); if it must sign v8 reveals, ML-DSA on ESP32 is a substantial firmware and memory project |
+| Clients workspace / Yada Password | `clients/` in the host repo (gitignored via `clients/*/`), which contains the password app and the distributable JavaScript library (`packages/core`) | Directory is **absent in this checkout**; obtain/sync it, update the shared transaction/crypto module, then rebuild `plugins/passwordrotation/static/mobile/js/main.js` |
+| Yada Password plugin | `plugins/passwordrotation` (repo `pdxwebdev/passwordrotation`) | Ships only the built mobile bundle; source of record is the clients workspace / `packages/core` |
+
+Shared upgrade checklist for every JavaScript client:
+
+1. Add ML-DSA-65 (pure JS `@noble/post-quantum` or WASM) with the same 32-byte
+   seed derivation as Python and the exact `YPQ1` hybrid envelope.
+2. Build v8 transactions: `rotations`, the v8 preimage, and per-element
+   hybrid signatures over the transaction hash.
+3. Store the PQ commitment and private key in the existing secure storage and
+   keep the seed/second-factor backup model.
+4. Run signing in a Web Worker, feature-detect native WebCrypto ML-DSA, and
+   keep a pure-JS/WASM fallback for iOS/Safari.
+5. Prove compatibility with cross-language test vectors and a regnet run
+   before rebuilding the committed browser artifacts.
+6. Benchmark on target phones. Current desktop baseline for
+   `@noble/post-quantum` 0.8.0 ML-DSA-65: keygen ~0.6 ms, sign ~1.1 ms (p95
+   ~2.8 ms), verify ~0.4 ms; expect 3-10x slower on mobile. Acceptance target:
+   sign p95 under ~50 ms on mid-range phones and a four-signature v8
+   transaction under ~200 ms.
+
+Rollout order: every producer (node wallet, pool, coinbase, announcements) and
+every client ships v8 **and ML-DSA** before the single activation fork. There
+is no staged launch: v8, PQ signatures, token ops and verifier claims activate
+together; a client that cannot produce hybrid v8 transactions is cut off at
+the fork.
+
+### 2.8 Verifier claims, credentials and revocations
+
+The verifier branch (`feat/verifier-onboarding`, `80de7ec1`) adds the fourth
+feature line:
+
+- `ClaimAnnouncement` publishes a claim definition on-chain (claim id,
+  version, description, fields, optional delegates). There is no nested
+  signature; the carrier transaction, signed by the publisher's KEL key, is
+  the authority.
+- `CredentialAnnouncement` v2 references the claim transaction id and commits
+  it into the relationship preimage; v1 keeps its historical shape and is
+  sunset at `CREDENTIAL_CLAIMS_FORK`.
+- `RevocationAnnouncement` withdraws exactly one trust grant by transaction
+  id; revocation is final for that grant, and a later grant supersedes it.
+- `TrustAnchor` resolves the pinned Center Identity root through its KEL and
+  supports a signed anchor-rotation statement, so root key rotation does not
+  require an app update.
+- `yadacoin/verifier/{claim_registry,credential_verifier,presentation}.py`
+  enforce the published claim registry, subject-field disclosure policy and
+  presentation verification.
+
+Activation: `CREDENTIAL_CLAIMS_FORK` collapses into the single `ACTIVATION`
+height. Claim and revocation announcements are v8 transactions with hybrid
+signatures at launch; v1 credentials are rejected at activation. Claim and
+revocation validation must be wired into block and mempool verification, not
+only transaction parsing.
+
+Open verifier decisions:
+
+- Trust-root pinning and rotation procedure (who signs the anchor rotation,
+  how the pin is distributed).
+- Whether the trust list anchor hash is stored on-chain or only pinned
+  off-chain.
+- Claim registry governance: who may publish claims, canonical ids/aliases,
+  registry versioning and delegation policy (current code allows one hop).
+- Revocation finality and replacement semantics, plus the verifier index
+  source of truth.
+- Credential v2 issuance/receipt migration and the exact v1 sunset behavior.
+- Verifier HTTP/API/UI surfaces, issuer/trust-root tooling, and how wallets
+  present credentials.
+- Claim requirements for token operations and the trust list used for them.
+- Subject-field disclosure policy and privacy review.
+
+### 2.7 Hardware/JS QR interoperability
+
+The JavaScript KEL wallet and the ESP32 hardware wallet are a pair: the device
+derives and displays keys, and the browser wallet scans those QR codes to build
+transactions. Today the YadaCoin payload is pipe-separated:
+
+```
+WIF_n|prerotated|twicePrerotated|prevPublicKeyHash|rotationIndex
+```
+
+BSC/Base bridge scans use a different six-field payload, and solo mode emits a
+bare WIF or raw private key. A v8/PQ upgrade must ship both sides together.
+
+Contract decisions:
+
+- Version the QR payload while keeping the current format readable, so an old
+  JS wallet rejects a new payload cleanly and a new wallet still accepts v1.
+- The JS wallet needs private keys for every rotation element it signs, not
+  just `WIF_n`. Add `WIF_{n+1..n+N-1}` to the payload (or a compact derivation
+  seed plus the derivation rule); do not try to send a multi-KB ML-DSA private
+  key in one QR (the firmware QR buffer is capped and version 13 is the ceiling).
+- PQ signing needs either a 32-byte PQ seed that the JS wallet expands with the
+  same HKDF as Python, or precomputed ML-DSA signatures from the device. Pick
+  one and pin the hybrid envelope format across both repos.
+- Define chunking/multi-QR behavior, chain id, rotation index, payload version
+  and checksum; keep the current chain-mismatch errors.
+- Accept v1 QR only before the v8 fork; v2 is required at/after it. There is
+  no v7 fallback once v8 launches.
+
+Required tests: v1 QR -> v7 transaction before the fork; v2 QR -> v8
+transaction at/after the fork; v2 + PQ QR -> v8 hybrid where PQ is active;
+old v7 JS/firmware rejected at the fork; wrong-chain QR; truncated/chunked
+payload; new JS with old firmware only in the pre-fork window.
+
+## 3. Merge provenance and conflict resolution
+
+Patches were exported from the three worktrees without modifying them, applied
+in dependency order (v8 -> tokens -> PQ) with `git apply --3way`.
+
+| Conflict | Resolution |
+|---|---|
+| `chain.py` fork constants | Kept the v8 + classmethods, token fork and PQ forks blocks (additive); the verifier branch adds `CREDENTIAL_CLAIMS_FORK` on merge. |
+| `keyrotation.py` KEL anchor derivation | Kept the newer target-walk derivation with `DERIVE_TIP_SIGNER_MAX_STEPS` from master; the PQ patch only supplied stale context there. PQ derivation changes elsewhere applied cleanly. |
+| `transaction.py` class defaults | Kept both `rotations = ()` and `_normalize_pq_public_key`. |
+| `transaction.py` `__init__` / `from_dict` | Kept both `rotations` and `pq_public_key` fields. |
+| `transaction.py` `verify` signature | Kept both `check_multi_rotation` and `check_token_ops`. |
+| `transaction.py` v8 preimage | **Semantic fix**: added the PQ suffix to the v8 preimage (see §2.4). |
+
+All remaining files applied cleanly: `block.py`, `blockchain.py`,
+`branchannouncement.py`, `identityannouncement.py`, `keyeventlog.py`,
+`miningpool.py`, `miningpoolpayout.py`, `mongo.py`, `transactionutils.py`,
+`tcpsocket/node.py`, `websocket/base.py`, `graphutils.py`, `docs/index.md`.
+
+## 4. What is merged and what is not
+
+Merged scaffolds:
+
+- `yadacoin/core/dualrotation.py` + `test_dualrotation.py` (40 tests)
+- `yadacoin/core/pqcrypto.py` + `test_pqcrypto.py`
+- `yadacoin/core/tokenoperation.py` + `test_tokenoperation.py`
+- All tracked modifications from the three worktrees, conflict-resolved above
+- Design docs: `docs/custom_tokens_plan.md`, `docs/token_design.md`,
+  `docs/post_quantum.md`, `docs/post_quantum_merge_orchestrator.md`,
+  `docs/kel_dual_rotation_v8.md`
+- Verifier claims: `feat/verifier-onboarding` is committed but **not yet
+  merged** into this branch; its claim, revocation and trust-anchor modules,
+  tests and three credentials lab scenarios join at integration time.
+- Integration lab: `tests/integration/` with 14 configurable JSON scenarios
+  (11 active, 3 pending) and a JSONL runner with live state. The kickoff /
+  monitoring dashboard lives in the local `plugins/integrationlab` plugin and only
+  invokes the runner CLI. See `docs/integration_testing.md`.
+
+Still gated off / not wired:
+
+- No token consensus validation: `check_token_ops` is threaded but has no body
+  implementation yet; no token collections; no `_apply_token_operations`.
+- No v8 element-level `key_event_log` writes (kel P2), so tips and PQ
+  commitments for elements >= 1 are not yet persisted.
+- No v8 rotation array indexes in `mongo.py` (kel P2.2).
+- No hybrid element signatures (I4).
+- No PQ commitment resolution across `rotations` elements (I4).
+- No block-template changes for fused/token units (I3).
+- Coinbase/pool payout v8 collapse not done (kel P3.3).
+
+## 5. Integration work, dependency-ordered
+
+### I1 — Storage and indexing foundation (blocking everything else)
+1. `mongo.py`: rotation array indexes on `transactions.rotations.*` and
+   `miner_transactions.rotations.*` (kel P2.2) plus the existing PQ indexes.
+2. `KeyEventLog.init_async` / on-chain writes: one entry per rotation element
+   with `element_index`, correct `counter`, tip = last element (kel P2.1).
+3. Ensure `Transaction.ensure_kel_slot_index` covers per-element slots (kel
+   P2.3). Exit: fused txn yields N key_event_log entries; spend from a fused
+   tip resolves; UTXO paid to Kn+3/Kn+4 is spendable.
+
+### I2 — Verification wiring
+1. Thread `check_multi_rotation` through all call sites listed in
+   `docs/kel_dual_rotation_v8.md` §6 (kel P1.1) and `iter_key_event_txns`
+   through `KeyEvent` / `KeyEventLog` (kel P1.2–P1.4).
+2. Token verification: implement the `check_token_ops` body from
+   `docs/token_design.md` §6.4, driven by the fused transaction's element 0.
+3. PQ: add hybrid element-signature verification and commitment resolution
+   across all rotation elements (I4 dependencies), gated by
+   `PQ_COMMITMENT_FORK` / `PQ_SIGNATURE_FORK`.
+Exit: v8 accepted at/after fork and rejected below; token ops rejected below
+`TOKEN_OPERATIONS_FORK`; pre-fork legacy suite unchanged.
+
+### I3 — Token ledger on the fused path
+1. `TokenLedger.apply/reverse` + `TokenStorage` (§5–7 of the token design) with
+   a single apply point for fused transactions.
+2. `consensus.insert_block`: `_apply_token_operations` after block insert,
+   reversal before the reorg delete (token design §9).
+3. Pair/fused driver consolidation in `tokenoperation.py` so the legacy pair
+   and v8 paths cannot diverge. Exit: create/transfer/approve/transfer_from/
+   mint/burn/pause tests; reorg rollback; no double apply.
+
+### I4 — PQ on the fused path
+1. Hybrid `Transaction.verify_signature` already landed; extend
+   `_verify_detached_signature` for element signatures.
+2. Commitment resolution must scan `rotations[*].public_key` /
+   per-element KEL entries (I1) and reject conflicting keys per inception.
+3. Block validation: hybrid block signature and per-element commitment checks
+   (`block.py` PQ path). Exit: hybrid v8 txn verifies only with the committed
+   key; mixed legacy/hybrid element signatures rejected after the signature
+   fork; pre-fork rejection covered.
+
+### I5 — Block production and selection
+1. `Block.select_kel_chains_for_block`: a fused transaction occupies the whole
+   step; never split or defer half of it (kel P3.1).
+2. Token fee/priority: one fused unit per op; no pair ranking once v8 is
+   mandatory (replaces token risk 16).
+3. Coinbase re-anchor and pool payout collapse to one v8 transaction each
+   (kel P3.3); pool protocol updated in lockstep.
+4. `Block.validate_transactions`: enforce Phase B legacy-pair rejection.
+   Exit: mixed-format blocks accepted during the buffer; legacy pairs rejected
+   after `KEL_ROTATION_PAIR_REMOVAL_FORK`; miner/pool round trips green.
+
+### I7 — Verifier claims integration
+
+1. Merge/rebase `feat/verifier-onboarding` onto the quadruple branch; resolve
+   `chain.py`, `transaction.py`, `mongo.py`, engine/doc conflicts.
+2. Collapse `CREDENTIAL_CLAIMS_FORK` into `ACTIVATION`; wire claim and
+   revocation validation into block/mempool verification with v8 + PQ gating.
+3. Make claim/revocation announcement carriers v8 hybrid transactions; update
+   the verifier lab scenarios from `627000` placeholders to the activation
+   height.
+4. Decide and implement trust-root anchoring (pinned identity txn and/or
+   on-chain trust-list anchor hash), registry publishing/governance and
+   delegation policy.
+5. Add verifier storage indexes, credential v2 issuance/receipt migration, v1
+   sunset, disclosure-policy enforcement and verifier API/UI surfaces.
+6. Add quadruple lab scenarios: claim/credential/revocation in hybrid v8,
+   combined token-claim gating, v1 sunset at activation, reorg/restart.
+7. Tests, regnet soak, coverage and audit for the verifier modules.
+
+### I6 — Wallet, P2P, surfaces, activation
+1. `TU._send_with_kel` / `build_multi_rotation_txn` selection and anchor
+   bookkeeping advancing two steps (kel P5).
+2. P2P protocol/min version bumps at Phase B (kel P4); KEL anchor negotiation
+   and peer caches reflect multi-element advances.
+3. Clients (§2.6–2.7): JS KEL/bridge wallet and Yada Password/clients workspace
+   get ML-DSA-65, v8 builders, hybrid element signatures, secure PQ storage,
+   Web Worker signing, cross-language vectors, rebuilt artifacts and version
+   reporting. Ship the versioned QR payload with the ESP32 hardware wallet in
+   lockstep; the device emits the additional element/PQ material (and signs
+   only if its scope expands).
+4. Token HTTP/CLI surfaces (token design §11) and protocol docs.
+5. Activation: collapse all forks to one height; v8 launch is the v7-disable,
+   pair-removal, PQ-signature and token-activation fork, so every producer and
+   client in §2.6 must ship v8 + ML-DSA before it. Exit: two-node simulator run
+   with v8-only hybrid transactions, token ops, PQ enrolled identities, and a
+   reorg.
+
+## 6. Test matrix
+
+Combined regressions must cover:
+
+- v8 txn structural/links/preimage/expansion (existing 40).
+- Token op round-trip and validation (existing).
+- PQ envelope/commitment (existing).
+- v8 + token relationship: parse, hash, verify, slot uniqueness.
+- v8 + PQ: hybrid txn and element signatures, preimage includes commitment,
+  conflicting commitments rejected, pre-fork rejection.
+- v8 + token + PQ in one transaction: preimage stability, signature coverage,
+  acceptance only at/after all relevant forks.
+- v8 + claim/credential/revocation: relationship parse/round-trip, fork gate,
+  hybrid carrier signature, v1 credential sunset, revocation index mapping.
+- v8 + token + claim: token requirement/gating against the verifier trust
+  list, if that coupling is in scope.
+- Reorg rollback of token events written by fused transactions.
+- Key-event indexing: two entries per fused txn, tip = last element, spend from
+  fused tip.
+- Block template: no split of a fused unit; Phase B pair rejection.
+
+Verified in this worktree so far:
+
+- `test_dualrotation.py`, `test_pqcrypto.py`, `test_tokenoperation.py`:
+  **114 passed**.
+- Integration lab (`pytest tests/integration`): **19 passed**; scenario runner
+  `--all`: **11 passed, 3 skipped (pending)**; plugin contract tests
+  (`pytest plugins/integrationlab/tests`): **4 passed**.
+- Broader core regression (transaction, keyeventlog, keyrotation, chain,
+  identity/branch announcements, mongo, miningpool, payout, blockchain):
+  **1155 passed, 11 failed**. All 11 are `test_keyeventlog.py` failures from
+  the pre-existing local environment issue `AttributeError: module 'pyrx' has
+  no attribute 'PyRX'`; the same failures reproduce on `master` at
+  `c172634b` before any of this work.
+
+## 7. Open decisions
+
+Consolidated from the four design sources (token, PQ, KEL v8, verifier);
+resolve before activation, not before integration work.
+
+Resolved: one activation fork enables v8-only transactions, legacy-pair
+rejection, PQ signatures (transaction + element), token operations and verifier
+claims; v7 is rejected at that fork; coinbase is a single v8 transaction; the
+release version is 14.0.0 and `MIN_VERSION` moves to 14.0.0 at activation.
+
+1. Activation height for the single fork (PQ commitment enrollment may be
+   earlier).
+2. Client ship dates: all JS/hardware/password clients must ship v8 + ML-DSA
+   before the activation height.
+3. Coinbase PQ policy: v8 coinbase with hybrid signature from launch, or an
+   explicit exception.
+4. Hybrid element signatures: implement and enforce at `PQ_SIGNATURE_FORK`
+   (task I4).
+5. Fee policy for fused transactions: one tx carrying N rotations pays for one
+   slot or N (affects miner preference).
+6. `MAX_ROTATIONS_PER_TXN` (currently 4) and rotation-aware block weighting if
+   raised.
+7. PQ migration of existing identities and whether element keys require their
+   own PQ commitments.
+8. Takedown exemption for token KEL entries.
+9. Token recipient inception requirement, pause scope, batch caps.
+10. Bridge trust model (federation vs dynamic-node threshold vs light client).
+11. Unknown-version rejection is resolved: versions above 8 are always
+    rejected; v7 is rejected at the activation fork.
+12. Trust-root anchoring: pinned identity transaction only vs on-chain trust
+    list anchor hash; rotation procedure and distribution.
+13. Claim registry governance, delegation policy and verifier disclosure rules.
+14. Credential v1 sunset behavior and v2 issuance/receipt migration.
+15. Whether token operations require verifier claims at launch, and which
+    trust list applies.
+
+## 8. Hard prohibitions on this branch
+
+- Do not activate any fork constant without an explicit coordinated release.
+- Do not weaken PQ checks to make another feature pass.
+- Do not apply token ops from an unconfirmed half or twice from a fused txn.
+- Do not recompute token state from stored relationships (takedown clears them).
+- Do not mix legacy pair assumptions into the v8 driver after Phase B.
+- Do not commit unrelated operator/plugin changes into this branch.
