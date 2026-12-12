@@ -18,16 +18,30 @@ Wire format::
 
     {"credential": {
       "subject_username_signature": "...",
-      "issuer_username_signature": "...",
-      "issuer_identity_announcement": "<inception txn id>",
+      "subject_identity_announcement": "<grantee identity txn id>",  # v2 grants
       "claim": "ageOver18",
+      "version": 2,                  # absent means v1
+      "claim_transaction_id": "<txn id of the claim announcement>",  # v2 only
       "expires": <unix int>,
       "vc": { /* W3C VC */ }
     }}
 
+The issuer is the transaction signer. Verifiers resolve the signer's identity
+announcement through its KEL; no issuer field is stored. A grant names its
+grantee with ``subject_identity_announcement`` so verifiers can match the
+grantee against the identity announcement resolved from the credential signer.
+
+v1 has no claim reference and is kept for existing credentials. Its historical
+wire format also carried ``issuer_username_signature`` and
+``issuer_identity_announcement``; both are still accepted (and committed to the
+preimage when present) so previously mined v1 credentials keep verifying. v2
+drops them and instead requires ``claim_transaction_id``, which pins the
+credential to a published claim announcement for the same claim ID.
+
 Must not collide with ``credential_receipt``.
 """
 
+import hashlib
 from datetime import datetime, timezone
 
 from yadacoin.core.locationrecovery import verify_proof
@@ -63,17 +77,18 @@ class CredentialAnnouncement:
     def __init__(
         self,
         subject_username_signature,
-        issuer_username_signature,
-        issuer_identity_announcement,
         claim,
         expires,
         vc,
+        subject_identity_announcement=None,
+        issuer_identity_announcement=None,
+        issuer_username_signature=None,
+        claim_transaction_id=None,
+        version=1,
         **kwargs,
     ):
         for name, val in (
             ("subject_username_signature", subject_username_signature),
-            ("issuer_username_signature", issuer_username_signature),
-            ("issuer_identity_announcement", issuer_identity_announcement),
             ("claim", claim),
         ):
             if not val or not isinstance(val, str):
@@ -87,11 +102,50 @@ class CredentialAnnouncement:
         if not isinstance(vc, dict) or not vc:
             raise ValueError("vc is required and must be a dict")
         self.subject_username_signature = subject_username_signature
-        self.issuer_username_signature = issuer_username_signature
         self.issuer_identity_announcement = issuer_identity_announcement
         self.claim = str(claim).strip()
         self.expires = expires
         self.vc = vc
+        if version not in (1, 2) or isinstance(version, bool):
+            raise ValueError("credential version must be 1 or 2")
+        if issuer_username_signature is not None and (
+            not isinstance(issuer_username_signature, str)
+            or not issuer_username_signature
+        ):
+            raise ValueError("issuer_username_signature must be a non-empty string")
+        if issuer_identity_announcement is not None and (
+            not isinstance(issuer_identity_announcement, str)
+            or not issuer_identity_announcement
+        ):
+            raise ValueError("issuer_identity_announcement must be a non-empty string")
+        if subject_identity_announcement is not None and (
+            not isinstance(subject_identity_announcement, str)
+            or not subject_identity_announcement
+            or len(subject_identity_announcement) > 256
+            or any(ch.isspace() for ch in subject_identity_announcement)
+        ):
+            raise ValueError(
+                "subject_identity_announcement must be a transaction ID reference"
+            )
+        if version == 2:
+            if not isinstance(claim_transaction_id, str) or not claim_transaction_id:
+                raise ValueError("v2 credentials require claim_transaction_id")
+            for name, value in (
+                ("issuer_username_signature", issuer_username_signature),
+                ("issuer_identity_announcement", issuer_identity_announcement),
+            ):
+                if value is not None:
+                    raise ValueError(f"{name} is only allowed on v1 credentials")
+        elif subject_identity_announcement is not None:
+            raise ValueError(
+                "subject_identity_announcement is only allowed on v2 credentials"
+            )
+        elif claim_transaction_id is not None:
+            raise ValueError("claim_transaction_id is only allowed on v2 credentials")
+        self.version = version
+        self.subject_identity_announcement = subject_identity_announcement
+        self.issuer_username_signature = issuer_username_signature
+        self.claim_transaction_id = claim_transaction_id
         self.extra_fields = {k: v for k, v in kwargs.items()}
 
     @staticmethod
@@ -123,28 +177,57 @@ class CredentialAnnouncement:
     def to_dict(self) -> dict:
         d = {
             "subject_username_signature": self.subject_username_signature,
-            "issuer_username_signature": self.issuer_username_signature,
-            "issuer_identity_announcement": self.issuer_identity_announcement,
             "claim": self.claim,
             "expires": self.expires,
             "vc": self.vc,
         }
+        if self.version == 1:
+            if self.issuer_username_signature is not None:
+                d["issuer_username_signature"] = self.issuer_username_signature
+            if self.issuer_identity_announcement is not None:
+                d["issuer_identity_announcement"] = self.issuer_identity_announcement
+        if self.version == 2:
+            d["version"] = self.version
+            d["claim_transaction_id"] = self.claim_transaction_id
+            if self.subject_identity_announcement is not None:
+                d["subject_identity_announcement"] = self.subject_identity_announcement
         if self.extra_fields:
             d.update(self.extra_fields)
         return d
 
     def to_string(self) -> str:
         commitment, R, s = self.proof_parts()
-        return (
+        preimage = (
             self.get_string(self.subject_username_signature)
-            + self.get_string(self.issuer_username_signature)
-            + self.get_string(self.issuer_identity_announcement)
+            + (
+                self.get_string(self.issuer_username_signature)
+                + self.get_string(self.issuer_identity_announcement)
+                if self.version == 1
+                else ""
+            )
             + self.get_string(self.claim)
             + str(self.expires)
             + commitment
             + R
             + s
         )
+        if self.version == 2:
+            preimage += (
+                str(self.version)
+                + self.claim_transaction_id
+                + self.get_string(self.subject_identity_announcement)
+                + self.vc_commitment()
+            )
+        return preimage
+
+    def vc_commitment(self) -> str:
+        """Hash of the full vc document, binding every field into the txn signature."""
+        import json
+
+        encoded = json.dumps(
+            self.vc, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
 
     @staticmethod
     def from_dict(data: dict) -> "CredentialAnnouncement":
@@ -152,8 +235,6 @@ class CredentialAnnouncement:
             raise ValueError("data must be a dict")
         for field in (
             "subject_username_signature",
-            "issuer_username_signature",
-            "issuer_identity_announcement",
             "claim",
             "expires",
             "vc",

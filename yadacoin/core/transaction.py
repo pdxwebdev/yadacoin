@@ -28,6 +28,7 @@ from ecdsa.util import sigdecode_der
 from yadacoin.core.agentannouncement import AgentAnnouncement
 from yadacoin.core.branchannouncement import BranchAnnouncement
 from yadacoin.core.chain import CHAIN
+from yadacoin.core.claimannouncement import ClaimAnnouncement
 from yadacoin.core.collections import Collections
 from yadacoin.core.config import Config
 from yadacoin.core.contenttakedown import (
@@ -49,6 +50,7 @@ from yadacoin.core.recoveryannouncement import (
     RecoveryProof,
     RecoveryTransition,
 )
+from yadacoin.core.revocationannouncement import RevocationAnnouncement
 from yadacoin.core.rotationannouncement import RotationAnnouncement
 from yadacoin.core.tokenoperation import TokenOperation
 
@@ -291,6 +293,18 @@ class Transaction(object):
             and CredentialAnnouncement.RELATIONSHIP_KEY in self.relationship
         ):
             self.relationship = CredentialAnnouncement.from_relationship(
+                self.relationship
+            )
+        elif (
+            isinstance(self.relationship, dict)
+            and ClaimAnnouncement.RELATIONSHIP_KEY in self.relationship
+        ):
+            self.relationship = ClaimAnnouncement.from_relationship(self.relationship)
+        elif (
+            isinstance(self.relationship, dict)
+            and RevocationAnnouncement.RELATIONSHIP_KEY in self.relationship
+        ):
+            self.relationship = RevocationAnnouncement.from_relationship(
                 self.relationship
             )
         elif (
@@ -1453,21 +1467,69 @@ class Transaction(object):
             relationship = self.relationship.to_string()
         elif isinstance(self.relationship, CredentialAnnouncement):
             relationship = self.relationship.to_string()
-            if not check_credential_announcement:
-                height = _relationship_verify_height(block)
-                check_credential_announcement = (
-                    height >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
-                )
-            if not check_credential_announcement:
-                raise InvalidTransactionException(
-                    f"Credential announcement transactions not allowed before fork "
-                    f"height {CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK}"
-                )
+            height = _relationship_verify_height(block)
+            if self.relationship.version == 2:
+                if height < CHAIN.CREDENTIAL_CLAIMS_FORK:
+                    raise InvalidTransactionException(
+                        f"Credential announcement transactions not allowed before "
+                        f"fork height {CHAIN.CREDENTIAL_CLAIMS_FORK}"
+                    )
+            else:
+                if height >= CHAIN.CREDENTIAL_CLAIMS_FORK:
+                    raise InvalidTransactionException(
+                        f"V1 credential announcements are sunset at fork height "
+                        f"{CHAIN.CREDENTIAL_CLAIMS_FORK}"
+                    )
+                if not check_credential_announcement:
+                    check_credential_announcement = (
+                        height >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
+                    )
+                if not check_credential_announcement:
+                    raise InvalidTransactionException(
+                        f"Credential announcement transactions not allowed before "
+                        f"fork height {CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK}"
+                    )
             await self.assert_unique_credential_issuance(
                 block_index=block.index if block is not None else None,
                 batch_txns=batch_txns,
                 extra_blocks=extra_blocks,
                 use_mempool=mempool,
+                now=Transaction._verify_time(block),
+            )
+            if self.relationship.version == 2:
+                await self.assert_claim_reference(
+                    block_index=block.index if block is not None else None,
+                    extra_blocks=extra_blocks,
+                    batch_txns=batch_txns,
+                )
+        elif isinstance(self.relationship, ClaimAnnouncement):
+            relationship = self.relationship.to_string()
+            if _relationship_verify_height(block) < CHAIN.CREDENTIAL_CLAIMS_FORK:
+                raise InvalidTransactionException(
+                    f"Claim announcement transactions not allowed before fork "
+                    f"height {CHAIN.CREDENTIAL_CLAIMS_FORK}"
+                )
+            await self.assert_unique_claim(
+                block_index=block.index if block is not None else None,
+                batch_txns=batch_txns,
+                extra_blocks=extra_blocks,
+            )
+            await self.assert_delegate_references(
+                block_index=block.index if block is not None else None,
+                batch_txns=batch_txns,
+                extra_blocks=extra_blocks,
+            )
+        elif isinstance(self.relationship, RevocationAnnouncement):
+            relationship = self.relationship.to_string()
+            if _relationship_verify_height(block) < CHAIN.CREDENTIAL_CLAIMS_FORK:
+                raise InvalidTransactionException(
+                    f"Revocation announcement transactions not allowed before fork "
+                    f"height {CHAIN.CREDENTIAL_CLAIMS_FORK}"
+                )
+            await self.assert_revocation_issuer(
+                block_index=block.index if block is not None else None,
+                batch_txns=batch_txns,
+                extra_blocks=extra_blocks,
             )
         elif isinstance(
             self.relationship, (RecoveryAnnouncement, RecoveryProof, RecoveryTransition)
@@ -1661,6 +1723,10 @@ class Transaction(object):
         elif isinstance(self.relationship, FileAnnouncement):
             relationship = self.relationship.to_string()
         elif isinstance(self.relationship, CredentialAnnouncement):
+            relationship = self.relationship.to_string()
+        elif isinstance(self.relationship, RevocationAnnouncement):
+            relationship = self.relationship.to_string()
+        elif isinstance(self.relationship, ClaimAnnouncement):
             relationship = self.relationship.to_string()
         elif isinstance(
             self.relationship, (RecoveryAnnouncement, RecoveryProof, RecoveryTransition)
@@ -2171,23 +2237,93 @@ class Transaction(object):
 
     @staticmethod
     def _credential_issuance_combo(rel):
-        """(issuer, claim, subject) or None."""
+        """(claim, subject) or None. The issuer is the transaction signer."""
         if isinstance(rel, CredentialAnnouncement):
-            issuer = rel.issuer_username_signature
             claim = rel.claim
             subject = rel.subject_username_signature
         elif isinstance(rel, dict):
             inner = rel.get(CredentialAnnouncement.RELATIONSHIP_KEY, rel)
             if not isinstance(inner, dict):
                 return None
-            issuer = inner.get("issuer_username_signature") or ""
             claim = inner.get("claim") or ""
             subject = inner.get("subject_username_signature") or ""
         else:
             return None
-        if not issuer or not claim or not subject:
+        if not claim or not subject:
             return None
-        return (issuer, claim, subject)
+        return (claim, subject)
+
+    async def _issuer_identity_tag(self, public_key):
+        """Stable identity tag for a signer: its KEL inception, else its address."""
+        public_key = public_key if isinstance(public_key, str) else ""
+        cache = getattr(self, "_issuer_tag_cache", None)
+        if cache is None:
+            cache = {}
+            self._issuer_tag_cache = cache
+        if public_key in cache:
+            return cache[public_key]
+        tag = ""
+        if public_key:
+            try:
+                from yadacoin.core.keyeventlog import KeyEventLog
+
+                inception = await KeyEventLog.get_inception(
+                    public_key=public_key, onchain_only=True
+                )
+                tag = KeyEventLog._inception_tag(inception) or ""
+            except Exception:
+                tag = ""
+            if not tag:
+                try:
+                    tag = str(
+                        P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key))
+                    )
+                except Exception:
+                    tag = public_key
+        cache[public_key] = tag
+        return tag
+
+    @staticmethod
+    def _verify_time(block):
+        value = getattr(block, "time", None) if block is not None else None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return int(time.time())
+
+    @staticmethod
+    def _credential_expiry(rel):
+        if isinstance(rel, CredentialAnnouncement):
+            value = rel.expires
+        elif isinstance(rel, dict):
+            inner = rel.get(CredentialAnnouncement.RELATIONSHIP_KEY, rel)
+            value = inner.get("expires") if isinstance(inner, dict) else None
+        else:
+            return None
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            return None
+        return value if value > 0 else None
+
+    @staticmethod
+    def _credential_expired(rel, now):
+        expiry = Transaction._credential_expiry(rel)
+        return expiry is not None and expiry <= now
+
+    @staticmethod
+    def _txn_public_key(txn):
+        if isinstance(txn, dict):
+            value = txn.get("public_key")
+        else:
+            value = getattr(txn, "public_key", "")
+        return value if isinstance(value, str) else ""
+
+    @staticmethod
+    def _txn_signature_of(txn):
+        if isinstance(txn, dict):
+            return txn.get("id") or txn.get("transaction_signature") or ""
+        return getattr(txn, "transaction_signature", "") or ""
 
     async def assert_unique_credential_issuance(
         self,
@@ -2195,30 +2331,49 @@ class Transaction(object):
         batch_txns=None,
         extra_blocks=None,
         use_mempool=True,
+        now=None,
     ):
-        """One issuer may issue a given claim to a given recipient only once."""
+        """An issuer may issue a given claim to a recipient once, unless the
+        previous issuance was revoked or expired. A credential issued after a
+        revocation or expiry takes precedence over it; older withdrawn grants
+        never block a re-issue.
+
+        The issuer is the transaction signer, identified by its KEL inception.
+        """
+        now = int(now if now is not None else time.time())
         combo = Transaction._credential_issuance_combo(self.relationship)
         if not combo:
             return
-        issuer, claim, subject = combo
+        claim, subject = combo
         my_sig = self.transaction_signature or ""
+        missing = object()
+        my_issuer = missing
 
         def _other_same(txn):
             if not txn:
                 return False
-            if getattr(txn, "transaction_signature", None) == my_sig:
+            if Transaction._txn_signature_of(txn) == my_sig:
                 return False
-            rel = getattr(txn, "relationship", None)
-            if rel is None and isinstance(txn, dict):
-                rel = txn.get("relationship")
-                oid = txn.get("id") or txn.get("transaction_signature") or ""
-                if oid == my_sig:
-                    return False
-            other = Transaction._credential_issuance_combo(rel)
-            return other == combo
+            relationship = (
+                txn.get("relationship")
+                if isinstance(txn, dict)
+                else getattr(txn, "relationship", None)
+            )
+            return Transaction._credential_issuance_combo(relationship) == combo
+
+        async def _same_issuer(txn):
+            nonlocal my_issuer
+            if my_issuer is missing:
+                my_issuer = await Transaction._issuer_identity_tag(
+                    self, getattr(self, "public_key", "")
+                )
+            other = await Transaction._issuer_identity_tag(
+                self, Transaction._txn_public_key(txn)
+            )
+            return other == my_issuer
 
         for txn in batch_txns or []:
-            if _other_same(txn):
+            if _other_same(txn) and await _same_issuer(txn):
                 raise InvalidTransactionException(
                     "Duplicate credential issuance: this issuer already issued "
                     f"{claim!r} to this recipient in the same block/batch"
@@ -2229,17 +2384,35 @@ class Transaction(object):
             eb_idx = getattr(eb, "index", None)
             if eb_idx is not None:
                 fork_indices.add(int(eb_idx))
+        for eb in extra_blocks or []:
+            eb_idx = getattr(eb, "index", None)
             if block_index is not None and eb_idx is not None and eb_idx >= block_index:
                 continue
             for txn in getattr(eb, "transactions", None) or []:
-                if _other_same(txn):
-                    raise InvalidTransactionException(
-                        "Duplicate credential issuance: this issuer already issued "
-                        f"{claim!r} to this recipient in the candidate chain"
-                    )
+                if not _other_same(txn) or not await _same_issuer(txn):
+                    continue
+                prior_id = Transaction._txn_reference_id(txn)
+                if prior_id and await Transaction._grant_is_revoked(
+                    self,
+                    prior_id,
+                    block_index=block_index,
+                    extra_blocks=extra_blocks,
+                    fork_indices=fork_indices,
+                ):
+                    continue
+                relationship = (
+                    txn.get("relationship")
+                    if isinstance(txn, dict)
+                    else getattr(txn, "relationship", None)
+                )
+                if Transaction._credential_expired(relationship, now):
+                    continue
+                raise InvalidTransactionException(
+                    "Duplicate credential issuance: this issuer already issued "
+                    f"{claim!r} to this recipient in the candidate chain"
+                )
 
         match = {
-            "transactions.relationship.credential.issuer_username_signature": issuer,
             "transactions.relationship.credential.claim": claim,
             "transactions.relationship.credential.subject_username_signature": subject,
         }
@@ -2253,33 +2426,332 @@ class Transaction(object):
             if idx is not None and int(idx) in fork_indices:
                 continue
             for stored in doc.get("transactions") or []:
-                if stored.get("id") == my_sig:
+                if not _other_same(stored) or not await _same_issuer(stored):
                     continue
-                if (
-                    Transaction._credential_issuance_combo(stored.get("relationship"))
-                    == combo
+                prior_id = stored.get("id")
+                if prior_id and await Transaction._grant_is_revoked(
+                    self,
+                    prior_id,
+                    block_index=block_index,
+                    extra_blocks=extra_blocks,
+                    fork_indices=fork_indices,
                 ):
-                    raise InvalidTransactionException(
-                        "Duplicate credential issuance: this issuer already issued "
-                        f"{claim!r} to this recipient on-chain "
-                        f"(block {doc.get('index')})"
-                    )
+                    continue
+                if Transaction._credential_expired(stored.get("relationship"), now):
+                    continue
+                raise InvalidTransactionException(
+                    "Duplicate credential issuance: this issuer already issued "
+                    f"{claim!r} to this recipient on-chain "
+                    f"(block {doc.get('index')})"
+                )
 
         if not use_mempool:
             return
         mem_q = {
-            "relationship.credential.issuer_username_signature": issuer,
             "relationship.credential.claim": claim,
             "relationship.credential.subject_username_signature": subject,
         }
         if my_sig:
             mem_q["id"] = {"$ne": my_sig}
         mem = await self.config.mongo.async_db.miner_transactions.find_one(mem_q)
-        if mem:
+        if mem and await _same_issuer(mem):
             raise InvalidTransactionException(
                 "Duplicate credential issuance: this issuer already issued "
                 f"{claim!r} to this recipient in the mempool"
             )
+
+    @staticmethod
+    def _revocation_grant_id(txn):
+        if isinstance(txn, dict):
+            relationship = txn.get("relationship")
+        else:
+            relationship = getattr(txn, "relationship", None)
+        if isinstance(relationship, RevocationAnnouncement):
+            return relationship.grant_transaction_id
+        if isinstance(relationship, dict):
+            inner = relationship.get(RevocationAnnouncement.RELATIONSHIP_KEY)
+            if isinstance(inner, dict):
+                return inner.get("grant_transaction_id")
+        return None
+
+    async def _grant_is_revoked(
+        self, grant_id, block_index=None, extra_blocks=None, fork_indices=None
+    ):
+        """True when a revocation naming this grant is confirmed before this block
+        (or lives in the candidate chain below it)."""
+        query = {"transactions.relationship.revocation.grant_transaction_id": grant_id}
+        if block_index is not None:
+            query["index"] = {"$lt": int(block_index)}
+        cursor = self.config.mongo.async_db.blocks.find(
+            query, {"index": 1, "transactions": 1}
+        )
+        async for doc in cursor:
+            idx = doc.get("index")
+            if idx is not None and fork_indices and int(idx) in fork_indices:
+                continue
+            for stored in doc.get("transactions") or []:
+                if Transaction._revocation_grant_id(stored) == grant_id:
+                    return True
+        for extra_block in Transaction._extra_blocks_before(extra_blocks, block_index):
+            for txn in getattr(extra_block, "transactions", None) or []:
+                if Transaction._revocation_grant_id(txn) == grant_id:
+                    return True
+        return False
+
+    @staticmethod
+    def _extra_blocks_before(extra_blocks, block_index):
+        for extra_block in extra_blocks or []:
+            extra_index = getattr(extra_block, "index", None)
+            if (
+                block_index is not None
+                and extra_index is not None
+                and int(extra_index) >= int(block_index)
+            ):
+                continue
+            yield extra_block
+
+    @staticmethod
+    def _txn_reference_id(txn):
+        if isinstance(txn, dict):
+            return txn.get("id") or txn.get("transaction_signature")
+        return getattr(txn, "transaction_signature", None)
+
+    @staticmethod
+    def _claim_id_of(txn):
+        inner = Transaction._claim_announcement_of(txn)
+        if isinstance(inner, ClaimAnnouncement):
+            return inner.claim_id
+        if isinstance(inner, dict):
+            return inner.get("claim_id")
+        return None
+
+    @staticmethod
+    def _claim_announcement_of(txn):
+        relationship = (
+            txn.get("relationship")
+            if isinstance(txn, dict)
+            else getattr(txn, "relationship", None)
+        )
+        if isinstance(relationship, ClaimAnnouncement):
+            return relationship
+        if isinstance(relationship, dict):
+            inner = relationship.get(ClaimAnnouncement.RELATIONSHIP_KEY)
+            if isinstance(inner, dict):
+                return inner
+        return None
+
+    @staticmethod
+    def _credential_announcement_of(txn):
+        relationship = (
+            txn.get("relationship")
+            if isinstance(txn, dict)
+            else getattr(txn, "relationship", None)
+        )
+        if isinstance(relationship, CredentialAnnouncement):
+            return relationship
+        if isinstance(relationship, dict):
+            inner = relationship.get(CredentialAnnouncement.RELATIONSHIP_KEY)
+            if isinstance(inner, dict):
+                return inner
+        return None
+
+    async def _references_claim(
+        self, reference, block_index=None, batch_txns=None, extra_blocks=None
+    ):
+        for txn in batch_txns or []:
+            if (
+                Transaction._txn_reference_id(txn) == reference
+                and Transaction._claim_announcement_of(txn) is not None
+            ):
+                return True
+        for extra_block in Transaction._extra_blocks_before(extra_blocks, block_index):
+            for txn in getattr(extra_block, "transactions", None) or []:
+                if (
+                    Transaction._txn_reference_id(txn) == reference
+                    and Transaction._claim_announcement_of(txn) is not None
+                ):
+                    return True
+        query = {"transactions.id": reference}
+        if block_index is not None:
+            query["index"] = {"$lt": int(block_index)}
+        cursor = self.config.mongo.async_db.blocks.find(
+            query, {"index": 1, "transactions": 1}
+        )
+        async for doc in cursor:
+            for stored in doc.get("transactions") or []:
+                if (
+                    Transaction._txn_reference_id(stored) == reference
+                    and Transaction._claim_announcement_of(stored) is not None
+                ):
+                    return True
+        return False
+
+    async def _find_grant(
+        self, reference, block_index=None, batch_txns=None, extra_blocks=None
+    ):
+        for txn in batch_txns or []:
+            if (
+                Transaction._txn_reference_id(txn) == reference
+                and Transaction._credential_announcement_of(txn) is not None
+            ):
+                return txn
+        for extra_block in Transaction._extra_blocks_before(extra_blocks, block_index):
+            for txn in getattr(extra_block, "transactions", None) or []:
+                if (
+                    Transaction._txn_reference_id(txn) == reference
+                    and Transaction._credential_announcement_of(txn) is not None
+                ):
+                    return txn
+        query = {"transactions.id": reference}
+        if block_index is not None:
+            query["index"] = {"$lt": int(block_index)}
+        cursor = self.config.mongo.async_db.blocks.find(
+            query, {"index": 1, "transactions": 1}
+        )
+        async for doc in cursor:
+            for stored in doc.get("transactions") or []:
+                if (
+                    Transaction._txn_reference_id(stored) == reference
+                    and Transaction._credential_announcement_of(stored) is not None
+                ):
+                    return stored
+        return None
+
+    async def assert_unique_claim(
+        self, block_index=None, batch_txns=None, extra_blocks=None
+    ):
+        """A publisher may define a claim ID and version only once."""
+        claim = self.relationship
+        claim_id = claim.claim_id
+        version = claim.claim_version
+        my_sig = self.transaction_signature or ""
+        my_tag = await Transaction._issuer_identity_tag(
+            self, getattr(self, "public_key", "")
+        )
+
+        async def _check(txn, where):
+            inner = Transaction._claim_announcement_of(txn)
+            if inner is None:
+                return
+            if isinstance(inner, ClaimAnnouncement):
+                other_id, other_version = inner.claim_id, inner.claim_version
+            else:
+                other_id = inner.get("claim_id")
+                other_version = inner.get("claim_version")
+            if other_id != claim_id or other_version != version:
+                return
+            if Transaction._txn_signature_of(txn) == my_sig:
+                return
+            other_tag = await Transaction._issuer_identity_tag(
+                self, Transaction._txn_public_key(txn)
+            )
+            if other_tag == my_tag:
+                raise InvalidTransactionException(
+                    f"Duplicate claim announcement: {claim_id!r} version {version} "
+                    f"already published by this publisher {where}"
+                )
+
+        for txn in batch_txns or []:
+            await _check(txn, "in the same block/batch")
+        for extra_block in Transaction._extra_blocks_before(extra_blocks, block_index):
+            for txn in getattr(extra_block, "transactions", None) or []:
+                await _check(txn, "in the candidate chain")
+        query = {
+            "transactions.relationship.claim.claim_id": claim_id,
+            "transactions.relationship.claim.claim_version": version,
+        }
+        if block_index is not None:
+            query["index"] = {"$lt": int(block_index)}
+        cursor = self.config.mongo.async_db.blocks.find(
+            query, {"index": 1, "transactions": 1}
+        )
+        async for doc in cursor:
+            for stored in doc.get("transactions") or []:
+                await _check(stored, f"on-chain (block {doc.get('index')})")
+
+    async def assert_delegate_references(
+        self, block_index=None, batch_txns=None, extra_blocks=None
+    ):
+        """Every delegated claim must resolve to a claim announcement."""
+        for reference in self.relationship.delegates or []:
+            if await self._references_claim(
+                reference,
+                block_index=block_index,
+                batch_txns=batch_txns,
+                extra_blocks=extra_blocks,
+            ):
+                continue
+            raise InvalidTransactionException(
+                f"Delegated claim {reference!r} is not a claim announcement "
+                "on-chain, in the same block, or in the candidate chain"
+            )
+
+    async def assert_revocation_issuer(
+        self, block_index=None, batch_txns=None, extra_blocks=None
+    ):
+        """A revocation must be signed by the issuer of the grant it names."""
+        reference = self.relationship.grant_transaction_id
+        grant = await self._find_grant(
+            reference,
+            block_index=block_index,
+            batch_txns=batch_txns,
+            extra_blocks=extra_blocks,
+        )
+        if grant is None:
+            raise InvalidTransactionException(
+                f"Revocation grant {reference!r} is not a credential announcement "
+                "on-chain, in the same block, or in the candidate chain"
+            )
+        grant_key = Transaction._txn_public_key(grant)
+        if not grant_key:
+            raise InvalidTransactionException(
+                "Revocation grant is missing its signing public key"
+            )
+        grant_tag = await Transaction._issuer_identity_tag(self, grant_key)
+        my_tag = await Transaction._issuer_identity_tag(
+            self, getattr(self, "public_key", "")
+        )
+        if my_tag != grant_tag:
+            raise InvalidTransactionException(
+                "Revocation must be signed by the grant issuer"
+            )
+
+    async def assert_claim_reference(
+        self, block_index=None, extra_blocks=None, batch_txns=None
+    ):
+        """A credential's claim_transaction_id must name a claim announcement for the
+        same claim ID: confirmed earlier, in the same block/batch, or in a candidate
+        fork block below ``block_index``."""
+        reference = self.relationship.claim_transaction_id
+        claim = self.relationship.claim
+        for txn in batch_txns or []:
+            if (
+                Transaction._txn_reference_id(txn) == reference
+                and Transaction._claim_id_of(txn) == claim
+            ):
+                return
+        query = {"transactions.id": reference}
+        if block_index is not None:
+            query["index"] = {"$lt": int(block_index)}
+        cursor = self.config.mongo.async_db.blocks.find(
+            query, {"index": 1, "transactions": 1}
+        )
+        async for doc in cursor:
+            for stored in doc.get("transactions") or []:
+                if self._txn_reference_id(stored) != reference:
+                    continue
+                if self._claim_id_of(stored) == claim:
+                    return
+        for extra_block in self._extra_blocks_before(extra_blocks, block_index):
+            for stored in getattr(extra_block, "transactions", None) or []:
+                if self._txn_reference_id(stored) != reference:
+                    continue
+                if self._claim_id_of(stored) == claim:
+                    return
+        raise InvalidTransactionException(
+            f"Credential references claim transaction {reference!r}, which is not a "
+            f"confirmed claim announcement for {claim!r}"
+        )
 
     async def is_already_onchain(self, block_index=None, extra_blocks=None):
         """True if this KEL entry already exists on the effective chain.
@@ -3326,6 +3798,10 @@ class Transaction(object):
                 relationship = {FileAnnouncement.RELATIONSHIP_KEY: relationship}
             elif isinstance(self.relationship, CredentialAnnouncement):
                 relationship = {CredentialAnnouncement.RELATIONSHIP_KEY: relationship}
+            elif isinstance(self.relationship, RevocationAnnouncement):
+                relationship = {RevocationAnnouncement.RELATIONSHIP_KEY: relationship}
+            elif isinstance(self.relationship, ClaimAnnouncement):
+                relationship = {ClaimAnnouncement.RELATIONSHIP_KEY: relationship}
         ret = {
             "time": int(self.time),
             "rid": self.rid,

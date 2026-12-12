@@ -54,6 +54,27 @@ def test_fork_overrides_are_restored_after_failure():
     assert CHAIN.PQ_SIGNATURE_FORK == original
 
 
+def test_expected_error_does_not_end_scenario():
+    if not engine.feature_available("revocation"):
+        pytest.skip("revocation code is not present on this branch")
+    spec = {
+        "id": "expected-error-continues",
+        "title": "expected errors do not stop later steps",
+        "steps": [
+            {"action": "identity.create", "id": "alice"},
+            {
+                "action": "revocation.build",
+                "grant_transaction_id": "bad grant id",
+                "expect_error": "grant_transaction_id is invalid",
+            },
+            {"action": "assert.equal", "actual": "$height", "expected": 0},
+        ],
+    }
+    result = asyncio.run(engine.run_scenario(spec))
+    assert result["status"] == "passed", result.get("error")
+    assert len(result["steps"]) == 3
+
+
 def test_unknown_action_is_rejected():
     spec = {
         "id": "broken",
