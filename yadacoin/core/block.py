@@ -457,8 +457,12 @@ class Block(object):
         self_output.to = triplet.coinbase_prerotated
 
         new_coinbase.hash = await new_coinbase.generate_hash()
+        from yadacoin.core import pqcrypto as _pqcrypto
+
         new_coinbase.transaction_signature = NodeKeyRotationManager._sign(
-            triplet.signer_private_key, new_coinbase.hash
+            triplet.signer_private_key,
+            new_coinbase.hash,
+            pq_keypair=_pqcrypto.node_pq_keypair() or False,
         )
         new_coinbase.template_kel = True
         return new_coinbase
@@ -1333,6 +1337,7 @@ class Block(object):
                 check_credential_announcement = (
                     index >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
                 )
+                check_multi_rotation = index >= CHAIN.KEL_MULTI_ROTATION_FORK
 
                 await transaction_obj.verify(
                     check_max_inputs=check_max_inputs,
@@ -1342,6 +1347,7 @@ class Block(object):
                     check_content_takedown=check_content_takedown,
                     check_branch_announcement=check_branch_announcement,
                     check_credential_announcement=check_credential_announcement,
+                    check_multi_rotation=check_multi_rotation,
                     block=block,
                     mempool=False,
                     batch_txns=txns,
@@ -1712,6 +1718,31 @@ class Block(object):
 
         address = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(self.public_key)))
         self.verify_signature(address)
+
+        for txn in self.transactions:
+            if hasattr(txn, "_require_pq_commitments_allowed"):
+                txn._require_pq_commitments_allowed(int(self.index))
+
+        if self.index >= CHAIN.PQ_SIGNATURE_FORK:
+            for txn in self.transactions:
+                if txn.requires_pq_signature():
+                    expected_pq = await txn.pq_committed_public_key(
+                        batch_txns=self.transactions,
+                        block=self,
+                    )
+                    if expected_pq is None:
+                        raise Exception(
+                            "KEL transaction has no ML-DSA identity commitment"
+                        )
+                    _tx_address = str(
+                        P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(txn.public_key))
+                    )
+                    txn.verify_signature(
+                        _tx_address,
+                        hash_value=txn.hash,
+                        require_pq=True,
+                        expected_pq_public=expected_pq,
+                    )
 
         if self.index >= CHAIN.ALLOW_SAME_BLOCK_SPENDING_FORK:
             items_indexed = {x.transaction_signature: x for x in self.transactions}
@@ -2173,6 +2204,18 @@ class Block(object):
                 )
 
     def verify_signature(self, address):
+        from yadacoin.core import pqcrypto as _pqc
+
+        if _pqc.is_hybrid_signature(self.signature):
+            if not _pqc.verify_hybrid(
+                self.signature,
+                self.hash.encode("utf-8"),
+                bytes.fromhex(self.public_key),
+            ):
+                raise Exception("block signature1 is invalid")
+            return
+        if getattr(self, "index", 0) >= CHAIN.PQ_SIGNATURE_FORK:
+            raise Exception("block signature is not post-quantum (PQ activation)")
         try:
             result = verify_signature(
                 base64.b64decode(self.signature),

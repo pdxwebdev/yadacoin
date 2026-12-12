@@ -259,8 +259,12 @@ class MiningPool(object):
             test_hash = int(block_candidate.hash, 16)
 
         if test_hash < int(block_candidate.target) or self.config.network == "regnet":
+            from yadacoin.core import pqcrypto as _pqcrypto
+
             block_candidate.signature = self.config.kel_manager._sign(
-                block_candidate.private_key, block_candidate.hash
+                block_candidate.private_key,
+                block_candidate.hash,
+                pq_keypair=_pqcrypto.node_pq_keypair() or False,
             )
 
             if header != block_candidate.header:
@@ -316,8 +320,12 @@ class MiningPool(object):
                 )
             )
         ):
+            from yadacoin.core import pqcrypto as _pqcrypto
+
             block_candidate.signature = self.config.kel_manager._sign(
-                block_candidate.private_key, block_candidate.hash
+                block_candidate.private_key,
+                block_candidate.hash,
+                pq_keypair=_pqcrypto.node_pq_keypair() or False,
             )
 
             try:

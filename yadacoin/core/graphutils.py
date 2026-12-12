@@ -1284,6 +1284,9 @@ class GraphUtils(object):
             shared_secrets = self.get_shared_secrets_by_rid(rid)
             if txn:
                 if isinstance(txn, Transaction):
+                    # Deliberately permissive: no check flags. The
+                    # check_multi_rotation flag is threaded at consensus
+                    # call sites; graph rendering is not a consensus path.
                     await txn.verify()
                 else:
                     txn = Transaction.from_dict(txn)

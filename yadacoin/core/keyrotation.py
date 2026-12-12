@@ -288,6 +288,10 @@ class NodeKeyRotationManager:
         # Cached after first derivation so background_kel_checker avoids repeating it
         self._k0: dict | None = None
         self._second_factor: str = ""
+        self._pq_private_key = None
+        self._pq_seed: bytes | None = None
+        self._branch_pq_keys: dict[str, tuple] = {}
+        self.pq_public_key: str = ""
         # Off-chain auth ratchet state.
         # _auth_ratchet_key: the last key written to key_event_log (init from K_n)
         self._auth_ratchet_key: dict | None = None  # {private_key, chain_code}
@@ -443,6 +447,61 @@ class NodeKeyRotationManager:
         # Cache for reuse in background_kel_checker
         self._k0 = k0
         self._second_factor = second_factor
+
+        # Post-quantum identity: derive the node's ML-DSA-65 keypair from the
+        # same secrets (seed + SECOND_FACTOR) so no extra backup is needed.
+        # The public key is published in key_event_log entries; private key
+        # never leaves this process.
+        try:
+            from yadacoin.core import pqcrypto
+
+            _pq_active = self._pq_protocol_active()
+            if pqcrypto.mldsa_available():
+                _pq_seed = pqcrypto.pq_seed_from_material(seed, second_factor)
+                _pq_priv, _pq_pub = pqcrypto.pq_keypair_from_seed(_pq_seed)
+                self._pq_seed = _pq_seed
+                self._pq_private_key = _pq_priv
+                self.pq_public_key = _pq_pub.hex()
+                config.pq_public_key = self.pq_public_key
+                if self._pq_protocol_active():
+                    pqcrypto.register_node_pq_key(_pq_priv, _pq_pub)
+                    config.app_log.info(
+                        "NodeKeyRotationManager: ML-DSA-65 post-quantum protocol active "
+                        "(pub %s…).",
+                        self.pq_public_key[:16],
+                    )
+                else:
+                    config.app_log.info(
+                        "NodeKeyRotationManager: ML-DSA-65 identity derived; "
+                        "legacy compatibility remains until PQ_COMMITMENT_FORK."
+                    )
+            else:
+                self._pq_private_key = None
+                self._pq_seed = None
+                self.pq_public_key = ""
+                if self._pq_commitments_active():
+                    _fatal(
+                        "FATAL: PQ commitments are active for this network, but this "
+                        "OpenSSL build does not support ML-DSA. Upgrade OpenSSL "
+                        "or the active cryptography package before starting the node."
+                    )
+                config.app_log.warning(
+                    "NodeKeyRotationManager: ML-DSA not supported by this OpenSSL "
+                    "build; remaining legacy-compatible until PQ activation."
+                )
+        except Exception as exc:
+            self._pq_private_key = None
+            self._pq_seed = None
+            self.pq_public_key = ""
+            if self._pq_protocol_active():
+                _fatal(
+                    f"FATAL: PQ protocol is active but ML-DSA derivation failed: {exc}"
+                )
+            config.app_log.error(
+                "NodeKeyRotationManager: ML-DSA key derivation failed (%s); "
+                "continuing with secp256k1 signatures only.",
+                exc,
+            )
 
         # 3b. If a username-based identity announcement already exists on-chain,
         #     verify its public_key matches K0.  A mismatch means the
@@ -822,7 +881,9 @@ class NodeKeyRotationManager:
         # single off-chain entry, which is fatal in _process_ratchet_auth.
         ratchet_txn.hash = await ratchet_txn.generate_hash()
         ratchet_txn.transaction_signature = NodeKeyRotationManager._sign(
-            prev_key["private_key"].hex(), ratchet_txn.hash
+            prev_key["private_key"].hex(),
+            ratchet_txn.hash,
+            pq_keypair=self._main_pq_keypair_for_signing(),
         )
 
         self._auth_counter += 1
@@ -838,6 +899,14 @@ class NodeKeyRotationManager:
                     "public_key_hash": prev_address,
                     "prerotated_key_hash": next_address,
                     "txn": ratchet_txn.to_dict(),
+                    "pq_public_key": (
+                        getattr(self, "pq_public_key", "")
+                        if self._pq_commitments_active()
+                        else ""
+                    ),
+                    "pq_commitment_verified": bool(
+                        self._pq_commitments_active() and getattr(self, "pq_public_key", "")
+                    ),
                     "timestamp": time.time(),
                 },
                 upsert=True,
@@ -863,12 +932,110 @@ class NodeKeyRotationManager:
     # Per-peer off-chain auth ratchet branches
     # ------------------------------------------------------------------
 
+    def _pq_commitments_active(self) -> bool:
+        override = getattr(self.config, "pq_commitments_active", None)
+        if isinstance(override, bool):
+            return override
+        if os.environ.get("YADACOIN_PQ_COMMITMENTS", "").strip() == "1":
+            return True
+        latest = getattr(self.config, "LatestBlock", None)
+        try:
+            height = int(getattr(getattr(latest, "block", None), "index", 0) or 0)
+        except (TypeError, ValueError):
+            height = 0
+        return height >= CHAIN.PQ_COMMITMENT_FORK
+
+    def _pq_protocol_active(self) -> bool:
+        return self._pq_commitments_active() or self._pq_signatures_active()
+
+    def _pq_signatures_active(self) -> bool:
+        override = getattr(self.config, "pq_signatures_active", None)
+        if isinstance(override, bool):
+            return override
+        if os.environ.get("YADACOIN_PQ_SIGNATURES", "").strip() == "1":
+            return True
+        latest = getattr(self.config, "LatestBlock", None)
+        try:
+            height = int(getattr(getattr(latest, "block", None), "index", 0) or 0)
+        except (TypeError, ValueError):
+            height = 0
+        return height >= CHAIN.PQ_SIGNATURE_FORK
+
+    def _pq_migration_key(self):
+        """Return this node's PQ commitment when explicitly migrating."""
+        if os.environ.get("YADACOIN_PQ_ENROLL", "").strip().lower() not in (
+            "1",
+            "true",
+            "yes",
+        ):
+            return ""
+        if not self._pq_commitments_active():
+            _fatal(
+                "FATAL: YADACOIN_PQ_ENROLL=1 before PQ_COMMITMENT_FORK. "
+                "Upgrade the network through the commitment fork before enrolling."
+            )
+        if not self.pq_public_key:
+            _fatal(
+                "FATAL: YADACOIN_PQ_ENROLL=1 but no ML-DSA key is available. "
+                "Upgrade the node/OpenSSL before enrolling."
+            )
+        return self.pq_public_key
+
+    def _pq_migration_keypair(self):
+        key = self._pq_migration_key()
+        if not key or not self._pq_private_key:
+            return False
+        return self._pq_private_key, bytes.fromhex(key)
+
+    def _main_pq_keypair_for_signing(self):
+        if not self._pq_protocol_active():
+            return False
+        from yadacoin.core import pqcrypto
+
+        pair = pqcrypto.node_pq_keypair()
+        return pair if pair is not None else False
+
+    def _branch_pq_keypair_for_signing(self, peer_username_signature: str):
+        if not self._pq_commitments_active():
+            return False
+        pair = self._branch_pq_keypair(peer_username_signature)
+        return pair if pair is not None else False
+
     def peer_branch_factor(self, peer_username_signature: str) -> str:
         """Return the per-peer derivation factor: SECOND_FACTOR + the peer's
         username_signature (unique per remote identity, taken from their own
         K0/identity announcement)."""
         second_factor = self._second_factor or _read_second_factor()
         return second_factor + (peer_username_signature or "")
+
+    def _branch_pq_keypair(self, peer_username_signature: str):
+        """Return the stable, per-peer ML-DSA keypair for this branch.
+
+        Branch PQ keys are derived from the node ML-DSA seed and the public
+        peer identity string.  They are unlinkable from the node's main PQ
+        identity and from other peer branches, while remaining reproducible on
+        restart.
+        """
+        if not peer_username_signature:
+            return None
+        cached = self._branch_pq_keys.get(peer_username_signature)
+        if cached is not None:
+            return cached
+        if not self._pq_seed:
+            return None
+        from yadacoin.core import pqcrypto
+
+        pair = pqcrypto.branch_pq_keypair_from_seed(
+            self._pq_seed, b"branch:" + peer_username_signature.encode("utf-8")
+        )
+        self._branch_pq_keys[peer_username_signature] = pair
+        return pair
+
+    @staticmethod
+    def _branch_pq_public_key(pair) -> str:
+        if not pair:
+            return ""
+        return pair[1].hex()
 
     async def _resolve_latest_kel_anchor(self):
         """Return ``({"private_key","chain_code"}, depth)`` for the most
@@ -1440,15 +1607,24 @@ class NodeKeyRotationManager:
             )
             if identity_txn_id and not _branch_identity_fork_active(config):
                 identity_txn_id = ""
+            _branch_pq_pair = self._branch_pq_keypair_for_signing(
+                identity_announcement
+            )
             branch_rel = BranchAnnouncement(
                 prerotated_key_hash=kp0_address,
                 twice_prerotated_key_hash=kp1_address,
                 type=branch_type or "",
                 identity_announcement=identity_txn_id,
+                pq_public_key=(
+                    _branch_pq_pair[1].hex()
+                    if _branch_pq_pair not in (None, False)
+                    else ""
+                ),
             )
             branch_rel_str = branch_rel.to_string()
 
             # Main unconfirmed (BranchAnnouncement) signed by K_n
+            migration_pq_key = self._pq_migration_key()
             unconfirmed_txn = Transaction(
                 txn_time=int(time.time()),
                 public_key=kn_pub_hex,
@@ -1465,12 +1641,19 @@ class NodeKeyRotationManager:
                 relationship_hash=hashlib.sha256(branch_rel_str.encode("utf-8"))
                 .digest()
                 .hex(),
+                pq_public_key=migration_pq_key,
                 rid="",
                 dh_public_key="",
             )
             unconfirmed_txn.hash = await unconfirmed_txn.generate_hash()
             unconfirmed_txn.transaction_signature = NodeKeyRotationManager._sign(
-                kn["private_key"].hex(), unconfirmed_txn.hash
+                kn["private_key"].hex(),
+                unconfirmed_txn.hash,
+                pq_keypair=(
+                    self._pq_migration_keypair()
+                    if migration_pq_key
+                    else self._main_pq_keypair_for_signing()
+                ),
             )
 
             # Main confirming signed by K_n+1
@@ -1488,12 +1671,19 @@ class NodeKeyRotationManager:
                 prev_public_key_hash=kn_address,
                 relationship="",
                 relationship_hash="",
+                pq_public_key=migration_pq_key,
                 rid="",
                 dh_public_key="",
             )
             confirming_txn.hash = await confirming_txn.generate_hash()
             confirming_txn.transaction_signature = NodeKeyRotationManager._sign(
-                kn1["private_key"].hex(), confirming_txn.hash
+                kn1["private_key"].hex(),
+                confirming_txn.hash,
+                pq_keypair=(
+                    self._pq_migration_keypair()
+                    if migration_pq_key
+                    else self._main_pq_keypair_for_signing()
+                ),
             )
 
             # Bookkeeping tags so get_latest / _latest_from_inception_tag can
@@ -1593,7 +1783,9 @@ class NodeKeyRotationManager:
             )
             root_txn.hash = await root_txn.generate_hash()
             root_txn.transaction_signature = NodeKeyRotationManager._sign(
-                kp0["private_key"].hex(), root_txn.hash
+                kp0["private_key"].hex(),
+                root_txn.hash,
+                pq_keypair=self._branch_pq_keypair_for_signing(identity_announcement),
             )
 
             branch_generation = int(
@@ -1630,6 +1822,10 @@ class NodeKeyRotationManager:
                         "public_key": kp0_pub_hex,
                         "public_key_hash": kp0_address,
                         "prerotated_key_hash": kp1_address,
+                        "pq_public_key": getattr(branch_rel, "pq_public_key", ""),
+                        "pq_commitment_verified": bool(
+                            getattr(branch_rel, "pq_public_key", "")
+                        ),
                         "txn": root_txn.to_dict(),
                         "announcement_txn": unconfirmed_txn.to_dict(),
                         "confirming_txn": confirming_txn.to_dict(),
@@ -2165,7 +2361,9 @@ class NodeKeyRotationManager:
         )
         ratchet_txn.hash = await ratchet_txn.generate_hash()
         ratchet_txn.transaction_signature = NodeKeyRotationManager._sign(
-            prev_key["private_key"].hex(), ratchet_txn.hash
+            prev_key["private_key"].hex(),
+            ratchet_txn.hash,
+            pq_keypair=self._branch_pq_keypair_for_signing(identity_announcement),
         )
 
         next_counter = state["counter"] + 1
@@ -2186,6 +2384,14 @@ class NodeKeyRotationManager:
             "public_key_hash": prev_address,
             "prerotated_key_hash": next_address,
             "txn": txn_dict,
+            "pq_public_key": (
+                self._branch_pq_keypair(identity_announcement)[1].hex()
+                if self._branch_pq_keypair(identity_announcement) is not None
+                else ""
+            ),
+            "pq_commitment_verified": bool(
+                self._branch_pq_keypair(identity_announcement) is not None
+            ),
             "timestamp": time.time(),
         }
         # Include counter so the Kp0 root (counter 0) is not overwritten when
@@ -2712,7 +2918,9 @@ class NodeKeyRotationManager:
         )
         coinbase_confirming_txn.hash = await coinbase_confirming_txn.generate_hash()
         coinbase_confirming_txn.transaction_signature = NodeKeyRotationManager._sign(
-            kn1["private_key"].hex(), coinbase_confirming_txn.hash
+            kn1["private_key"].hex(),
+            coinbase_confirming_txn.hash,
+            pq_keypair=self._main_pq_keypair_for_signing(),
         )
         # Template-only sibling of the coinbase.  Not coinbase=True (that would
         # reclassify it as UNCONFIRMED).  select_kel_chains must not discard it.
@@ -2798,6 +3006,9 @@ class NodeKeyRotationManager:
                 announcement = IdentityAnnouncement(
                     username=username,
                     username_signature=username_sig,
+                    pq_public_key=(
+                        self.pq_public_key if self._pq_commitments_active() else ""
+                    ),
                 )
                 identity_rel_str = announcement.to_string()
                 identity_rel_hash = (
@@ -2809,6 +3020,7 @@ class NodeKeyRotationManager:
                     exc,
                 )
 
+        migration_pq_key = self._pq_migration_key()
         txn = Transaction(
             txn_time=int(time.time()),
             public_key=k0_pub_hex,
@@ -2825,17 +3037,28 @@ class NodeKeyRotationManager:
             relationship_hash=identity_rel_hash,
             rid="",
             dh_public_key="",
+            pq_public_key=migration_pq_key,
         )
         txn.hash = await txn.generate_hash()
         txn.transaction_signature = NodeKeyRotationManager._sign(
-            k0["private_key"].hex(), txn.hash
+            k0["private_key"].hex(),
+            txn.hash,
+            pq_keypair=(
+                self._pq_migration_keypair()
+                if migration_pq_key
+                else self._main_pq_keypair_for_signing()
+            ),
         )
 
         try:
+            check_multi_rotation = CHAIN.multi_rotation_fork_active(
+                getattr(getattr(getattr(config, "LatestBlock", None), "block", None), "index", None)
+            )
             await txn.verify(
                 check_kel=True,
                 mempool=True,
                 check_input_spent=False,
+                check_multi_rotation=check_multi_rotation,
             )
         except Exception as exc:
             config.app_log.error(
@@ -3168,13 +3391,37 @@ class NodeKeyRotationManager:
         return base64.b64encode(signature).decode("utf-8")
 
     @staticmethod
-    def _sign(private_key: str, message: str) -> str:
+    def _sign(private_key: str, message: str, pq_keypair=None) -> str:
         """Raw signing primitive — hedged RFC 6979 with 32 bytes of OS entropy.
 
         Use only when the exact key position has already been derived by the
         caller (e.g. rotation logic signing with a specific K_n).  For all
         other node-level signing use ``await manager.generate_signature(message)``.
+
+        Emits a hybrid ML-DSA-65 + secp256k1 envelope ("YPQ1…", base64) when a
+        node PQ key is registered; falls back to a legacy raw secp256k1
+        signature otherwise.
         """
+        from yadacoin.core import pqcrypto
+
+        if pq_keypair in (False, None):
+            # No implicit PQ signing: callers must explicitly select a node or
+            # branch keypair.  This prevents unrelated wallet private keys from
+            # being linked to the node's ML-DSA identity.
+            pair = None
+        else:
+            pair = pq_keypair
+        if pair is not None:
+            try:
+                return pqcrypto.hybrid_sign(
+                    message.encode("utf-8"), private_key, pair[0], pair[1]
+                )
+            except Exception as exc:
+                config.app_log.error(
+                    "NodeKeyRotationManager: ML-DSA signing failed (%s); aborting instead of downgrading.",
+                    exc,
+                )
+                raise
         nonce_data = _ffi.from_buffer(os.urandom(32))
         key = _CoincurvePrivateKey.from_hex(private_key)
         signature = key.sign(
@@ -3192,7 +3439,9 @@ class NodeKeyRotationManager:
         No redundant DB derivation needed here.
         """
         priv, _pub, _conf_priv, _conf_pub, tpkh = await self.advance_auth_ratchet()
-        return _pub, self._sign(priv, message)
+        return _pub, self._sign(
+            priv, message, pq_keypair=self._main_pq_keypair_for_signing()
+        )
 
 
 # ---------------------------------------------------------------------------

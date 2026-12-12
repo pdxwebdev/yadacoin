@@ -6,6 +6,12 @@ Welcome to the YadaCoin developer documentation.
 
 * [`did:yadacoin` DID Method Specification](./did-yadacoin-method-spec) - W3C DID method specification for the YadaCoin blockchain.
 * [KEL Agent Auth Protocol](./kel_agent_auth_spec) - Protocol for authenticating AI agents using the Key Event Log.
+* [Post-Quantum Signatures (ML-DSA-65)](./post_quantum) - Hybrid ML-DSA + secp256k1 rollout, policy flags and roadmap.
+* [PQ Merge Orchestrator](./post_quantum_merge_orchestrator) - Procedure for integrating the staged ML-DSA-65 PQ work into a feature branch.
+* [Custom Tokens and Token Wrapping (plan)](./custom_tokens_plan) - Design rationale and open decisions for account-style tokens carried by KEL entries.
+* [Custom Tokens (implementation design)](./token_design) - Implementation contract for the token ledger, consensus wiring and activation.
+* [KEL Multi-Rotation Transactions (v8)](./kel_dual_rotation_v8) - Single-transaction KEL advance and the remaining implementation phases.
+* [Triple Implementation Plan](./triple_implementation_plan) - Combined tokens + ML-DSA-65 + KEL v8 integration contract.
 * [Integration Testing](./integration_testing) - Configurable scenario catalog, runner and kickoff/monitoring dashboard.
 * [`API`](./API) - Create a new project.
     * [`explorer`](./API/explorer) - Explorer endpoints will return relevant blockchain information for various search terms.

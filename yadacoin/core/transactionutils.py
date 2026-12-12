@@ -14,6 +14,22 @@ Full license terms: see LICENSE.txt in this repository.
 import asyncio
 import hashlib
 import time
+from yadacoin.core import pqcrypto as _pqcrypto
+
+
+def _pq_migration_material(config):
+    if __import__("os").environ.get("YADACOIN_PQ_ENROLL", "").lower() not in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return "", False
+    manager = getattr(config, "kel_manager", None)
+    private_key = getattr(manager, "_pq_private_key", None)
+    public_hex = getattr(manager, "pq_public_key", "") if manager else ""
+    if not private_key or not public_hex:
+        raise RuntimeError("YADACOIN_PQ_ENROLL=1 but this node has no ML-DSA key")
+    return public_hex, (private_key, bytes.fromhex(public_hex))
 
 from yadacoin.core.chain import CHAIN
 
@@ -322,6 +338,9 @@ class TU(object):  # Transaction Utilities
         check_kel = False
         if config.LatestBlock.block.index >= CHAIN.CHECK_KEL_FORK:
             check_kel = True
+        check_multi_rotation = (
+            config.LatestBlock.block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+        )
 
         try:
             await transaction.verify(
@@ -329,6 +348,7 @@ class TU(object):  # Transaction Utilities
                 check_masternode_fee=check_masternode_fee,
                 check_kel=check_kel,
                 check_input_spent=True,
+                check_multi_rotation=check_multi_rotation,
                 mempool=True,
             )
         except TooManyInputsException as e:
@@ -531,6 +551,8 @@ class TU(object):  # Transaction Utilities
         for o in outputs:
             out_list.append(Output(to=o["to"], value=float(o["value"])))
 
+        _migration_pq_key, _migration_pq_pair = _pq_migration_material(config)
+
         txn_time = int(_time.time())
         u_counter = (int(tip_counter) + 1) if tip_counter is not None else None
         c_counter = (int(tip_counter) + 2) if tip_counter is not None else None
@@ -554,10 +576,18 @@ class TU(object):  # Transaction Utilities
             dh_public_key="",
             counter=u_counter,
             inception_public_key_hash=inception,
+            pq_public_key=_migration_pq_key,
         )
         unconfirmed.hash = await unconfirmed.generate_hash()
         unconfirmed.transaction_signature = NodeKeyRotationManager._sign(
-            kn1["private_key"].hex(), unconfirmed.hash
+            kn1["private_key"].hex(),
+            unconfirmed.hash,
+            pq_keypair=(
+                _migration_pq_pair
+                if _migration_pq_pair
+                else _pqcrypto.node_pq_keypair()
+            )
+            or False,
         )
 
         # Confirming: signed by Kn+2, single out to Kn+3.
@@ -579,10 +609,18 @@ class TU(object):  # Transaction Utilities
             dh_public_key="",
             counter=c_counter,
             inception_public_key_hash=inception,
+            pq_public_key=_migration_pq_key,
         )
         confirming.hash = await confirming.generate_hash()
         confirming.transaction_signature = NodeKeyRotationManager._sign(
-            kn2["private_key"].hex(), confirming.hash
+            kn2["private_key"].hex(),
+            confirming.hash,
+            pq_keypair=(
+                _migration_pq_pair
+                if _migration_pq_pair
+                else _pqcrypto.node_pq_keypair()
+            )
+            or False,
         )
 
         # Fail fast if pair would be discarded at block selection.
@@ -596,12 +634,16 @@ class TU(object):  # Transaction Utilities
             config.LatestBlock.block.index >= CHAIN.CHECK_MASTERNODE_FEE_FORK
         )
         check_kel = config.LatestBlock.block.index >= CHAIN.CHECK_KEL_FORK
+        check_multi_rotation = (
+            config.LatestBlock.block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+        )
 
         await unconfirmed.verify(
             check_max_inputs=check_max_inputs,
             check_masternode_fee=check_masternode_fee,
             check_kel=check_kel,
             check_input_spent=True,
+            check_multi_rotation=check_multi_rotation,
             mempool=True,
             batch_txns=[unconfirmed, confirming],
         )
@@ -609,6 +651,7 @@ class TU(object):  # Transaction Utilities
             check_max_inputs=check_max_inputs,
             check_masternode_fee=check_masternode_fee,
             check_kel=check_kel,
+            check_multi_rotation=check_multi_rotation,
             mempool=True,
             batch_txns=[unconfirmed, confirming],
         )
@@ -629,6 +672,153 @@ class TU(object):  # Transaction Utilities
         result["confirming"] = confirming.to_dict()
         result["status"] = "ok"
         return result
+
+    @classmethod
+    async def build_multi_rotation_txn(
+        cls,
+        tip,
+        keys,
+        outputs,
+        inputs=None,
+        fee=0.0,
+        masternode_fee=0.0,
+        relationship="",
+        txn_time=None,
+    ):
+        """Build one version 8 transaction that advances the KEL ``len(keys) - 2`` steps.
+
+        ``keys`` is the forward-derived key chain starting at the key that
+        signs the first rotation, i.e. the tip's *prerotated* key::
+
+            keys[0] == Kn+1   (transaction signer)
+            keys[1] == Kn+2   (first confirming element)
+            ...
+
+        Element *i* commits ``addr(keys[i])`` / ``addr(keys[i+1])`` /
+        ``addr(keys[i+2])``; elements after 0 also reveal their public key and
+        sign the transaction hash, which is what keeps a stolen Kn+1 from
+        rotating the KEL without Kn+2.
+
+        This is the fused replacement for the two-transaction U/C pair built by
+        ``_send_with_kel``.  It is not yet wired into the spend path — the
+        broadcast, ratchet-anchor update, and fork gating are described in
+        docs/kel_dual_rotation_v8.md.
+        """
+        import time as _time
+
+        from bitcoin.wallet import P2PKHBitcoinAddress
+        from coincurve import PrivateKey as CcPrivateKey
+
+        from yadacoin.core.chain import CHAIN
+        from yadacoin.core.dualrotation import KELRotationElement
+        from yadacoin.core.keyrotation import NodeKeyRotationManager
+        from yadacoin.core.transaction import Input, Output, Transaction
+
+        rotations = len(keys) - 2
+        if rotations < 2:
+            raise ValueError(
+                "multi-rotation requires at least 2 rotations (4 derived keys)"
+            )
+        if rotations > CHAIN.MAX_ROTATIONS_PER_TXN:
+            raise ValueError(
+                f"multi-rotation exceeds CHAIN.MAX_ROTATIONS_PER_TXN "
+                f"({rotations} > {CHAIN.MAX_ROTATIONS_PER_TXN})"
+            )
+
+        def _material(index):
+            key = CcPrivateKey(keys[index]["private_key"])
+            formatted = key.public_key.format(compressed=True)
+            return formatted.hex(), str(P2PKHBitcoinAddress.from_pubkey(formatted))
+
+        elements = []
+        for index in range(rotations):
+            public_key, public_key_hash = _material(index)
+            _pre_key, prerotated_key_hash = _material(index + 1)
+            _twice_key, twice_prerotated_key_hash = _material(index + 2)
+            element = KELRotationElement(
+                public_key_hash=public_key_hash,
+                prerotated_key_hash=prerotated_key_hash,
+                twice_prerotated_key_hash=twice_prerotated_key_hash,
+                public_key="" if index == 0 else public_key,
+            )
+            elements.append(element)
+
+        tip_pkh = getattr(tip, "public_key_hash", None) or ""
+        tip_counter = getattr(tip, "counter", None)
+        inception = getattr(tip, "inception_public_key_hash", None) or tip_pkh
+        first = elements[0]
+        txn_inputs = list(inputs or [])
+
+        # Same shape as the legacy unconfirmed half: change (or a zero-value
+        # link) to the first prerotated key, plus the caller's payments.  The
+        # fused transaction carries the confirming step's key reveal only — no
+        # second output is required, since element[i].twice_prerotated_key_hash
+        # already commits the key two steps ahead.
+        payment_total = sum(float(o["value"]) for o in outputs) + float(fee)
+        input_sum = sum(
+            float(out.value)
+            for inp in txn_inputs
+            for out in (getattr(inp, "input_txn", None).outputs or [])
+            if getattr(inp, "input_txn", None) is not None
+        )
+        change = float(input_sum - payment_total)
+        out_list = []
+        if txn_inputs:
+            out_list.append(
+                Output(to=first.prerotated_key_hash, value=change if change > 0 else 0.0)
+            )
+        for o in outputs:
+            out_list.append(Output(to=o["to"], value=float(o["value"])))
+
+        relationship_hash = ""
+        if relationship:
+            import hashlib
+
+            raw = (
+                relationship.to_string()
+                if hasattr(relationship, "to_string")
+                else relationship
+            )
+            relationship_hash = hashlib.sha256(raw.encode()).digest().hex()
+
+        txn = Transaction(
+            txn_time=int(txn_time or _time.time()),
+            version=CHAIN.MULTI_ROTATION_TXN_VERSION,
+            public_key=_material(0)[0],
+            inputs=txn_inputs,
+            outputs=out_list,
+            fee=float(fee),
+            masternode_fee=float(masternode_fee),
+            prerotated_key_hash=first.prerotated_key_hash,
+            twice_prerotated_key_hash=first.twice_prerotated_key_hash,
+            public_key_hash=first.public_key_hash,
+            prev_public_key_hash=tip_pkh,
+            relationship=relationship,
+            relationship_hash=relationship_hash,
+            counter=(int(tip_counter) + 1) if tip_counter is not None else None,
+            inception_public_key_hash=inception,
+            rotations=elements,
+        )
+        txn.hash = await txn.generate_hash()
+        txn.transaction_signature = NodeKeyRotationManager._sign(
+            keys[0]["private_key"].hex()
+            if isinstance(keys[0]["private_key"], bytes)
+            else keys[0]["private_key"],
+            txn.hash,
+        )
+        for index, element in enumerate(elements):
+            if index == 0:
+                continue
+            private_key = keys[index]["private_key"]
+            element.signature = NodeKeyRotationManager._sign(
+                private_key.hex() if isinstance(private_key, bytes) else private_key,
+                txn.hash,
+            )
+        # Element signatures are not part of the hash (they sign it), so the
+        # hash computed above stays valid.
+        txn.validate_rotations_structure()
+        txn.verify_rotation_signatures()
+        return txn
 
     @classmethod
     async def clean_mempool(cls, config):

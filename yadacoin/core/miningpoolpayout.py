@@ -13,6 +13,7 @@ Full license terms: see LICENSE.txt in this repository.
 
 from logging import getLogger
 from time import time
+from yadacoin.core import pqcrypto as _pqcrypto
 
 from bitcoin.wallet import P2PKHBitcoinAddress
 
@@ -465,7 +466,9 @@ class PoolPayer(object):
 
         unconfirmed.hash = await unconfirmed.generate_hash()
         unconfirmed.transaction_signature = NodeKeyRotationManager._sign(
-            signer_priv, unconfirmed.hash
+            signer_priv,
+            unconfirmed.hash,
+            pq_keypair=_pqcrypto.node_pq_keypair() or False,
         )
         unconfirmed.template_kel = True
 
@@ -490,7 +493,9 @@ class PoolPayer(object):
         )
         confirming.hash = await confirming.generate_hash()
         confirming.transaction_signature = NodeKeyRotationManager._sign(
-            confirming_priv, confirming.hash
+            confirming_priv,
+            confirming.hash,
+            pq_keypair=_pqcrypto.node_pq_keypair() or False,
         )
         confirming.template_kel = True
         return unconfirmed, confirming
@@ -532,7 +537,9 @@ class PoolPayer(object):
             target.value = float(target.value) + total_fee
             coinbase_txn.hash = await coinbase_txn.generate_hash()
             coinbase_txn.transaction_signature = NodeKeyRotationManager._sign(
-                signer_priv, coinbase_txn.hash
+                signer_priv,
+                coinbase_txn.hash,
+                pq_keypair=_pqcrypto.node_pq_keypair() or False,
             )
         except Exception as exc:
             self.app_log.warning("_bump_coinbase_for_settlement_fees failed: %s", exc)

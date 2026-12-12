@@ -303,6 +303,56 @@ def is_branch_root_entry(txn: Transaction) -> bool:
     return False
 
 
+def iter_key_event_txns(txn: Transaction) -> list:
+    """Key event transactions to verify for *txn*.
+
+    A legacy rotation is a single key event.  A version 8 multi-rotation
+    transaction is one transaction that contains two or more key events, so it
+    expands into legacy-shaped halves.  Verification of those halves then reuses
+    ``KeyEvent.verify`` and the ``verify_base_and_unconfirmed`` /
+    ``verify_unconfirmed_and_confirming`` hash-link rules without a second
+    implementation of the pre-rotation invariants.
+
+    A version 8 fused transaction expands into its key-event entries
+    (element 0 carries the inputs and outputs, later elements are bare key
+    reveals); every other transaction returns ``[txn]`` unchanged.
+    """
+    expand = getattr(txn, "expand_multi_rotation_events", None)
+    if callable(expand) and getattr(txn, "rotations", None):
+        halves = expand()
+        if halves:
+            return halves
+    return [txn]
+
+
+def _augment_hash_collection(hash_collection, halves):
+    """Return a copy of *hash_collection* that also indexes *halves*.
+
+    The fused transaction is stored in the collection under its element-0
+    scalars.  Registering the expanded halves under their own scalars lets
+    the existing per-entry lookup paths (e.g. the ``prerotated_key_hash``
+    -> confirming-entry lookup) find the confirming half without changing
+    any lookup semantics.  Keys already occupied by the fused transaction
+    itself (element 0 is stored under the same scalars) are left untouched.
+    """
+    merged = KELHashCollection()
+    if hash_collection is not None:
+        merged.twice_prerotated_key_hashes = dict(
+            hash_collection.twice_prerotated_key_hashes
+        )
+        merged.prerotated_key_hashes = dict(hash_collection.prerotated_key_hashes)
+        merged.public_key_hashes = dict(hash_collection.public_key_hashes)
+        merged.prev_public_key_hashes = dict(hash_collection.prev_public_key_hashes)
+    for half in halves:
+        try:
+            merged.add(half)
+        except KELHashCollectionException:
+            # Key already present (the fused transaction occupies the
+            # element-0 key spaces); the existing entry serves lookups.
+            pass
+    return merged
+
+
 def find_active_recovery_witness_hash(log):
     """Return the most recent witnessHash announced in *log*.
 
@@ -320,6 +370,35 @@ def find_active_recovery_witness_hash(log):
     return latest
 
 
+def synthesized_rotation_index(txn: Transaction):
+    """Rotation index for a synthesized half of a fused v8 transaction.
+
+    Returns the integer index (0-based, 0 = unconfirmed half) when *txn* is a
+    half produced by ``Transaction.expand_multi_rotation_events``, otherwise
+    ``None``.  Strict type checks keep MagicMock doubles in legacy tests
+    taking the normal path.
+    """
+    if getattr(txn, "_synthesized_from_rotation", False) is not True:
+        return None
+    index = getattr(txn, "_rotation_index", None)
+    if not isinstance(index, int) or isinstance(index, bool):
+        return None
+    return index
+
+
+def rotation_sibling_parent(txn: Transaction):
+    """Previous synthesized half of a fused v8 transaction, or ``None``."""
+    index = synthesized_rotation_index(txn)
+    if not index:
+        return None
+    siblings = getattr(txn, "_rotation_siblings", None)
+    if not isinstance(siblings, (list, tuple)):
+        return None
+    if index - 1 >= len(siblings):
+        return None
+    return siblings[index - 1]
+
+
 def looks_like_confirming_key_event(txn: Transaction) -> bool:
     """True when *txn* has the structural shape of a CONFIRMING key event.
 
@@ -329,6 +408,11 @@ def looks_like_confirming_key_event(txn: Transaction) -> bool:
     """
     if getattr(txn, "coinbase", False):
         return False
+    index = synthesized_rotation_index(txn)
+    if index is not None:
+        # Expanded confirming halves of a fused transaction carry no outputs
+        # of their own; they are confirming events by construction.
+        return index > 0
     if txn.relationship:
         return False
     if len(txn.outputs) != 1:
@@ -380,19 +464,50 @@ def kel_successor_flag_allowed(
 
 def verify_kel_step(
     previous: Transaction,
-    current: Transaction,
+    current,
     *,
     previous_onchain: bool = False,
     latest_entry=None,
 ) -> None:
     """Pairwise KEL link check used by block generation root-walk.
 
+    ``current`` may be a list of transactions (e.g. the expanded halves of a
+    version 8 multi-rotation transaction, as produced by
+    ``iter_key_event_txns``); each consecutive pair in the list is then
+    validated in turn, so block root-walks validate fused steps with the
+    same hash-link rules as legacy steps.  A bare transaction is expanded
+    the same way; legacy transactions expand to themselves.
+
     Validates hash links, flag succession, and flag-specific field shape on
-    *current*.  Does not consult mempool or key_event_log.
+    each entry.  Does not consult mempool or key_event_log.
     """
     if previous is None:
         raise KELException("verify_kel_step requires a previous entry", txn=current)
 
+    if isinstance(current, (list, tuple)):
+        steps = list(current)
+    else:
+        steps = iter_key_event_txns(current)
+
+    prev_entry = previous
+    for step in steps:
+        _verify_kel_step_single(
+            prev_entry,
+            step,
+            previous_onchain=previous_onchain,
+            latest_entry=latest_entry,
+        )
+        prev_entry = step
+
+
+def _verify_kel_step_single(
+    previous: Transaction,
+    current: Transaction,
+    *,
+    previous_onchain: bool = False,
+    latest_entry=None,
+) -> None:
+    """Single-pair KEL link check; see verify_kel_step."""
     prev_flag = classify_key_event_flag(previous)
     curr_flag = classify_key_event_flag(current)
 
@@ -952,17 +1067,23 @@ class KeyEvent:
     def verify_confirming(self, latest_entry, onchain=False):
         self.verify_fields(prev_public_key_hash_required=True)
 
-        if len(self.txn.outputs) != 1:
-            raise KeyEventSingleOutputException(
-                f"{self.flag.value.upper()} key event should only have a single output"
-            )
-        if (
-            self.txn.outputs[0].to != self.txn.prerotated_key_hash
-            and self.txn.outputs[0].to != latest_entry.prerotated_key_hash
-        ):
-            raise KeyEventPrerotatedKeyHashException(
-                f"{self.flag.value.upper()} key event output should equal the prerotated_key_hash"
-            )
+        if synthesized_rotation_index(self.txn) is not None:
+            # Synthesized halves of a fused v8 transaction carry no outputs;
+            # the single-output rule is relaxed for them (the unconfirmed
+            # half carries the transaction's outputs).
+            pass
+        else:
+            if len(self.txn.outputs) != 1:
+                raise KeyEventSingleOutputException(
+                    f"{self.flag.value.upper()} key event should only have a single output"
+                )
+            if (
+                self.txn.outputs[0].to != self.txn.prerotated_key_hash
+                and self.txn.outputs[0].to != latest_entry.prerotated_key_hash
+            ):
+                raise KeyEventPrerotatedKeyHashException(
+                    f"{self.flag.value.upper()} key event output should equal the prerotated_key_hash"
+                )
         if self.txn.relationship != "" and not is_recovers_inception(self.txn):
             raise KeyEventTransactionRelationshipException(
                 f"{self.flag.value.upper()} key event attempts to populate relationship field. This is not allowed."
@@ -981,6 +1102,29 @@ class KeyEvent:
         allow_offchain_parent=None,
         extra_blocks=None,
     ):
+        halves = iter_key_event_txns(self.txn)
+        if len(halves) > 1:
+            # A fused version 8 transaction verifies as its expansion: every
+            # synthesized half is checked with the same rules as a legacy
+            # single-rotation transaction, and consecutive halves are held to
+            # the hash-link rules.
+            for half in halves:
+                await KeyEvent(
+                    half,
+                    flag=classify_key_event_flag(half),
+                    status=self.status,
+                    path=self.path,
+                ).verify(
+                    batch_txns=batch_txns,
+                    block_index=block_index,
+                    use_mempool=use_mempool,
+                    allow_offchain_parent=allow_offchain_parent,
+                    extra_blocks=extra_blocks,
+                )
+            for previous_half, next_half in zip(halves, halves[1:]):
+                kel_hash_links_ok(previous_half, next_half)
+            return
+
         if extra_blocks is None:
             extra_blocks = []
         # When verifying historical block data the predecessor must exist
@@ -1161,6 +1305,16 @@ class KeyEvent:
         When prev is empty (inception / legacy callers), use the hash-link
         query only.
         """
+        parent = rotation_sibling_parent(self.txn)
+        if parent is not None:
+            return {
+                "key_event": KeyEvent(
+                    parent,
+                    flag=classify_key_event_flag(parent),
+                    status=KeyEventChainStatus.MEMPOOL,
+                )
+            }
+
         config = Config()
         prev = self.txn.prev_public_key_hash or ""
         result = None
@@ -1249,6 +1403,16 @@ class KeyEvent:
         our public_key_hash.  Used when the parent entry has been broadcast to
         the mempool but not yet mined (e.g. inception not yet on-chain).
         """
+        parent = rotation_sibling_parent(self.txn)
+        if parent is not None:
+            return {
+                "key_event": KeyEvent(
+                    parent,
+                    flag=classify_key_event_flag(parent),
+                    status=KeyEventChainStatus.MEMPOOL,
+                )
+            }
+
         config = Config()
         doc = await config.mongo.async_db.miner_transactions.find_one(
             {
@@ -1588,6 +1752,37 @@ class KeyEventLog:
 
         if extra_blocks is None:
             extra_blocks = []
+
+        # A fused version 8 transaction contributes one key-event entry per
+        # expanded element.  Verify each synthesized half on its own, then
+        # check the pairwise hash links, then fall through to the normal
+        # single-entry logic with the unconfirmed half and a hash collection
+        # that also indexes the synthesized halves so the confirming half is
+        # found through the usual lookups.
+        halves = iter_key_event_txns(key_event.txn)
+        if len(halves) > 1:
+            hash_collection = _augment_hash_collection(hash_collection, halves)
+            for half in halves:
+                await KeyEvent(
+                    half,
+                    flag=classify_key_event_flag(half),
+                    status=key_event.status,
+                ).verify(
+                    batch_txns=batch_txns,
+                    block_index=block_index,
+                    use_mempool=use_mempool,
+                    extra_blocks=extra_blocks,
+                )
+            for prev_half, next_half in zip(halves, halves[1:]):
+                verify_kel_step(
+                    prev_half, next_half, previous_onchain=False, latest_entry=prev_half
+                )
+            key_event = KeyEvent(
+                halves[0],
+                flag=key_event.flag,
+                status=key_event.status,
+                path=key_event.path,
+            )
 
         # Recovery short-circuit: a {"recovers": ...} inception is a brand new
         # KEL whose only structural link to the prior KEL is via

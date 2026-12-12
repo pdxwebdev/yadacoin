@@ -156,6 +156,53 @@ class CHAIN(object):
     # slot. Mempool admission always enforces it. Placeholder height — set
     # before mainnet activation.
     KEL_UNIQUE_SLOT_FORK = 625000
+    # Transaction version 8: a single transaction carries the whole KEL step as
+    # a ``rotations`` array (unconfirmed element + N confirming elements), so a
+    # key advance costs one transaction instead of two.  At/after this height
+    # version 8 transactions are accepted; below it they are rejected.  The
+    # legacy unconfirmed + confirming pair stays valid until
+    # KEL_ROTATION_PAIR_REMOVAL_FORK so in-flight pairs are not stranded.
+    # Placeholder height — set before mainnet activation.
+    KEL_MULTI_ROTATION_FORK = 630000
+    # Phase B: version 8 becomes the only accepted rotation format and
+    # standalone unconfirmed/confirming pairs are rejected.  Kept separate from
+    # the activation height to leave a migration buffer.  Placeholder height —
+    # set before mainnet activation.
+    KEL_ROTATION_PAIR_REMOVAL_FORK = 630144
+    # Transaction version that carries the ``rotations`` array.
+    MULTI_ROTATION_TXN_VERSION = 8
+    # Upper bound on rotations per version 8 transaction, so verification cost
+    # per transaction stays bounded at block validation time.
+    MAX_ROTATIONS_PER_TXN = 4
+
+    @classmethod
+    def multi_rotation_fork_active(cls, height) -> bool:
+        try:
+            return int(height) >= cls.KEL_MULTI_ROTATION_FORK
+        except (TypeError, ValueError):
+            return False
+
+    @classmethod
+    def rotation_pair_removal_active(cls, height) -> bool:
+        try:
+            return int(height) >= cls.KEL_ROTATION_PAIR_REMOVAL_FORK
+        except (TypeError, ValueError):
+            return False
+
+    # On-chain token operations (TokenOperation relationship). Placeholder
+    # height — far-future sentinel (10**9) so the feature can never activate
+    # accidentally; the real height must be set by the release process before
+    # mainnet activation.
+    TOKEN_OPERATIONS_FORK = 10**9
+
+    # Post-quantum signatures are not active on mainnet yet.  Nodes may verify
+    # hybrid signatures before this height, but must not require or emit them.
+    # Set the coordinated activation height in a release after wallet and
+    # infrastructure readiness is confirmed.
+    PQ_COMMITMENT_FORK = 1_000_000_000
+    PQ_SIGNATURE_FORK = 1_000_000_001
+    if PQ_SIGNATURE_FORK <= PQ_COMMITMENT_FORK:
+        raise ValueError("PQ_SIGNATURE_FORK must be after PQ_COMMITMENT_FORK")
 
     @classmethod
     def target_block_time(cls, network: str):

@@ -309,6 +309,19 @@ class Mongo(object):
             name="__txn_inception_public_key_hash_counter",
             sparse=True,
         )
+        __txn_pq_public_key = IndexModel(
+            [("transactions.pq_public_key", ASCENDING)],
+            name="__txn_pq_public_key",
+            sparse=True,
+        )
+        __txn_inception_pq_public_key = IndexModel(
+            [
+                ("transactions.inception_public_key_hash", ASCENDING),
+                ("transactions.pq_public_key", ASCENDING),
+            ],
+            name="__txn_inception_pq_public_key",
+            sparse=True,
+        )
         __txn_rel_agent = IndexModel(
             [
                 ("transactions.relationship.agent", ASCENDING),
@@ -424,6 +437,8 @@ class Mongo(object):
                 __txn_prev_public_key_hash,
                 __txn_inception_public_key_hash,
                 __txn_inception_public_key_hash_counter,
+                __txn_pq_public_key,
+                __txn_inception_pq_public_key,
                 __txn_outputs_inception,
                 __txn_rel_agent,
                 _txn_rel_identity_username,
@@ -568,6 +583,16 @@ class Mongo(object):
             name="__inception_public_key_hash",
             sparse=True,
         )
+        __pq_public_key = IndexModel(
+            [("pq_public_key", ASCENDING)],
+            name="__pq_public_key",
+            sparse=True,
+        )
+        __inception_pq_public_key = IndexModel(
+            [("inception_public_key_hash", ASCENDING), ("pq_public_key", ASCENDING)],
+            name="__inception_pq_public_key",
+            sparse=True,
+        )
         __rel_file_id = IndexModel(
             [("relationship.file.file_id", ASCENDING)],
             name="__rel_file_id",
@@ -622,6 +647,8 @@ class Mongo(object):
                 __twice_prerotated_key_hash,
                 __prev_public_key_hash,
                 __inception_public_key_hash,
+                __pq_public_key,
+                __inception_pq_public_key,
                 __rel_file_id,
                 __rel_file_thumbnail_id,
                 __rel_content_takedown_id,

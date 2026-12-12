@@ -332,6 +332,9 @@ class RCPWebSocketServer(WebSocketHandler):
                 check_dynamic_nodes=(
                     self.config.LatestBlock.block.index >= CHAIN.DYNAMIC_NODES_FORK
                 ),
+                check_multi_rotation=(
+                    self.config.LatestBlock.block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+                ),
             )
         except Exception as exc:
             self.config.app_log.warning(
@@ -403,6 +406,9 @@ class RCPWebSocketServer(WebSocketHandler):
         if self.config.LatestBlock.block.index >= CHAIN.DYNAMIC_NODES_FORK:
             check_dynamic_nodes = True
 
+        check_multi_rotation = (
+            self.config.LatestBlock.block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+        )
         txn = Transaction.from_dict(params.get("transaction"))
         try:
             await txn.verify(
@@ -410,6 +416,7 @@ class RCPWebSocketServer(WebSocketHandler):
                 check_masternode_fee=check_masternode_fee,
                 check_kel=check_kel,
                 check_dynamic_nodes=check_dynamic_nodes,
+                check_multi_rotation=check_multi_rotation,
             )
         except:
             return

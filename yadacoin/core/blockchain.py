@@ -261,6 +261,9 @@ class Blockchain(object):
             check_credential_announcement = (
                 block.index >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
             )
+            check_multi_rotation = (
+                block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+            )
             try:
                 await transaction.verify(
                     check_max_inputs=check_max_inputs,
@@ -269,6 +272,7 @@ class Blockchain(object):
                     check_dynamic_nodes=check_dynamic_nodes,
                     check_branch_announcement=check_branch_announcement,
                     check_credential_announcement=check_credential_announcement,
+                    check_multi_rotation=check_multi_rotation,
                     block=block,
                     batch_txns=block.transactions,
                     extra_blocks=extra_blocks,
@@ -462,6 +466,9 @@ class Blockchain(object):
             check_credential_announcement = (
                 block.index >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
             )
+            check_multi_rotation = (
+                block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+            )
             for txn in block.transactions:
                 await txn.verify(
                     check_max_inputs=check_max_inputs,
@@ -470,6 +477,7 @@ class Blockchain(object):
                     check_dynamic_nodes=check_dynamic_nodes,
                     check_branch_announcement=check_branch_announcement,
                     check_credential_announcement=check_credential_announcement,
+                    check_multi_rotation=check_multi_rotation,
                 )
             if last_block:
                 if int(block.index) - int(last_block.index) > 1:

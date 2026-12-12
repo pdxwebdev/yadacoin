@@ -69,6 +69,7 @@ class IdentityAnnouncement:
         username: str,
         username_signature: str,
         identity_type: str = IdentityType.DNS.value,
+        pq_public_key: str = "",
     ):
         if not username or not username.strip():
             raise ValueError("username is required and must not be blank")
@@ -87,9 +88,19 @@ class IdentityAnnouncement:
         ):
             identity_type = IdentityType.SOCIAL.value
 
+        pq_public_key = (pq_public_key or "").strip().lower()
+        if pq_public_key:
+            try:
+                pq_bytes = bytes.fromhex(pq_public_key)
+            except ValueError as exc:
+                raise ValueError("pq_public_key must be hex encoded") from exc
+            if len(pq_bytes) != 1952:
+                raise ValueError("pq_public_key must be a 1952-byte ML-DSA-65 public key")
+
         self.username = username.strip()
         self.username_signature = username_signature
         self.identity_type = identity_type
+        self.pq_public_key = pq_public_key
 
     # ------------------------------------------------------------------
     # Serialisation
@@ -101,15 +112,20 @@ class IdentityAnnouncement:
             "username_signature": self.username_signature,
             "identity_type": self.identity_type,
         }
+        if self.pq_public_key:
+            d["pq_public_key"] = self.pq_public_key
         return d
 
     def to_string(self) -> str:
         """String used for hashing / signing purposes (minimal fields only)."""
-        return (
+        preimage = (
             self.get_string(self.username)
             + self.get_string(self.username_signature)
             + self.get_string(self.identity_type)
         )
+        if self.pq_public_key:
+            preimage += self.get_string(self.pq_public_key)
+        return preimage
 
     @staticmethod
     def get_string(value) -> str:
@@ -131,6 +147,7 @@ class IdentityAnnouncement:
             username=data["username"],
             username_signature=data["username_signature"],
             identity_type=data.get("identity_type", IdentityType.DNS.value),
+            pq_public_key=data.get("pq_public_key", ""),
         )
 
     @staticmethod
@@ -146,8 +163,12 @@ class IdentityAnnouncement:
     # ------------------------------------------------------------------
 
     def verify_username_signature(self, public_key_hex: str) -> bool:
-        """Return True if ``username_signature`` is a valid signature of
-        ``username`` by the private key corresponding to ``public_key_hex``."""
+        """Return True if ``username_signature`` is valid for ``username``.
+
+        Announcements carrying an ML-DSA commitment must use a hybrid
+        username signature bound to that exact ML-DSA key.  Legacy announcements
+        continue to use secp256k1 until the PQ fork.
+        """
         try:
             return verify_signature(
                 base64.b64decode(self.username_signature),
@@ -173,6 +194,9 @@ class IdentityAnnouncement:
         and chain/mempool username-uniqueness.  Raises
         ``InvalidTransactionException`` on the first failure.
         """
+        from bitcoin.wallet import P2PKHBitcoinAddress
+        from yadacoin.core.chain import CHAIN
+        from yadacoin.core.config import Config
         from yadacoin.core.transaction import InvalidTransactionException
 
         if not self.verify_username_signature(public_key):
@@ -190,6 +214,55 @@ class IdentityAnnouncement:
                 f"Identity announcement: username '{self.username}' is not a "
                 f"valid DNS domain for a 'dns' identity type"
             )
+        try:
+            public_key_hash = str(
+                P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key))
+            )
+        except Exception as exc:
+            raise InvalidTransactionException(
+                "Identity announcement: invalid public key"
+            ) from exc
+
+        existing_pq = False
+        existing_same_key = False
+        if self.pq_public_key:
+            existing_pq = await IdentityAnnouncement.exists_public_key(
+                public_key_hash,
+                require_pq=True,
+                exclude_txn_sig=exclude_txn_sig,
+                use_mempool=use_mempool,
+                extra_blocks=extra_blocks,
+                below_index=below_index,
+                batch_txns=batch_txns,
+            )
+            if existing_pq:
+                raise InvalidTransactionException(
+                    "Identity announcement: this key already has an ML-DSA commitment"
+                )
+
+            existing_same_key = await IdentityAnnouncement.exists_public_key(
+                public_key_hash,
+                require_pq=False,
+                exclude_txn_sig=exclude_txn_sig,
+                use_mempool=use_mempool,
+                extra_blocks=extra_blocks,
+                below_index=below_index,
+                batch_txns=batch_txns,
+            )
+            if existing_same_key:
+                if below_index is not None:
+                    effective_height = int(below_index)
+                else:
+                    latest = getattr(getattr(Config(), "LatestBlock", None), "block", None)
+                    try:
+                        effective_height = int(getattr(latest, "index", 0) or 0) + 1
+                    except (TypeError, ValueError):
+                        effective_height = 0
+                if effective_height >= CHAIN.PQ_SIGNATURE_FORK:
+                    raise InvalidTransactionException(
+                        "Identity announcement: ML-DSA migration closed at PQ activation"
+                    )
+
         already_claimed = await IdentityAnnouncement.exists_username(
             self.username,
             exclude_txn_sig=exclude_txn_sig,
@@ -198,7 +271,7 @@ class IdentityAnnouncement:
             below_index=below_index,
             batch_txns=batch_txns,
         )
-        if already_claimed:
+        if already_claimed and not (self.pq_public_key and existing_same_key):
             raise InvalidTransactionException(
                 f"Identity announcement: username '{self.username}' is already claimed"
             )
@@ -382,6 +455,100 @@ class IdentityAnnouncement:
             )
             if isinstance(identity, dict):
                 return identity.get("username") == username
+        return False
+
+    @staticmethod
+    async def exists_public_key(
+        public_key_hash: str,
+        require_pq: bool = False,
+        exclude_txn_sig: str = "",
+        config=None,
+        use_mempool: bool = True,
+        extra_blocks=None,
+        below_index=None,
+        batch_txns=None,
+    ) -> bool:
+        """Return True if a matching identity announcement already exists."""
+        from yadacoin.core.config import Config
+
+        if config is None:
+            config = Config()
+        if extra_blocks is None:
+            extra_blocks = []
+        if batch_txns is None:
+            batch_txns = []
+
+        def _matches_tx(tx):
+            if isinstance(tx, dict):
+                rel = (tx.get("relationship") or {}).get("identity") or {}
+                pkh = tx.get("public_key_hash")
+                tx_id = tx.get("id") or ""
+                rel_pq = rel.get("pq_public_key", "") if isinstance(rel, dict) else ""
+            else:
+                rel_obj = getattr(tx, "relationship", None)
+                if not isinstance(rel_obj, IdentityAnnouncement):
+                    return False
+                rel_pq = rel_obj.pq_public_key
+                pkh = getattr(tx, "public_key_hash", None)
+                tx_id = getattr(tx, "transaction_signature", "")
+            if pkh != public_key_hash:
+                return False
+            if exclude_txn_sig and tx_id == exclude_txn_sig:
+                return False
+            if require_pq:
+                return bool(rel_pq)
+            return True
+
+        for tx in batch_txns:
+            if _matches_tx(tx):
+                return True
+
+        fork_indices = {
+            int(getattr(block, "index"))
+            for block in extra_blocks
+            if getattr(block, "index", None) is not None
+        }
+        for block in extra_blocks:
+            try:
+                height = int(getattr(block, "index", None))
+            except (TypeError, ValueError):
+                height = None
+            if below_index is not None and height is not None and height >= int(below_index):
+                continue
+            for tx in getattr(block, "transactions", []) or []:
+                if _matches_tx(tx):
+                    return True
+
+        query = {"transactions.public_key_hash": public_key_hash}
+        if require_pq:
+            query["transactions.relationship.identity.pq_public_key"] = {
+                "$exists": True,
+                "$ne": "",
+            }
+        if below_index is not None:
+            query["index"] = {"$lt": int(below_index)}
+        cursor = config.mongo.async_db.blocks.find(
+            query, {"index": 1, "transactions.$": 1}
+        )
+        async for doc in cursor:
+            if int(doc.get("index", -1)) in fork_indices:
+                continue
+            for tx in doc.get("transactions") or []:
+                if isinstance(tx, dict) and _matches_tx(tx):
+                    return True
+
+        if use_mempool:
+            query = {"public_key_hash": public_key_hash}
+            if require_pq:
+                query["relationship.identity.pq_public_key"] = {
+                    "$exists": True,
+                    "$ne": "",
+                }
+            if exclude_txn_sig:
+                query["id"] = {"$ne": exclude_txn_sig}
+            result = await config.mongo.async_db.miner_transactions.find_one(query)
+            if result:
+                return True
         return False
 
     @staticmethod

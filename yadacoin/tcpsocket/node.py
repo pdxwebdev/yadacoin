@@ -620,6 +620,9 @@ class NodeRPC(BaseRPC):
         check_credential_announcement = (
             self.config.LatestBlock.block.index >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
         )
+        check_multi_rotation = (
+            self.config.LatestBlock.block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+        )
         block_cache = {}
         for i, txn in enumerate(parsed):
             if i and i % 25 == 0:
@@ -643,6 +646,7 @@ class NodeRPC(BaseRPC):
                     check_dynamic_nodes=check_dynamic_nodes,
                     check_branch_announcement=check_branch_announcement,
                     check_credential_announcement=check_credential_announcement,
+                    check_multi_rotation=check_multi_rotation,
                     mempool=True,
                     batch_txns=parsed,
                     block=block,
@@ -1309,6 +1313,9 @@ class NodeRPC(BaseRPC):
         check_credential_announcement = (
             self.config.LatestBlock.block.index >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
         )
+        check_multi_rotation = (
+            self.config.LatestBlock.block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+        )
         for txn in missing:
             try:
                 await txn.verify(
@@ -1319,6 +1326,7 @@ class NodeRPC(BaseRPC):
                     check_dynamic_nodes=check_dynamic_nodes,
                     check_branch_announcement=check_branch_announcement,
                     check_credential_announcement=check_credential_announcement,
+                    check_multi_rotation=check_multi_rotation,
                     mempool=True,
                     batch_txns=txns,
                 )
@@ -1640,6 +1648,9 @@ class NodeRPC(BaseRPC):
         check_credential_announcement = (
             self.config.LatestBlock.block.index >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
         )
+        check_multi_rotation = (
+            self.config.LatestBlock.block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+        )
         try:
             await txn.verify(
                 check_input_spent=True,
@@ -1649,6 +1660,7 @@ class NodeRPC(BaseRPC):
                 check_dynamic_nodes=check_dynamic_nodes,
                 check_branch_announcement=check_branch_announcement,
                 check_credential_announcement=check_credential_announcement,
+                check_multi_rotation=check_multi_rotation,
                 mempool=True,
                 block=block,
             )
@@ -1990,6 +2002,9 @@ class NodeRPC(BaseRPC):
         check_credential_announcement = (
             self.config.LatestBlock.block.index >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
         )
+        check_multi_rotation = (
+            self.config.LatestBlock.block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+        )
         block_cache = {}
         relayable = []
         async for x in self.config.mongo.async_db.miner_transactions.find({}):
@@ -2014,6 +2029,7 @@ class NodeRPC(BaseRPC):
                         check_dynamic_nodes=check_dynamic_nodes,
                         check_branch_announcement=check_branch_announcement,
                         check_credential_announcement=check_credential_announcement,
+                        check_multi_rotation=check_multi_rotation,
                         mempool=True,
                         batch_txns=group,
                     )
@@ -2585,6 +2601,474 @@ class NodeRPC(BaseRPC):
             ]
         )
 
+    async def _verified_branch_pq_key(self, branch_inception_pkh):
+        if not branch_inception_pkh:
+            return None
+        from yadacoin.core import pqcrypto as _pqc
+
+        try:
+            doc = await self.config.mongo.async_db.key_event_log.find_one(
+                {
+                    "branch_inception_public_key_hash": branch_inception_pkh,
+                    "pq_commitment_verified": True,
+                },
+                {"pq_public_key": 1},
+                sort=[("counter", 1)],
+            )
+        except Exception:
+            return None
+        raw = str((doc or {}).get("pq_public_key") or "").strip()
+        try:
+            value = bytes.fromhex(raw)
+        except ValueError:
+            return None
+        return value if len(value) == _pqc.PQ_PUBLIC_KEY_SIZE else None
+
+    async def _find_pq_branch_announcement(self, branch_inception_pkh):
+        """Find a locally cached, identity-authorized branch PQ commitment.
+
+        This intentionally avoids broad block/mempool scans on the handshake
+        path.  First-contact announcements arrive in the peer's KEL chain;
+        later reconnects use the verified commitment persisted on the branch
+        root document.
+        """
+        if not branch_inception_pkh:
+            return None
+        from yadacoin.core.transaction import Transaction
+        from yadacoin.core.keyeventlog import is_branch_announcement
+
+        try:
+            root_doc = await self.config.mongo.async_db.key_event_log.find_one(
+                {"branch_inception_public_key_hash": branch_inception_pkh},
+                {"announcement_txn": 1, "txn": 1},
+                sort=[("counter", 1), ("timestamp", 1)],
+            )
+        except Exception:
+            root_doc = None
+        candidates = []
+        if root_doc:
+            candidates.append(root_doc.get("announcement_txn"))
+        try:
+            cursor = self.config.mongo.async_db.key_event_log.find(
+                {
+                    "main_kel_cache": True,
+                    "txn.relationship.branch.prerotated_key_hash": branch_inception_pkh,
+                },
+                {"txn": 1},
+            ).limit(5)
+            async for doc in cursor:
+                candidates.append(doc.get("txn"))
+        except Exception:
+            pass
+        for raw in candidates:
+            if not raw:
+                continue
+            try:
+                txn = Transaction.from_dict(raw)
+            except Exception:
+                continue
+            if not is_branch_announcement(txn):
+                continue
+            rel = getattr(txn, "relationship", None)
+            if getattr(rel, "prerotated_key_hash", "") == branch_inception_pkh:
+                if getattr(rel, "pq_public_key", ""):
+                    return txn
+        return None
+
+    async def _peer_identity_doc(self, stream):
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        identity_doc = None
+        ia_id = getattr(stream.peer, "identity_announcement", None)
+        if ia_id:
+            identity_doc = await IdentityAnnouncement.get_by_transaction_id(ia_id)
+            if identity_doc is None:
+                # Do not fall back to a same-name announcement; that would let a
+                # peer substitute a freshly created commitment for the pinned one.
+                return {"missing": True, "identity": {}}
+            return identity_doc
+        username = getattr(stream.peer.identity, "username", "") or ""
+        return await IdentityAnnouncement.get_by_username(
+            username, include_mempool=True
+        )
+
+    async def _peer_pq_commitment(self, stream, identity_doc):
+        """Return (commitment, conflict) for a peer identity.
+
+        A commitment may be carried by the identity announcement itself or by
+        a prior on-chain KEL transaction containing top-level pq_public_key.
+        Mempool transactions are deliberately excluded: only confirmed blocks
+        are used as the pre-activation root of trust.
+        """
+        cached = getattr(stream, "_pq_commitment_cache", None)
+        if isinstance(cached, tuple) and len(cached) == 2:
+            return cached
+
+        from yadacoin.core import pqcrypto as _pqc
+        from bitcoin.wallet import P2PKHBitcoinAddress
+
+        def _pq_bytes(value):
+            try:
+                raw = bytes.fromhex(str(value or "").strip())
+            except (TypeError, ValueError):
+                return None
+            return raw if len(raw) == _pqc.PQ_PUBLIC_KEY_SIZE else None
+
+        identity = (identity_doc or {}).get("identity") or {}
+        public_key = (identity_doc or {}).get("public_key") or ""
+        candidates = set()
+        direct = _pq_bytes(identity.get("pq_public_key", ""))
+        if direct:
+            candidates.add(direct)
+
+        try:
+            pkh = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key)))
+        except Exception:
+            pkh = ""
+
+        if pkh:
+            try:
+                cursor = self.config.mongo.async_db.blocks.find(
+                    {
+                        "transactions.inception_public_key_hash": pkh,
+                        "transactions.pq_public_key": {"$ne": ""},
+                    },
+                    {"index": 1, "transactions": 1},
+                ).sort("index", 1).limit(8)
+                async for block_doc in cursor:
+                    for txn in block_doc.get("transactions") or []:
+                        if txn.get("inception_public_key_hash") != pkh:
+                            continue
+                        found = _pq_bytes(txn.get("pq_public_key", ""))
+                        if found:
+                            candidates.add(found)
+                        if len(candidates) > 1:
+                            break
+                    if len(candidates) > 1:
+                        break
+            except Exception:
+                self.config.app_log.debug("pq: unable to query KEL PQ commitment")
+
+        if len(candidates) > 1:
+            result = (None, True)
+        elif candidates:
+            result = (next(iter(candidates)), False)
+        else:
+            result = (None, False)
+        stream._pq_commitment_cache = result
+        return result
+
+    async def _handshake_pq_expected(
+        self,
+        stream,
+        identity_doc,
+        branch_inception_pkh,
+        kel_chain,
+        peer_username,
+    ):
+        # Return the committed ML-DSA key expected in a transcript, None for
+        # a legacy peer, or False after disconnecting a non-compliant peer.
+        from yadacoin.core import pqcrypto as _pqc
+        from yadacoin.core.keyeventlog import is_branch_announcement as _is_branch_ann
+        from yadacoin.core.transaction import Transaction
+
+        def _pq_bytes(value):
+            try:
+                raw = bytes.fromhex(str(value or "").strip())
+            except (TypeError, ValueError):
+                return None
+            return raw if len(raw) == _pqc.PQ_PUBLIC_KEY_SIZE else None
+
+        if (identity_doc or {}).get("missing"):
+            if _pqc.pq_policy() == "required":
+                await self.remove_peer(
+                    stream,
+                    reason="handshake: pinned identity announcement is unavailable",
+                )
+                return False
+            return None
+        identity_pq, commitment_conflict = await self._peer_pq_commitment(
+            stream, identity_doc
+        )
+        if commitment_conflict:
+            await self.remove_peer(
+                stream,
+                reason="handshake: conflicting ML-DSA identity commitments",
+            )
+            return False
+
+        announcement = None
+        for raw in kel_chain or []:
+            try:
+                txn = raw if isinstance(raw, Transaction) else Transaction.from_dict(raw)
+            except Exception:
+                continue
+            if not _is_branch_ann(txn):
+                continue
+            rel = getattr(txn, "relationship", None)
+            rel_pkh = getattr(rel, "prerotated_key_hash", "")
+            if branch_inception_pkh and rel_pkh and rel_pkh != branch_inception_pkh:
+                continue
+            if getattr(rel, "pq_public_key", ""):
+                announcement = txn
+                break
+
+        cached_branch_pq = await self._verified_branch_pq_key(branch_inception_pkh)
+        if cached_branch_pq:
+            return cached_branch_pq
+        if announcement is None and branch_inception_pkh:
+            announcement = await self._find_pq_branch_announcement(
+                branch_inception_pkh
+            )
+
+        if announcement is not None:
+            rel = getattr(announcement, "relationship", None)
+            branch_pq = _pq_bytes(getattr(rel, "pq_public_key", ""))
+            if not identity_pq:
+                await self.remove_peer(
+                    stream,
+                    reason="handshake: branch PQ commitment lacks identity commitment",
+                )
+                return False
+            try:
+                announcement_pub = bytes.fromhex(announcement.public_key)
+            except Exception:
+                announcement_pub = b""
+            if not announcement_pub or not _pqc.verify_hybrid(
+                announcement.transaction_signature,
+                announcement.hash.encode("utf-8"),
+                announcement_pub,
+                expected_pq_public=identity_pq,
+            ):
+                await self.remove_peer(
+                    stream,
+                    reason="handshake: branch PQ commitment failed identity check",
+                )
+                return False
+            return branch_pq
+
+        if identity_pq:
+            return identity_pq
+        if _pqc.pq_policy() == "required":
+            await self.remove_peer(
+                stream,
+                reason="handshake: peer has no ML-DSA commitment",
+            )
+            return False
+        return None
+
+    async def _enforce_pq_commitments(
+        self,
+        stream,
+        parsed_ratchet,
+        identity_doc,
+        branch_inception_pkh,
+        peer_username,
+    ):
+        """Enforce ML-DSA commitments for an authenticated ratchet chain.
+
+        A hybrid signature that carries an attacker-chosen ML-DSA key proves
+        nothing about the sender.  The ML-DSA key must therefore be committed
+        by the identity/branch announcement before it is accepted.  Returns
+        True when authentication may continue, False after remove_peer().
+        """
+        from yadacoin.core import pqcrypto as _pqc
+        from yadacoin.core.keyeventlog import is_branch_announcement as _is_branch_ann
+
+        try:
+            _pq_live = int(getattr(getattr(self.config.LatestBlock, "block", None), "index", 0) or 0) >= CHAIN.PQ_COMMITMENT_FORK
+        except Exception:
+            _pq_live = False
+        if not _pq_live:
+            stream._pq_expected_branch_key = ""
+            stream._pq_identity_key = ""
+            return True
+
+        def _pq_bytes(value):
+            try:
+                raw = bytes.fromhex(str(value or "").strip())
+            except (TypeError, ValueError):
+                return None
+            return raw if len(raw) == _pqc.PQ_PUBLIC_KEY_SIZE else None
+
+        if (identity_doc or {}).get("missing"):
+            if _pqc.pq_policy() == "required":
+                await self.remove_peer(
+                    stream,
+                    reason="handshake: pinned identity announcement is unavailable",
+                )
+                return False
+            return None
+        identity_pq, commitment_conflict = await self._peer_pq_commitment(
+            stream, identity_doc
+        )
+        if commitment_conflict:
+            await self.remove_peer(
+                stream,
+                reason="ratchet: conflicting ML-DSA identity commitments",
+            )
+            return False
+
+        branch_pq_hex = ""
+        branch_announcement = None
+        branch_commitment_verified = False
+        for txn in parsed_ratchet:
+            if not _is_branch_ann(txn):
+                continue
+            rel = getattr(txn, "relationship", None)
+            rel_pq = str(getattr(rel, "pq_public_key", "") or "").lower()
+            if rel_pq:
+                branch_pq_hex = rel_pq
+                branch_announcement = txn
+                break
+
+        if not branch_pq_hex and branch_inception_pkh:
+            cached_branch_pq = await self._verified_branch_pq_key(
+                branch_inception_pkh
+            )
+            if cached_branch_pq:
+                branch_pq_hex = cached_branch_pq.hex()
+                branch_commitment_verified = True
+        if not branch_pq_hex and branch_inception_pkh:
+            try:
+                root_doc = await self.config.mongo.async_db.key_event_log.find_one(
+                    {"branch_inception_public_key_hash": branch_inception_pkh},
+                    {"pq_public_key": 1, "pq_commitment_verified": 1,
+                     "txn": 1, "announcement_txn": 1},
+                    sort=[("counter", 1), ("timestamp", 1)],
+                )
+            except Exception:
+                root_doc = None
+            if root_doc and root_doc.get("pq_commitment_verified"):
+                branch_pq_hex = str(root_doc.get("pq_public_key") or "").lower()
+                branch_commitment_verified = bool(branch_pq_hex)
+            elif root_doc:
+                if root_doc.get("announcement_txn"):
+                    try:
+                        from yadacoin.core.transaction import Transaction as _AnnTxn
+
+                        candidate = _AnnTxn.from_dict(root_doc["announcement_txn"])
+                        rel = getattr(candidate, "relationship", None)
+                        rel_pq = str(getattr(rel, "pq_public_key", "") or "").lower()
+                        if rel_pq:
+                            branch_announcement = candidate
+                            branch_pq_hex = rel_pq
+                    except Exception:
+                        branch_announcement = None
+            if not branch_pq_hex:
+                candidate = await self._find_pq_branch_announcement(
+                    branch_inception_pkh
+                )
+                if candidate is not None:
+                    rel = getattr(candidate, "relationship", None)
+                    branch_pq_hex = str(getattr(rel, "pq_public_key", "") or "").lower()
+                    branch_announcement = candidate
+
+        branch_pq = _pq_bytes(branch_pq_hex)
+        if (
+            branch_pq
+            and identity_pq
+            and branch_announcement is None
+            and not branch_commitment_verified
+        ):
+            await self.remove_peer(
+                stream,
+                reason="ratchet: missing identity-authorized branch ML-DSA commitment",
+            )
+            return False
+        policy = _pqc.pq_policy()
+
+        if branch_pq and not identity_pq:
+            await self.remove_peer(
+                stream,
+                reason=(
+                    "ratchet: branch ML-DSA commitment is not anchored by "
+                    "the identity announcement"
+                ),
+            )
+            return False
+
+        if policy == "required" and not identity_pq:
+            await self.remove_peer(
+                stream,
+                reason="ratchet: peer identity announcement has no ML-DSA commitment",
+            )
+            return False
+
+        if not identity_pq and not branch_pq:
+            if parsed_ratchet and policy != "off":
+                hybrid_count = sum(
+                    1
+                    for txn in parsed_ratchet
+                    if _pqc.is_hybrid_signature(txn.transaction_signature)
+                )
+                if hybrid_count:
+                    self.config.app_log.info(
+                        "ratchet: peer %s sent %d/%d hybrid signatures without an "
+                        "ML-DSA commitment; accepting for transition only",
+                        peer_username,
+                        hybrid_count,
+                        len(parsed_ratchet),
+                    )
+            return True
+
+        # When a branch key exists, the announcement is a main-identity
+        # transaction that authorizes that branch key.  Verify that linkage
+        # before trusting the branch key for the off-chain chain.
+        if branch_pq and identity_pq and branch_announcement is not None:
+            try:
+                bridge_pub = bytes.fromhex(branch_announcement.public_key)
+            except Exception:
+                bridge_pub = b""
+            if not bridge_pub or not _pqc.verify_hybrid(
+                branch_announcement.transaction_signature,
+                branch_announcement.hash.encode("utf-8"),
+                bridge_pub,
+                expected_pq_public=identity_pq,
+            ):
+                await self.remove_peer(
+                    stream,
+                    reason="ratchet: branch announcement not authorized by ML-DSA identity",
+                )
+                return False
+            branch_commitment_verified = True
+        if branch_pq and not branch_commitment_verified:
+            await self.remove_peer(
+                stream,
+                reason="ratchet: missing identity-authorized branch ML-DSA commitment",
+            )
+            return False
+
+        stream._pq_expected_branch_key = branch_pq.hex() if branch_pq else ""
+        stream._pq_identity_key = identity_pq.hex() if identity_pq else ""
+
+        for txn in parsed_ratchet:
+            is_announcement = _is_branch_ann(txn)
+            expected = identity_pq if is_announcement else (branch_pq or identity_pq)
+            if expected is None:
+                await self.remove_peer(
+                    stream,
+                    reason="ratchet: no ML-DSA commitment for chain entry",
+                )
+                return False
+            try:
+                secp_pub = bytes.fromhex(txn.public_key)
+            except Exception:
+                await self.remove_peer(stream, reason="ratchet: invalid signer public key")
+                return False
+            if not _pqc.verify_hybrid(
+                txn.transaction_signature,
+                txn.hash.encode("utf-8"),
+                secp_pub,
+                expected_pq_public=expected,
+            ):
+                await self.remove_peer(
+                    stream,
+                    reason="ratchet: ML-DSA commitment/signature mismatch",
+                )
+                return False
+        return True
+
     async def _process_ratchet_auth(
         self,
         stream,
@@ -2631,6 +3115,9 @@ class NodeRPC(BaseRPC):
         check_credential_announcement = (
             self.config.LatestBlock.block.index >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
         )
+        check_multi_rotation = (
+            self.config.LatestBlock.block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+        )
         parsed_ratchet = []
         for txn_dict in ratchet_chain:
             try:
@@ -2639,10 +3126,10 @@ class NodeRPC(BaseRPC):
                 await self.remove_peer(stream, reason=f"ratchet: malformed txn — {exc}")
                 return None
 
-        _peer_ia = await _IApeer.get_by_username(
+        _identity_doc = await _IApeer.get_by_username(
             getattr(stream.peer.identity, "username", "") or "", include_mempool=True
         )
-        _peer_k0 = (_peer_ia or {}).get("public_key") or (
+        _peer_k0 = (_identity_doc or {}).get("public_key") or (
             parsed_ratchet[0].public_key if parsed_ratchet else None
         )
 
@@ -2685,6 +3172,7 @@ class NodeRPC(BaseRPC):
                     stream, reason="ratchet: identity_announcement txn not found"
                 )
                 return None
+            _identity_doc = _anchor_doc
             _anchor_pub = _anchor_doc.get("public_key")
             if not _anchor_pub:
                 await self.remove_peer(
@@ -2702,6 +3190,7 @@ class NodeRPC(BaseRPC):
                     check_dynamic_nodes=check_dynamic_nodes,
                     check_branch_announcement=check_branch_announcement,
                     check_credential_announcement=check_credential_announcement,
+                    check_multi_rotation=check_multi_rotation,
                     mempool=True,
                     batch_txns=parsed_ratchet,
                 )
@@ -2809,6 +3298,15 @@ class NodeRPC(BaseRPC):
                         "branch_inception_public_key_hash"
                     )
 
+        if not await self._enforce_pq_commitments(
+            stream,
+            parsed_ratchet,
+            _identity_doc,
+            _branch_inception_pkh,
+            peer_username,
+        ):
+            return None
+
         # Next counter only for brand-new ids — never renumber existing entries.
         _existing_tip = None
         if _branch_inception_pkh:
@@ -2872,6 +3370,12 @@ class NodeRPC(BaseRPC):
                             "public_key_hash": txn.public_key_hash,
                             "prerotated_key_hash": txn.prerotated_key_hash,
                             "txn": txn.to_dict(),
+                            "pq_public_key": getattr(
+                                stream, "_pq_expected_branch_key", ""
+                            ),
+                            "pq_commitment_verified": bool(
+                                getattr(stream, "_pq_expected_branch_key", "")
+                            ),
                             "timestamp": time.time(),
                         },
                         upsert=True,
@@ -2891,6 +3395,12 @@ class NodeRPC(BaseRPC):
                         "public_key_hash": txn.public_key_hash,
                         "prerotated_key_hash": txn.prerotated_key_hash,
                         "txn": txn.to_dict(),
+                        "pq_public_key": getattr(
+                            stream, "_pq_expected_branch_key", ""
+                        ),
+                        "pq_commitment_verified": bool(
+                            getattr(stream, "_pq_expected_branch_key", "")
+                        ),
                         "timestamp": time.time(),
                     },
                     upsert=True,
@@ -3059,8 +3569,8 @@ class NodeRPC(BaseRPC):
 
         # Username check
         getattr(stream.peer.identity, "username", "")
-        if _peer_ia:
-            _ia_pub = (_peer_ia or {}).get("public_key", "")
+        if _identity_doc:
+            _ia_pub = (_identity_doc or {}).get("public_key", "")
             if _ia_pub and _peer_k0 and _ia_pub != _peer_k0:
                 await self.remove_peer(stream, reason="ratchet: username/K0 mismatch")
                 return None
@@ -3261,9 +3771,16 @@ class NodeRPC(BaseRPC):
             _server_kel_tip_pkh,
             _auth_challenge,
         )
-        _server_signed = NodeKeyRotationManager._sign(_auth_priv, _auth_transcript)
+        _server_pq_pair = self.config.kel_manager._branch_pq_keypair_for_signing(
+            _peer_branch_key
+        )
+        _server_signed = NodeKeyRotationManager._sign(
+            _auth_priv, _auth_transcript, pq_keypair=_server_pq_pair
+        )
         _server_conf_signed = (
-            NodeKeyRotationManager._sign(_conf_priv, _auth_transcript)
+            NodeKeyRotationManager._sign(
+                _conf_priv, _auth_transcript, pq_keypair=_server_pq_pair
+            )
             if _conf_priv
             else None
         )
@@ -3427,11 +3944,45 @@ class NodeRPC(BaseRPC):
             server_kel_tip_pkh,
             auth_challenge,
         )
-        if not verify_signature(
-            base64.b64decode(server_signed),
-            _auth_transcript.encode(),
-            bytes.fromhex(ratchet_public_key),
-        ):
+        from yadacoin.core.pqcrypto import (
+            is_hybrid_signature as _pq_is_hybrid,
+            verify_any as _pq_verify_any,
+            verify_hybrid as _pq_verify_hybrid,
+        )
+
+        try:
+            _pq_live = int(getattr(getattr(self.config.LatestBlock, "block", None), "index", 0) or 0) >= CHAIN.PQ_COMMITMENT_FORK
+        except Exception:
+            _pq_live = False
+        _identity_doc = await self._peer_identity_doc(stream)
+        if _pq_live:
+            _expected_pq = await self._handshake_pq_expected(
+                stream,
+                _identity_doc,
+                params.get("branch_inception_pkh") or "",
+                server_kel_chain if 'server_kel_chain' in locals() else params.get("kel_chain") or [],
+                peer_username,
+            )
+            if _expected_pq is False:
+                return
+        else:
+            _expected_pq = None
+        _server_sig_ok = (
+            _pq_verify_hybrid(
+                server_signed,
+                _auth_transcript.encode(),
+                bytes.fromhex(ratchet_public_key),
+                expected_pq_public=_expected_pq,
+            )
+            if _expected_pq is not None
+            else _pq_verify_any(
+                server_signed,
+                _auth_transcript.encode(),
+                bytes.fromhex(ratchet_public_key),
+                allow_hybrid=_pq_live,
+            )
+        )
+        if not _server_sig_ok:
             return await self.remove_peer(
                 stream, reason="request_sig: server signature invalid"
             )
@@ -3440,11 +3991,22 @@ class NodeRPC(BaseRPC):
         )
 
         if server_conf_signed and confirming_public_key:
-            if not verify_signature(
-                base64.b64decode(server_conf_signed),
-                _auth_transcript.encode(),
-                bytes.fromhex(confirming_public_key),
-            ):
+            _server_conf_ok = (
+                _pq_verify_hybrid(
+                    server_conf_signed,
+                    _auth_transcript.encode(),
+                    bytes.fromhex(confirming_public_key),
+                    expected_pq_public=_expected_pq,
+                )
+                if _expected_pq is not None
+                else _pq_verify_any(
+                    server_conf_signed,
+                    _auth_transcript.encode(),
+                    bytes.fromhex(confirming_public_key),
+                    allow_hybrid=_pq_live,
+                )
+            )
+            if not _server_conf_ok:
                 return await self.remove_peer(
                     stream, reason="request_sig: server confirming signature invalid"
                 )
@@ -3517,9 +4079,16 @@ class NodeRPC(BaseRPC):
             return await self.remove_peer(
                 stream, reason=f"request_sig: peer-branch rate/size limit — {exc}"
             )
-        _client_signed = NodeKeyRotationManager._sign(_auth_priv, _auth_transcript)
+        _client_pq_pair = self.config.kel_manager._branch_pq_keypair_for_signing(
+            _peer_branch_key
+        )
+        _client_signed = NodeKeyRotationManager._sign(
+            _auth_priv, _auth_transcript, pq_keypair=_client_pq_pair
+        )
         _client_conf_signed = (
-            NodeKeyRotationManager._sign(_conf_priv, _auth_transcript)
+            NodeKeyRotationManager._sign(
+                _conf_priv, _auth_transcript, pq_keypair=_client_pq_pair
+            )
             if _conf_priv
             else None
         )
@@ -3623,11 +4192,44 @@ class NodeRPC(BaseRPC):
                 stream, reason="sig_response: missing auth challenge on stream"
             )
 
-        if not verify_signature(
-            base64.b64decode(client_signed),
-            _auth_transcript.encode(),
-            bytes.fromhex(ratchet_public_key),
-        ):
+        from yadacoin.core.pqcrypto import (
+            verify_any as _pq_verify_any,
+            verify_hybrid as _pq_verify_hybrid,
+        )
+
+        try:
+            _pq_live = int(getattr(getattr(self.config.LatestBlock, "block", None), "index", 0) or 0) >= CHAIN.PQ_COMMITMENT_FORK
+        except Exception:
+            _pq_live = False
+        _identity_doc = await self._peer_identity_doc(stream)
+        if _pq_live:
+            _expected_pq = await self._handshake_pq_expected(
+                stream,
+                _identity_doc,
+                params.get("branch_inception_pkh") or "",
+                client_kel_chain,
+                peer_username,
+            )
+            if _expected_pq is False:
+                return
+        else:
+            _expected_pq = None
+        _client_sig_ok = (
+            _pq_verify_hybrid(
+                client_signed,
+                _auth_transcript.encode(),
+                bytes.fromhex(ratchet_public_key),
+                expected_pq_public=_expected_pq,
+            )
+            if _expected_pq is not None
+            else _pq_verify_any(
+                client_signed,
+                _auth_transcript.encode(),
+                bytes.fromhex(ratchet_public_key),
+                allow_hybrid=_pq_live,
+            )
+        )
+        if not _client_sig_ok:
             return await self.remove_peer(
                 stream, reason="sig_response: client signature invalid"
             )
@@ -3636,11 +4238,22 @@ class NodeRPC(BaseRPC):
         )
 
         if client_conf_signed and confirming_public_key:
-            if not verify_signature(
-                base64.b64decode(client_conf_signed),
-                _auth_transcript.encode(),
-                bytes.fromhex(confirming_public_key),
-            ):
+            _client_conf_ok = (
+                _pq_verify_hybrid(
+                    client_conf_signed,
+                    _auth_transcript.encode(),
+                    bytes.fromhex(confirming_public_key),
+                    expected_pq_public=_expected_pq,
+                )
+                if _expected_pq is not None
+                else _pq_verify_any(
+                    client_conf_signed,
+                    _auth_transcript.encode(),
+                    bytes.fromhex(confirming_public_key),
+                    allow_hybrid=_pq_live,
+                )
+            )
+            if not _client_conf_ok:
                 return await self.remove_peer(
                     stream, reason="sig_response: client confirming signature invalid"
                 )
@@ -3886,6 +4499,9 @@ class NodeRPC(BaseRPC):
         check_credential_announcement = (
             self.config.LatestBlock.block.index >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
         )
+        check_multi_rotation = (
+            self.config.LatestBlock.block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+        )
         for i, txn in enumerate(parsed):
             try:
                 await txn.verify(
@@ -3895,6 +4511,7 @@ class NodeRPC(BaseRPC):
                     check_dynamic_nodes=check_dynamic_nodes,
                     check_branch_announcement=check_branch_announcement,
                     check_credential_announcement=check_credential_announcement,
+                    check_multi_rotation=check_multi_rotation,
                     mempool=True,
                     batch_txns=parsed,
                 )
