@@ -712,7 +712,7 @@ class TU(object):  # Transaction Utilities
         from yadacoin.core.chain import CHAIN
         from yadacoin.core.dualrotation import KELRotationElement
         from yadacoin.core.keyrotation import NodeKeyRotationManager
-        from yadacoin.core.transaction import Input, Output, Transaction
+        from yadacoin.core.transaction import Output, Transaction
 
         rotations = len(keys) - 2
         if rotations < 2:

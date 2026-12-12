@@ -3945,7 +3945,6 @@ class NodeRPC(BaseRPC):
             auth_challenge,
         )
         from yadacoin.core.pqcrypto import (
-            is_hybrid_signature as _pq_is_hybrid,
             verify_any as _pq_verify_any,
             verify_hybrid as _pq_verify_hybrid,
         )
@@ -3960,7 +3959,7 @@ class NodeRPC(BaseRPC):
                 stream,
                 _identity_doc,
                 params.get("branch_inception_pkh") or "",
-                server_kel_chain if 'server_kel_chain' in locals() else params.get("kel_chain") or [],
+                params.get("kel_chain") or [],
                 peer_username,
             )
             if _expected_pq is False:

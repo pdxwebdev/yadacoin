@@ -463,7 +463,7 @@ class NodeKeyRotationManager:
                 self._pq_private_key = _pq_priv
                 self.pq_public_key = _pq_pub.hex()
                 config.pq_public_key = self.pq_public_key
-                if self._pq_protocol_active():
+                if _pq_active:
                     pqcrypto.register_node_pq_key(_pq_priv, _pq_pub)
                     config.app_log.info(
                         "NodeKeyRotationManager: ML-DSA-65 post-quantum protocol active "
@@ -3417,7 +3417,7 @@ class NodeKeyRotationManager:
                     message.encode("utf-8"), private_key, pair[0], pair[1]
                 )
             except Exception as exc:
-                config.app_log.error(
+                Config().app_log.error(
                     "NodeKeyRotationManager: ML-DSA signing failed (%s); aborting instead of downgrading.",
                     exc,
                 )
