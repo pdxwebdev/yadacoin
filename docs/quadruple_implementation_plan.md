@@ -7,6 +7,33 @@ This document is the integration contract for the four feature lines below.
 Where it conflicts with an individual design doc, this document wins for the
 combined branch; the individual docs remain the detail references.
 
+## 0. Latest design (supersedes hybrid and v7-disable sections below)
+
+- **v8 is PQ-only**: ML-DSA-65 keys, addresses, KEL keys, rotation elements,
+  transaction signatures, block signatures, coinbase and P2P identity. There
+  is no hybrid envelope and no secp half in v8.
+- **v7 remains accepted indefinitely**: secp addresses, KEL pairs and
+  transactions stay valid; no forced migration and no pair-removal deadline.
+- **Both conversion directions are allowed at the output level**: a v7
+  transaction may pay to a PQ address, and a v8 transaction may pay to a v7
+  address. Output validation accepts both address types.
+- **Inputs are not mixed**: the transaction version determines authorization.
+  v7 inputs require secp; v8 inputs require ML-DSA. Converting value is one
+  transaction in the source domain: v7 spends v7 and pays PQ, or v8 spends PQ
+  and pays v7.
+- **PQ addresses reference the KEL/identity transaction id**, not an embedded
+  1952-byte public key. The verifier resolves the current ML-DSA key through
+  the KEL and checks the signature.
+- **Hardware wallet** holds seeds, derives/provisions PQ keys and rotation
+  precommitments, and the JS wallet signs. It does not sign ML-DSA on-device.
+- **Tokens and verifier claims are v8-only**; v7 users can still transfer
+  legacy value and may convert at any time.
+- **Version 14.0.0**; `MIN_VERSION` moves at activation because old nodes
+  cannot validate v8 blocks, even though v7 transactions remain valid.
+
+Detailed hybrid/v7-disable text below is historical and must be rewritten when
+the PQ-only implementation starts.
+
 ## 1. Why these four belong together
 
 All four features modify the same KEL/transaction spine:
@@ -434,48 +461,45 @@ resolve before activation, not before integration work.
 
 Resolved:
 
-- One activation fork enables v8-only transactions, legacy-pair rejection, PQ
-  transaction and element signatures, token operations and verifier claims.
-- v7 is rejected at that fork; there is no pair-removal or v7 buffer.
-- Coinbase is a single v8 transaction with a hybrid signature from launch.
-- PQ is v8-only with no pre-enrollment window; commitments and signatures share
-  the activation height.
-- A fused transaction pays one fee and occupies one slot regardless of rotation
-  count; `MAX_ROTATIONS_PER_TXN = 4` bounds verification cost.
-- Versions above 8 are always rejected; v7 is rejected at activation.
-- Tokens are v8-only and applied on fused-transaction inclusion.
-- Verifier claims are merged and activate at the same fork.
+- v8 is PQ-only (ML-DSA-65 keys, addresses, KEL, rotations, signatures, block,
+  coinbase, P2P); no hybrid and no secp in v8.
+- v7 remains accepted indefinitely; secp addresses, KEL pairs and transactions
+  stay valid. No forced migration or pair-removal deadline.
+- Value can move both directions at the output level: v7 can pay to PQ and v8
+  can pay to v7. Inputs are not mixed; transaction version determines signature
+  scheme.
+- PQ addresses reference the KEL/identity transaction id; the verifier resolves
+  the current ML-DSA key.
+- Hardware wallet holds seeds, provisions PQ keys/rotation precommitments; JS
+  signs. No on-device ML-DSA signing.
+- Tokens and verifier claims are v8-only.
+- Versions above 8 are always rejected.
+- One activation fork enables v8, PQ, tokens and verifier claims; v7 continues.
 - `VERSION` is 14.0.0; `MIN_VERSION` moves to 14.0.0 at activation.
 
 Still open:
 
-1. Activation height for the single fork.
-2. Client ship dates: all JS/hardware/password clients must ship v8 + ML-DSA
-   and QR v2 before activation.
-3. PQ migration of existing identities and whether rotation elements inherit
-   the inception commitment (recommended) or need their own.
-4. Token authority and rules: creator/issuer/minter, pause, recipient KEL
-   inception, supply cap, batch/size caps and fee priority.
-5. Token bridge/wrapping scope and trust model (native-only v1 recommended).
-6. Takedown interaction: token ledger state independent of relationship
-   takedown, issuer pause only (recommended).
-7. Token-claim coupling: no mandatory verifier claims for token operations at
-   launch (recommended).
-8. Trust-root anchoring: pinned identity transaction plus signed rotation
-   statement; whether the trust-list hash is also anchored on-chain.
-9. Claim registry governance: who publishes claims, delegation policy (one hop
-   recommended), registry versioning and disclosure rules.
-10. Credential v1 sunset behavior and v2 issuance/receipt migration.
-11. Verifier surfaces: HTTP/API, issuer/trust-root tooling, wallet/credential
-    UI order.
-12. QR v2 payload and client split: per-element WIFs, 32-byte PQ seed, JS
-    derives ML-DSA and signs while the device displays (recommended); v1 QR
-    only before activation.
-13. Enrollment bootstrap: exempt the first commitment-bearing enrollment
-    transaction from the hybrid requirement (recommended) or define another
-    migration path.
-14. Release gates: 100% core coverage, green full suite, audits, regnet soak
-    and `h-1/h/h+1` activation rehearsal.
+1. PQ address encoding/prefix and the exact KEL/identity transaction reference
+   (inception id vs a derived commitment); address stability across rotation.
+2. `MAX_ROTATIONS_PER_TXN` for PQ-only size: recommend 2 at launch, revisit
+   after benchmarks (each signature ~3.3 KB, each public key ~1.95 KB).
+3. v8 block signature and coinbase details: ML-DSA-only miner identity, block
+   header/public-key format, and whether v7 transactions can be included in v8
+   blocks (recommended yes).
+4. Output validation rules for mixed address types and conversion transactions;
+   reject mixed-input transactions (recommended).
+5. Token and claim behavior for v7 users: v8-only assets; conversion required
+   before use.
+6. Hardware provisioning contract: seed/PQ key export, rotation precommitment
+   format, dual v7/v8 QR support, and secure storage.
+7. Migration/conversion tests: v7->PQ and PQ->v7 outputs, old UTXO spend,
+   reorg, restart, and address resolution through KEL.
+8. Trust-root anchoring, claim registry governance, credential v1 sunset,
+   verifier surfaces.
+9. Token rules, bridge/wrapping scope, takedown independence and token-claim
+   coupling.
+10. Release gates: 100% core coverage, full suite, audits, regnet soak and
+    activation rehearsal.
 
 ## 8. Hard prohibitions on this branch
 
