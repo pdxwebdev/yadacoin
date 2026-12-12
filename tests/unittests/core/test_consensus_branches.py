@@ -86,6 +86,24 @@ class ConsensusBase(AsyncTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
 
+        # Never let insert_block helpers touch a real (local) MongoDB.
+        self._kel_patchers = [
+            patch(
+                "yadacoin.core.keyeventlog.KeyEventLog.clear_output_tags_for_reorg",
+                new=AsyncMock(return_value=set()),
+            ),
+            patch(
+                "yadacoin.core.keyeventlog.KeyEventLog.apply_reorg_output_tag_clear",
+                new=AsyncMock(),
+            ),
+            patch(
+                "yadacoin.core.keyeventlog.KeyEventLog.stamp_known_block_outputs",
+                new=AsyncMock(),
+            ),
+        ]
+        for p in self._kel_patchers:
+            p.start()
+
         self.consensus = Consensus()
         self.consensus.app_log = MagicMock()
         self.consensus.debug = False
@@ -145,6 +163,8 @@ class ConsensusBase(AsyncTestCase):
         self._cfg_patch.start()
 
     async def asyncTearDown(self):
+        for p in getattr(self, "_kel_patchers", []):
+            p.stop()
         self._cfg_patch.stop()
         await super().asyncTearDown()
 
