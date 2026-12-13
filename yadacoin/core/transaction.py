@@ -763,6 +763,46 @@ class Transaction(object):
                 {"id": txn.spent_in_txn.transaction_signature}
             )
 
+    def sign_pq_transaction(self, hash_value, private_key, public_key=None):
+        """Sign a v8 transaction hash with ML-DSA and set public_key/signature."""
+        if getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION:
+            raise InvalidTransactionException(
+                "PQ transaction signatures require a version 8 transaction"
+            )
+        from yadacoin.core import pqcrypto
+
+        public = (
+            bytes(public_key)
+            if public_key is not None
+            else pqcrypto.mldsa_public_key_bytes(private_key)
+        )
+        self.public_key = public.hex()
+        self.transaction_signature = pqcrypto.mldsa_sign(
+            hash_value.encode("utf-8"), private_key
+        )
+        return self
+
+    def verify_pq_transaction_signature(self, hash_value, expected_public_key=None):
+        """Verify the v8 transaction-level ML-DSA signature."""
+        if getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION:
+            raise InvalidTransactionException(
+                "PQ transaction signatures require a version 8 transaction"
+            )
+        from yadacoin.core import pqcrypto
+
+        public_hex = expected_public_key or self.public_key
+        try:
+            public = bytes.fromhex(public_hex)
+        except (TypeError, ValueError):
+            raise InvalidTransactionException(
+                "v8 transaction has no valid ML-DSA public key"
+            )
+        return pqcrypto.mldsa_verify(
+            self.transaction_signature,
+            hash_value.encode("utf-8"),
+            public,
+        )
+
     def sign_pq_input_witnesses(self, hash_value, private_keys):
         """Sign every v8 input with its ML-DSA key over the transaction hash."""
         if getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION:

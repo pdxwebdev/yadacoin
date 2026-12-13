@@ -82,3 +82,22 @@ def test_v8_transaction_input_witnesses():
             "tx-hash",
             {"input-0": addresses["input-0"], "input-1": addresses["input-0"]},
         )
+
+
+def test_v8_transaction_level_pq_signature():
+    from yadacoin.core.chain import CHAIN
+    from yadacoin.core.transaction import Transaction
+
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes(range(32)))
+    txn = Transaction(
+        public_key=public_key.hex(),
+        inputs=[],
+        outputs=[],
+        version=CHAIN.MULTI_ROTATION_TXN_VERSION,
+    )
+    txn.sign_pq_transaction("v8-hash", private_key, public_key)
+    assert txn.public_key == public_key.hex()
+    assert txn.verify_pq_transaction_signature("v8-hash")
+    assert not txn.verify_pq_transaction_signature("wrong-hash")
+    other = pqcrypto.pq_keypair_from_seed(bytes(range(1, 33)))[1]
+    assert not txn.verify_pq_transaction_signature("v8-hash", other.hex())
