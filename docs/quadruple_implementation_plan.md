@@ -551,6 +551,9 @@ Resolved:
 - Activation is 627000; `MAX_ROTATIONS_PER_TXN=2`.
 - Block signatures are ML-DSA-only after 627000; v8 coinbase only; v8 blocks
   may include v7 non-coinbase transactions.
+- The block structure and coinbase matching rules are unchanged. Only the
+  block `public_key` and `signature` fields become ML-DSA; coinbase output
+  matching against the block public key/miner identity stays the same.
 - Tokens and verifier claims are v8-only; v7 users need a PQ output to use
   them, like any other recipient.
 - Hardware wallet holds seeds, provisions PQ keys/rotation precommitments; JS
@@ -560,25 +563,23 @@ Resolved:
 
 Still open:
 
-1. v8 block details: PQ block-header/miner-key layout and exact fee/coinbase
-   accounting for included v7 non-coinbase transactions.
-2. Enrollment bootstrap: exempt the first commitment-bearing enrollment
+1. Enrollment bootstrap: exempt the first commitment-bearing enrollment
    transaction from the PQ signature requirement (recommended).
-3. KEL transition transaction shape and legacy indexing; type prefix and
+2. KEL transition transaction shape and legacy indexing; type prefix and
    one-way PQ upgrade are resolved.
-4. Hardware provisioning contract: seed/PQ key export, precommitment format,
+3. Hardware provisioning contract: seed/PQ key export, precommitment format,
    dual v7/v8 QR and secure storage.
-5. Client ship dates: JS KEL/bridge wallet, password/clients workspace and
+4. Client ship dates: JS KEL/bridge wallet, password/clients workspace and
    hardware; dual v7/v8 support and mobile benchmarks.
-6. Token rules: issuer/minter authority, pause, recipient KEL inception,
+5. Token rules: issuer/minter authority, pause, recipient KEL inception,
    supply cap, batch/size caps and fee priority.
-7. Bridge/wrapping scope: native-only v1 recommended.
-8. Takedown: token ledger independent of relationship takedown; issuer pause
+6. Bridge/wrapping scope: native-only v1 recommended.
+7. Takedown: token ledger independent of relationship takedown; issuer pause
    only.
-9. Token-claim coupling: no mandatory verifier claims for token ops at launch.
-10. Verifier: trust-root anchoring, claim registry governance/delegation,
-    credential v1 sunset/v2 migration, API/tooling/UI order.
-11. Release gates: 100% core coverage, full suite, audits, regnet soak and
+8. Token-claim coupling: no mandatory verifier claims for token ops at launch.
+9. Verifier: trust-root anchoring, claim registry governance/delegation,
+   credential v1 sunset/v2 migration, API/tooling/UI order.
+10. Release gates: 100% core coverage, full suite, audits, regnet soak and
     activation rehearsal.
 
 ## 8. Hard prohibitions on this branch
