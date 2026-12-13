@@ -33,6 +33,12 @@ combined branch; the individual docs remain the detail references.
   precommitments use the PQ address format.
 - **Tokens and verifier claims are v8-only**; v7 users can still transfer
   legacy value and may convert at any time.
+- **Activation is 627000.** v8, PQ, tokens and claims go live there; v7
+  remains accepted indefinitely. v7 coinbase transactions are rejected after
+  the fork; only v8 coinbases are valid.
+- **Typed prefixes** identify every address/precommitment type; the verifier
+  dispatches on the prefix, not on position or key length.
+- **`MAX_ROTATIONS_PER_TXN = 2`** at launch.
 - **Version 14.0.0**; `MIN_VERSION` moves at activation because old nodes
   cannot validate v8 blocks, even though v7 transactions remain valid.
 
@@ -128,27 +134,26 @@ activation fork; v8 is the only valid version at/after it.
 Required ordering, with all live features at one coordinated activation height:
 
 ```
-PQ_COMMITMENT_FORK = ACTIVATION
-KEL_MULTI_ROTATION_FORK = ACTIVATION
-KEL_ROTATION_PAIR_REMOVAL_FORK = ACTIVATION
-TOKEN_OPERATIONS_FORK = ACTIVATION
-PQ_SIGNATURE_FORK = ACTIVATION
+PQ_COMMITMENT_FORK = 627000
+KEL_MULTI_ROTATION_FORK = 627000
+TOKEN_OPERATIONS_FORK = 627000
+PQ_SIGNATURE_FORK = 627000
+KEL_ROTATION_PAIR_REMOVAL_FORK = dormant (v7 pairs remain)
 ```
 
-- Everything goes live at one fork: v8 is the only transaction format, legacy
-  pairs are rejected, PQ signatures (transaction and element) are mandatory,
-  and token operations are active.
+- Everything goes live at 627000: v8, PQ, tokens and claims. v7 transactions
+  remain accepted indefinitely; legacy pairs are not removed. Only v8
+  transactions may be coinbases after the fork.
 - There is **no pre-fork PQ enrollment window**. Commitments and signatures
   both activate at `ACTIVATION`. Existing identities must enroll at/after the
   fork; the enrollment transaction itself must be allowed without a hybrid
   signature because it is what establishes the commitment. Every subsequent
   KEL transaction is PQ-mandatory.
-- Current placeholders are temporary and must be collapsed to the activation
-  height in one release: v8 `630000`, pair removal `630144`, tokens `10**9`,
-  PQ commitment `1_000_000_000`, PQ signature `1_000_000_001`.
+- Activation is fixed at `627000`; `KEL_ROTATION_PAIR_REMOVAL_FORK` is dormant.
+  `MAX_ROTATIONS_PER_TXN` moves to 2 at launch.
 - Nothing in this branch activates any of these forks.
-- Versions above 8 are rejected at every height; v7 is rejected at `ACTIVATION`
-  by the clean-break gate.
+- Versions above 8 are rejected at every height. v7 remains accepted
+  indefinitely; v8 activates at 627000. v7 coinbases are rejected after 627000.
 - Version policy: this line is **14.0.0** because it changes block validation
   rules and adds consensus forks. `MIN_VERSION` stays at its current value
   until the activation release, then moves to 14.0.0; bumping it early would
@@ -510,8 +515,10 @@ Resolved:
   signs. No on-device ML-DSA signing.
 - Tokens and verifier claims are v8-only.
 - KELs can transition from secp256k1 to PQ; precommitment addresses are typed
-  so the verifier selects the hash algorithm. No PQ-to-secp downgrade
-  (recommended).
+  with prefixes so the verifier selects the hash algorithm. No PQ-to-secp
+  downgrade (recommended).
+- Activation is 627000; `MAX_ROTATIONS_PER_TXN=2`; v8 coinbase only after the
+  fork.
 - Versions above 8 are always rejected.
 - One activation fork enables v8, PQ, tokens and verifier claims; v7 continues.
 - `VERSION` is 14.0.0; `MIN_VERSION` moves to 14.0.0 at activation.
