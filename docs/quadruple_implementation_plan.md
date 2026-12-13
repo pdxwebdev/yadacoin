@@ -592,8 +592,10 @@ Still open:
 3. Token-claim coupling: no mandatory verifier claims for token ops at launch.
 4. Verifier: trust-root anchoring, claim registry governance/delegation,
    credential v1 sunset/v2 migration, API/tooling/UI order.
-5. Release gates: 100% core coverage, full suite, audits, regnet soak and
-   activation rehearsal.
+
+Release gates are a checklist, not decisions: 100% core coverage, full suite,
+audits, regnet soak, `h-1/h/h+1` rehearsal and `MIN_VERSION 14.0.0` at
+activation.
 
 ## 8. Hard prohibitions on this branch
 
