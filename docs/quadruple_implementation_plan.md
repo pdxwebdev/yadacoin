@@ -584,7 +584,9 @@ Resolved:
 - Token authority: creator is issuer, optional minter, issuer/minter pause,
   recipient must have a KEL inception, hard supply cap, batch/size limits and
   fee priority.
-- Bridge scope: native tokens only for v1; wrapped assets/bridge are deferred.
+- Tokens are generic: there is no bridge/wrapped token type. Anyone can create
+  a token that represents a wrapped or bridge asset; the bridge trust model is
+  external and off-protocol. The protocol does not validate or endorse bridges.
 - Token-claim coupling: no mandatory verifier claims for token operations at
   launch.
 - Verifier decisions are resolved by the verifier branch: one-hop delegation,

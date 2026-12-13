@@ -5,7 +5,8 @@
   block height, signature is domain-separated ML-DSA-65.
 - Creator is issuer, optional minter, issuer/minter pause, recipient must have a
   KEL inception, hard supply cap, batch/size limits, fee priority.
-- Native tokens only for v1; wrapped assets/bridge deferred.
+- Tokens are generic; there is no bridge/wrapped token type. Bridge or wrapped
+  assets are ordinary tokens whose trust model is external to the protocol.
 - No mandatory verifier claims for token operations at launch.
 
 
