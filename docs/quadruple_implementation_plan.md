@@ -21,11 +21,12 @@ combined branch; the individual docs remain the detail references.
   inputs are ML-DSA-only. A transaction cannot mix secp and PQ inputs. Outputs
   may pay either address type. Conversion is one transaction per direction:
   v7 spends secp and pays PQ, or v8 spends PQ and pays secp.
-- **PQ addresses are branded hashes of ML-DSA public keys**, like P2PKH hashes
-  of secp public keys. The address carries a type/version prefix and a
-  32-byte hash; the spender reveals the ML-DSA public key in its witness, and
-  the verifier hashes it and checks the signature. Rotation addresses remain
-  specific to their key; KEL precommitments store the same typed addresses.
+- **PQ addresses are Bech32m hashes of ML-DSA public keys**, prefixed with
+  `yada1`. The payload is a version byte plus a 32-byte SHA-256 hash of the
+  ML-DSA public key (domain-separated); the spender reveals the public key in
+  its witness, and the verifier hashes it and checks the signature. Rotation
+  addresses remain specific to their key; KEL precommitments store the same
+  typed addresses. `Config.address_is_valid` accepts `yada1` addresses.
 - **Hardware wallet** holds seeds, derives/provisions PQ keys and rotation
   precommitments, and the JS wallet signs. It does not sign ML-DSA on-device.
 - **Authorization follows the input type**: a secp input needs a secp
@@ -543,6 +544,8 @@ Resolved:
 - Tokens and verifier claims are v8-only.
 - One signature scheme per transaction: v7 secp-only, v8 ML-DSA-only; outputs
   may be either address type; no mixed inputs.
+- PQ addresses are Bech32m `yada1` values: version 1 + 32-byte SHA-256 hash of
+  the ML-DSA public key; secp addresses remain Base58 P2PKH.
 - KELs can transition from secp256k1 to PQ; precommitment addresses are typed
   with prefixes so the verifier selects the hash algorithm. No PQ-to-secp
   downgrade (recommended).
@@ -554,9 +557,8 @@ Resolved:
 
 Still open:
 
-1. PQ address branding/prefix and hash algorithm: recommend Bech32m with a
-   YadaCoin HRP (e.g. `yada1...`) or a Base58Check version chosen for a
-   Y-leading prefix; use a 32-byte hash, not 20.
+1. PQ address versioning/hash agility beyond v1: v1 is fixed as Bech32m
+   `yada1` with a version byte and a 32-byte SHA-256 domain-separated hash.
 2. `MAX_ROTATIONS_PER_TXN` for PQ-only size: recommend 2 at launch, revisit
    after benchmarks (each signature ~3.3 KB, each public key ~1.95 KB).
 3. v8 block signature and coinbase details: ML-DSA-only miner identity, block

@@ -626,6 +626,11 @@ class Config:
 
     @staticmethod
     def address_is_valid(address):
+        if isinstance(address, str) and address.lower().startswith("yada1"):
+            from yadacoin.core.pqaddress import is_pq_address
+
+            if is_pq_address(address):
+                return True
         try:
             decoded = base58.b58decode(address)
             if len(decoded) < 4:
