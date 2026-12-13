@@ -21,9 +21,11 @@ combined branch; the individual docs remain the detail references.
   inputs are ML-DSA-only. A transaction cannot mix secp and PQ inputs. Outputs
   may pay either address type. Conversion is one transaction per direction:
   v7 spends secp and pays PQ, or v8 spends PQ and pays secp.
-- **PQ addresses reference the KEL/identity transaction id**, not an embedded
-  1952-byte public key. The verifier resolves the current ML-DSA key through
-  the KEL and checks the signature.
+- **PQ addresses are branded hashes of ML-DSA public keys**, like P2PKH hashes
+  of secp public keys. The address carries a type/version prefix and a
+  32-byte hash; the spender reveals the ML-DSA public key in its witness, and
+  the verifier hashes it and checks the signature. Rotation addresses remain
+  specific to their key; KEL precommitments store the same typed addresses.
 - **Hardware wallet** holds seeds, derives/provisions PQ keys and rotation
   precommitments, and the JS wallet signs. It does not sign ML-DSA on-device.
 - **Authorization follows the input type**: a secp input needs a secp
@@ -307,9 +309,9 @@ A KEL may transition key type without creating a new identity. The rule:
   key is recognized, subsequent KEL entries are v8 PQ-only transactions.
 - `prev_public_key_hash`, `twice_prerotated_key_hash` and slot uniqueness must
   work across the type boundary; each link carries its own type.
-- A PQ address is the KEL/identity transaction reference described in §0, so
-  the precommitment hash is the hash/address of that reference, not an embedded
-  ML-DSA public key.
+- A PQ address is a branded hash of the ML-DSA public key (32-byte hash plus
+  type/version/checksum), not a transaction reference. The precommitment stores
+  that typed address; the spender reveals the public key in the witness.
 - Value conversion and key-type transition are separate: v7 UTXOs remain
   spendable, conversion is one transaction per direction, and KEL transition
   changes the authorization key for future entries.
@@ -318,7 +320,7 @@ Recommended: **no PQ-to-secp KEL downgrade.** Once an identity is on a PQ key,
 it should not be able to rotate back to secp, to avoid a quantum downgrade
 attack. Value can still move to v7 addresses in either direction.
 
-Open details: the exact type marker/prefix, the PQ address hash algorithm,
+Open details: the exact branded prefix, the 32-byte PQ address hash algorithm,
 whether transition is a distinct transaction type or just a typed rotation
 entry, legacy KEL indexing, hardware precommitment provisioning and the
 mixed-type test matrix.
@@ -534,8 +536,8 @@ Resolved:
 - Value can move both directions at the output level: v7 can pay to PQ and v8
   can pay to v7. Inputs are not mixed; transaction version determines signature
   scheme.
-- PQ addresses reference the KEL/identity transaction id; the verifier resolves
-  the current ML-DSA key.
+- PQ addresses are branded hashes of ML-DSA public keys (32-byte hash plus
+  type/version/checksum); rotation addresses stay specific to their key.
 - Hardware wallet holds seeds, provisions PQ keys/rotation precommitments; JS
   signs. No on-device ML-DSA signing.
 - Tokens and verifier claims are v8-only.
@@ -552,8 +554,9 @@ Resolved:
 
 Still open:
 
-1. PQ address encoding/prefix and the exact KEL/identity transaction reference
-   (inception id vs a derived commitment); address stability across rotation.
+1. PQ address branding/prefix and hash algorithm: recommend Bech32m with a
+   YadaCoin HRP (e.g. `yada1...`) or a Base58Check version chosen for a
+   Y-leading prefix; use a 32-byte hash, not 20.
 2. `MAX_ROTATIONS_PER_TXN` for PQ-only size: recommend 2 at launch, revisit
    after benchmarks (each signature ~3.3 KB, each public key ~1.95 KB).
 3. v8 block signature and coinbase details: ML-DSA-only miner identity, block
@@ -565,7 +568,7 @@ Still open:
    before use.
 6. Hardware provisioning contract: seed/PQ key export, rotation precommitment
    format, dual v7/v8 QR support, and secure storage.
-7. KEL transition details: exact type marker/prefix, PQ address hash algorithm,
+7. KEL transition details: exact type marker/prefix, PQ address 32-byte hash,
    transition transaction shape, legacy indexing, and whether any PQ-to-secp
    downgrade is ever allowed (recommended: no).
 8. Migration/conversion tests: v7->PQ and PQ->v7 outputs, homogeneous-input
