@@ -53,6 +53,31 @@ class TokenState:
         )
         return events
 
+    async def validate_block(self, block):
+        """Validate a block's token ops against a copy of current state."""
+        await self.load()
+        index = int(block.index)
+        candidate = TokenLedger.from_dict(self.ledger.to_dict())
+        for transaction in block.transactions:
+            relationship = getattr(transaction, "relationship", None)
+            if not isinstance(relationship, TokenOperation):
+                continue
+            if index < CHAIN.TOKEN_OPERATIONS_FORK:
+                raise ValueError("token operations are not active yet")
+            if int(getattr(transaction, "version", 0) or 0) != (
+                CHAIN.MULTI_ROTATION_TXN_VERSION
+            ):
+                raise ValueError("token operations require a version 8 transaction")
+            actor = self._actor(transaction)
+            candidate.apply(
+                relationship,
+                actor,
+                block_index=index,
+                txn_id=transaction.hash
+                or getattr(transaction, "transaction_signature", ""),
+            )
+        return True
+
     async def apply_block(self, block):
         await self.load()
         index = int(block.index)

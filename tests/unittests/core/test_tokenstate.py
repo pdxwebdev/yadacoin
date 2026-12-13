@@ -100,3 +100,21 @@ def test_token_state_apply_and_reverse():
     asyncio.run(state.reverse_from(block.index))
     assert state.ledger.get_token("aa" * 32) is None
     assert db.token_events.documents == []
+
+
+def test_token_state_validate_block_rejects_invalid_state():
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([9]) * 32)
+    address = encode_pq_address(public_key)
+    db = FakeDB()
+    state = TokenState(db)
+    block = make_block(private_key, public_key, address)
+    asyncio.run(state.validate_block(block))
+    asyncio.run(state.apply_block(block))
+    invalid = make_block(private_key, public_key, address, index=627002)
+    invalid.transactions[0].relationship = TokenOperation(
+        "mint", token_id="aa" * 32, to=address, amount="1001"
+    )
+    import pytest
+
+    with pytest.raises(Exception):
+        asyncio.run(state.validate_block(invalid))

@@ -799,6 +799,14 @@ class Consensus(object):
             except Exception:
                 doomed_tags = []
             if block.index >= CHAIN.TOKEN_OPERATIONS_FORK:
+                latest_index = 0
+                try:
+                    if self.config.LatestBlock.block is not None:
+                        latest_index = int(self.config.LatestBlock.block.index)
+                except Exception:
+                    latest_index = 0
+                if block.index > latest_index:
+                    await self.token_state.validate_block(block)
                 await self.token_state.reverse_from(block.index)
             await self.mongo.async_db.blocks.delete_many(
                 {"index": {"$gte": block.index}}
