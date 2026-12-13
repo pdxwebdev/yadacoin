@@ -1618,9 +1618,13 @@ class Block(object):
     @staticmethod
     def is_coinbase(block, txn):
         try:
-            block_address = str(
-                P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(block.public_key))
-            )
+            public = bytes.fromhex(block.public_key)
+            if len(public) == 1952:
+                from yadacoin.core.pqaddress import encode_pq_address
+
+                block_address = encode_pq_address(public)
+            else:
+                block_address = str(P2PKHBitcoinAddress.from_pubkey(public))
         except Exception:
             return False
         output_tos = [x.to for x in txn.outputs]
@@ -1631,6 +1635,14 @@ class Block(object):
             and (
                 block_address in output_tos or (prerotated and prerotated in output_tos)
             )
+        )
+
+    @staticmethod
+    def coinbase_version_allowed(index, coinbase):
+        if int(index) < CHAIN.KEL_MULTI_ROTATION_FORK:
+            return True
+        return int(getattr(coinbase, "version", 0) or 0) == (
+            CHAIN.MULTI_ROTATION_TXN_VERSION
         )
 
     async def generate_hash_from_header(self, height, header, nonce):
@@ -1688,6 +1700,13 @@ class Block(object):
         if coinbase_count != 1:
             raise Exception(
                 f"Block must contain exactly one coinbase transaction, found {coinbase_count}"
+            )
+        coinbase = self.get_coinbase()
+        if coinbase is not None and not self.coinbase_version_allowed(
+            self.index, coinbase
+        ):
+            raise Exception(
+                "Only version 8 coinbase transactions are allowed at/after activation"
             )
 
         if int(self.index) >= CHAIN.KEL_UNIQUE_SLOT_FORK:

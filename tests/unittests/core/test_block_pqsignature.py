@@ -27,3 +27,27 @@ def test_pq_block_signature_requires_activation():
     block.hash = "block-hash"
     with pytest.raises(Exception):
         block.sign_pq_block(private_key)
+
+
+def test_pq_coinbase_matching_and_version_rule():
+    from yadacoin.core.transaction import Output, Transaction
+
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes(range(32)))
+    from yadacoin.core.pqaddress import encode_pq_address
+
+    address = encode_pq_address(public_key)
+    block = Block()
+    block.index = CHAIN.KEL_MULTI_ROTATION_FORK
+    block.public_key = public_key.hex()
+    coinbase = Transaction(
+        public_key=public_key.hex(),
+        inputs=[],
+        outputs=[{"to": address, "value": 1}],
+        version=CHAIN.MULTI_ROTATION_TXN_VERSION,
+        coinbase=True,
+    )
+    assert Block.is_coinbase(block, coinbase)
+    assert Block.coinbase_version_allowed(block.index, coinbase)
+    coinbase.version = 7
+    assert not Block.coinbase_version_allowed(block.index, coinbase)
+    assert Block.coinbase_version_allowed(block.index - 1, coinbase)
