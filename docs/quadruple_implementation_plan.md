@@ -583,17 +583,15 @@ Resolved:
 
 Still open:
 
-1. Client ship dates: JS KEL/bridge wallet, password/clients workspace and
-   hardware; dual v7/v8 support and mobile benchmarks.
-2. Token rules: issuer/minter authority, pause, recipient KEL inception,
+1. Token rules: issuer/minter authority, pause, recipient KEL inception,
    supply cap, batch/size caps and fee priority.
-3. Bridge/wrapping scope: native-only v1 recommended.
-4. Takedown: token ledger independent of relationship takedown; issuer pause
+2. Bridge/wrapping scope: native-only v1 recommended.
+3. Takedown: token ledger independent of relationship takedown; issuer pause
    only.
-5. Token-claim coupling: no mandatory verifier claims for token ops at launch.
-6. Verifier: trust-root anchoring, claim registry governance/delegation,
+4. Token-claim coupling: no mandatory verifier claims for token ops at launch.
+5. Verifier: trust-root anchoring, claim registry governance/delegation,
    credential v1 sunset/v2 migration, API/tooling/UI order.
-7. Release gates: 100% core coverage, full suite, audits, regnet soak and
+6. Release gates: 100% core coverage, full suite, audits, regnet soak and
    activation rehearsal.
 
 ## 8. Hard prohibitions on this branch
