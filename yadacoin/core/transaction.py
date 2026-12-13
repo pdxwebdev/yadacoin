@@ -763,6 +763,55 @@ class Transaction(object):
                 {"id": txn.spent_in_txn.transaction_signature}
             )
 
+    def sign_pq_input_witnesses(self, hash_value, private_keys):
+        """Sign every v8 input with its ML-DSA key over the transaction hash."""
+        if getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION:
+            raise InvalidTransactionException(
+                "PQ input witnesses require a version 8 transaction"
+            )
+        from yadacoin.core.pqsignature import PQSignatureProof
+
+        for input_item in self.inputs:
+            private_key = private_keys.get(input_item.id)
+            if private_key is None:
+                raise InvalidTransactionException(
+                    f"missing PQ private key for input {input_item.id}"
+                )
+            input_item.witness = PQSignatureProof.sign(
+                hash_value.encode("utf-8"), private_key
+            ).to_dict()
+        return self
+
+    def verify_pq_input_witnesses(self, hash_value, output_addresses):
+        """Verify v8 input witnesses against their referenced output addresses."""
+        if getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION:
+            raise InvalidTransactionException(
+                "PQ input witnesses require a version 8 transaction"
+            )
+        from yadacoin.core.pqaddress import is_pq_address
+        from yadacoin.core.pqsignature import PQSignatureProof
+
+        for input_item in self.inputs:
+            address = output_addresses.get(input_item.id)
+            if address is None:
+                raise InvalidTransactionException(
+                    f"missing output address for input {input_item.id}"
+                )
+            if not is_pq_address(address):
+                raise InvalidTransactionException(
+                    f"v8 input {input_item.id} does not spend a PQ output"
+                )
+            if not input_item.witness:
+                raise InvalidTransactionException(
+                    f"v8 input {input_item.id} has no PQ witness"
+                )
+            proof = PQSignatureProof.from_dict(input_item.witness)
+            if not proof.verify(hash_value.encode("utf-8"), address):
+                raise InvalidTransactionException(
+                    f"invalid PQ witness for input {input_item.id}"
+                )
+        return True
+
     def _require_supported_version(self):
         """Reject transaction versions newer than the known format.
 

@@ -43,3 +43,42 @@ def test_pq_signature_proof_rejects_bad_values():
         PQSignatureProof("00", "sig").address
     with pytest.raises(PQSignatureError):
         PQSignatureProof.from_dict(None)
+
+
+def test_v8_transaction_input_witnesses():
+    from yadacoin.core.chain import CHAIN
+    from yadacoin.core.pqaddress import encode_pq_address
+    from yadacoin.core.transaction import Transaction
+
+    keys = []
+    addresses = {}
+    for index in range(2):
+        private_key, public_key = pqcrypto.pq_keypair_from_seed(
+            bytes([index]) * 32
+        )
+        keys.append(private_key)
+        addresses[f"input-{index}"] = encode_pq_address(public_key)
+
+    txn = Transaction(
+        public_key="02" + "11" * 32,
+        inputs=[{"id": f"input-{index}"} for index in range(2)],
+        outputs=[],
+        version=CHAIN.MULTI_ROTATION_TXN_VERSION,
+    )
+    txn.sign_pq_input_witnesses(
+        "tx-hash",
+        {
+            f"input-{index}": private_key
+            for index, private_key in enumerate(keys)
+        },
+    )
+    assert txn.verify_pq_input_witnesses("tx-hash", addresses)
+    from yadacoin.core.transaction import InvalidTransactionException
+
+    with pytest.raises(InvalidTransactionException):
+        txn.verify_pq_input_witnesses("wrong-hash", addresses)
+    with pytest.raises(InvalidTransactionException):
+        txn.verify_pq_input_witnesses(
+            "tx-hash",
+            {"input-0": addresses["input-0"], "input-1": addresses["input-0"]},
+        )
