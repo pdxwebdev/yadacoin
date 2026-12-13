@@ -332,7 +332,7 @@ Mint requires a bridge attestation bound to `burn` on the source chain. Attestat
 
 | # | Item | Needed by | Owner |
 |---|---|---|---|
-| R1 | Takedown exemption for token KEL entries (recommended: exempt) | M2 | consensus |
+| R1 | Takedown exemption for token KEL entries — **resolved: exempt**; no automatic takedown, no cascading token-state deletion, issuer pause only | M2 | consensus |
 | R2 | Pair ranking: sum vs minimum fee | M2 block template change | consensus |
 | R3 | Fee placement on the two entries (both? root only?) | M1 report | consensus |
 | R4 | Current chain tip and the real `TOKEN_OPERATIONS_FORK` height | M6 | release |

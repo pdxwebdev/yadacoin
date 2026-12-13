@@ -572,6 +572,9 @@ Resolved:
   matching against the block public key/miner identity stays the same.
 - Tokens and verifier claims are v8-only; v7 users need a PQ output to use
   them, like any other recipient.
+- Token operations are exempt from automatic content takedown. Token state and
+  token KEL entries are not cleared; a takedown cannot cascade through the
+  token ledger. Only an issuer pause affects transfers.
 - Hardware wallet keeps the same mechanics for both key types: same seed,
   rotation index, precommitment flow and QR schema. The interface adds a
   wallet-type selector (Secp Wallet / PQ Wallet). The PQ path provisions the
@@ -586,12 +589,10 @@ Still open:
 1. Token rules: issuer/minter authority, pause, recipient KEL inception,
    supply cap, batch/size caps and fee priority.
 2. Bridge/wrapping scope: native-only v1 recommended.
-3. Takedown: token ledger independent of relationship takedown; issuer pause
-   only.
-4. Token-claim coupling: no mandatory verifier claims for token ops at launch.
-5. Verifier: trust-root anchoring, claim registry governance/delegation,
+3. Token-claim coupling: no mandatory verifier claims for token ops at launch.
+4. Verifier: trust-root anchoring, claim registry governance/delegation,
    credential v1 sunset/v2 migration, API/tooling/UI order.
-6. Release gates: 100% core coverage, full suite, audits, regnet soak and
+5. Release gates: 100% core coverage, full suite, audits, regnet soak and
    activation rehearsal.
 
 ## 8. Hard prohibitions on this branch
