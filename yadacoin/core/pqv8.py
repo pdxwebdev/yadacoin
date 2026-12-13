@@ -1,5 +1,6 @@
 """PQ-only version 8 transaction construction and verification."""
 
+from yadacoin.core import pqcrypto
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.transaction import Input, Output, Transaction
 
@@ -94,4 +95,112 @@ async def build_pq_v8_coinbase(
     hash_value = await txn.generate_hash()
     txn.sign_pq_transaction(hash_value, private_key, public_key)
     txn.hash = hash_value
+    return txn
+
+
+async def build_pq_multi_rotation_txn(
+    *,
+    tip,
+    seed_material,
+    second_factor,
+    outputs,
+    inputs=None,
+    rotations=2,
+    fee=0.0,
+    masternode_fee=0.0,
+    relationship="",
+    txn_time=0,
+    start_index=0,
+):
+    """Build a v8 fused KEL transaction from the deterministic PQ key chain."""
+    import hashlib
+
+    from yadacoin.core.dualrotation import KELRotationElement
+    from yadacoin.core.pqkeychain import pq_kel_key
+
+    if rotations < 2:
+        raise ValueError("PQ multi-rotation requires at least 2 rotations")
+    if rotations > CHAIN.MAX_ROTATIONS_PER_TXN:
+        raise ValueError(
+            "PQ rotations exceed CHAIN.MAX_ROTATIONS_PER_TXN "
+            f"({rotations} > {CHAIN.MAX_ROTATIONS_PER_TXN})"
+        )
+    keys = [
+        pq_kel_key(seed_material, second_factor, start_index + offset)
+        for offset in range(rotations + 2)
+    ]
+    elements = []
+    for index in range(rotations):
+        _current_priv, _current_pub, current_addr = keys[index]
+        _next_priv, _next_pub, next_addr = keys[index + 1]
+        _twice_priv, _twice_pub, twice_addr = keys[index + 2]
+        elements.append(
+            KELRotationElement(
+                public_key_hash=current_addr,
+                prerotated_key_hash=next_addr,
+                twice_prerotated_key_hash=twice_addr,
+                public_key=keys[index][1].hex() if index else "",
+            )
+        )
+    tip_pkh = getattr(tip, "public_key_hash", "") or ""
+    tip_counter = getattr(tip, "counter", None)
+    inception = getattr(tip, "inception_public_key_hash", None) or tip_pkh
+    input_items = list(inputs or [])
+    payment_total = sum(float(item["value"]) for item in outputs) + float(fee)
+    input_sum = sum(
+        float(out.value)
+        for inp in input_items
+        for out in (getattr(getattr(inp, "input_txn", None), "outputs", None) or [])
+        if getattr(inp, "input_txn", None) is not None
+    )
+    change = float(input_sum - payment_total)
+    out_list = []
+    if input_items:
+        out_list.append(
+            Output(
+                to=elements[0].prerotated_key_hash,
+                value=change if change > 0 else 0.0,
+            )
+        )
+    for item in outputs:
+        out_list.append(Output(to=item["to"], value=float(item["value"])))
+    relationship_hash = ""
+    if relationship:
+        raw = (
+            relationship.to_string()
+            if hasattr(relationship, "to_string")
+            else relationship
+        )
+        relationship_hash = hashlib.sha256(raw.encode()).hexdigest()
+    first = elements[0]
+    txn = Transaction(
+        txn_time=int(txn_time),
+        version=CHAIN.MULTI_ROTATION_TXN_VERSION,
+        public_key=keys[0][1].hex(),
+        inputs=input_items,
+        outputs=out_list,
+        fee=float(fee),
+        masternode_fee=float(masternode_fee),
+        prerotated_key_hash=first.prerotated_key_hash,
+        twice_prerotated_key_hash=first.twice_prerotated_key_hash,
+        public_key_hash=first.public_key_hash,
+        prev_public_key_hash=tip_pkh,
+        relationship=relationship,
+        relationship_hash=relationship_hash,
+        counter=(int(tip_counter) + 1) if tip_counter is not None else None,
+        inception_public_key_hash=inception,
+        rotations=elements,
+        pq_public_key=keys[0][1].hex(),
+    )
+    hash_value = await txn.generate_hash()
+    txn.sign_pq_transaction(hash_value, keys[0][0], keys[0][1])
+    for index, element in enumerate(elements):
+        if index == 0:
+            continue
+        element.signature = pqcrypto.mldsa_sign(
+            hash_value.encode("utf-8"), keys[index][0]
+        )
+    txn.hash = hash_value
+    txn.validate_rotations_structure()
+    txn.verify_rotation_signatures()
     return txn

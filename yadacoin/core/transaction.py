@@ -2188,6 +2188,23 @@ class Transaction(object):
                 raise InvalidTransactionSignatureException(
                     f"rotation[{index}] is missing its public_key or signature"
                 )
+            try:
+                public_key_bytes = bytes.fromhex(element.public_key)
+            except (TypeError, ValueError):
+                raise InvalidTransactionSignatureException(
+                    f"rotation[{index}] has an invalid public key"
+                )
+            if (
+                getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
+                and len(public_key_bytes) == 1952
+            ):
+                from yadacoin.core import pqcrypto as _pqc
+
+                if not _pqc.mldsa_verify(element.signature, message, public_key_bytes):
+                    raise InvalidTransactionSignatureException(
+                        f"rotation[{index}] ML-DSA signature did not verify"
+                    )
+                continue
             if not self._verify_detached_signature(
                 element.signature, message, element.public_key
             ):

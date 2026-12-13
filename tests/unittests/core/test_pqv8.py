@@ -53,3 +53,32 @@ def test_pq_v8_coinbase_matches_block():
     assert Block.is_coinbase(block, coinbase)
     assert Block.coinbase_version_allowed(block.index, coinbase)
     assert coinbase.verify_pq_transaction_signature(coinbase.hash)
+
+
+def test_build_pq_multi_rotation_txn():
+    from types import SimpleNamespace
+
+    from yadacoin.core.pqkeychain import pq_kel_key
+    from yadacoin.core.pqv8 import build_pq_multi_rotation_txn
+
+    _priv, _pub, tip_addr = pq_kel_key("kel-seed", "pin", 10)
+    tip = SimpleNamespace(
+        public_key_hash=tip_addr,
+        counter=5,
+        inception_public_key_hash=tip_addr,
+    )
+    recipient = encode_pq_address(pqcrypto.pq_keypair_from_seed(bytes([7]) * 32)[1])
+    txn = asyncio.run(
+        build_pq_multi_rotation_txn(
+            tip=tip,
+            seed_material="kel-seed",
+            second_factor="pin",
+            outputs=[{"to": recipient, "value": 1}],
+            rotations=2,
+        )
+    )
+    assert len(txn.rotations) == 2
+    assert all(element.public_key_hash.startswith("yada1") for element in txn.rotations)
+    assert txn.verify_pq_transaction_signature(txn.hash)
+    assert txn.verify_rotation_signatures()
+    asyncio.run(txn._verify_multi_rotation(txn.hash, None, True))
