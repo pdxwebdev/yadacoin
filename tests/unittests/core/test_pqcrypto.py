@@ -416,3 +416,21 @@ def test_unknown_transaction_versions_are_rejected():
         InvalidTransactionException, match="unsupported transaction version"
     ):
         asyncio.run(txn.verify())
+
+
+def test_raw_mldsa_sign_verify():
+    import base64
+
+    seed = bytes(range(32))
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(seed)
+    message = b"yadacoin pq-only v8 witness"
+
+    signature = pqcrypto.mldsa_sign(message, private_key)
+    assert len(base64.b64decode(signature)) == 3309
+    assert pqcrypto.mldsa_verify(signature, message, public_key)
+    assert not pqcrypto.mldsa_verify(signature, message + b"x", public_key)
+    assert not pqcrypto.mldsa_verify(
+        signature, message, pqcrypto.pq_keypair_from_seed(bytes(range(1, 33)))[1]
+    )
+    assert not pqcrypto.mldsa_verify("not-base64", message, public_key)
+    assert pqcrypto.mldsa_public_key_bytes(private_key) == public_key

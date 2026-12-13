@@ -304,6 +304,31 @@ def hybrid_sign(message: bytes, secp_private_hex: str,
     )
 
 
+
+def mldsa_public_key_bytes(private_key) -> bytes:
+    """Return the raw ML-DSA-65 public key for a private key object."""
+    return private_key.public_key().public_bytes_raw()
+
+
+def mldsa_sign(message: bytes, private_key) -> str:
+    """Sign bytes with ML-DSA-65 and return a base64 signature string."""
+    return base64.b64encode(private_key.sign(bytes(message))).decode("ascii")
+
+
+def mldsa_verify(
+    signature_b64: str, message: bytes, public_key: bytes
+) -> bool:
+    """Verify a base64 ML-DSA-65 signature against a raw public key."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+
+        signature = base64.b64decode(signature_b64, validate=True)
+        public = mldsa.MLDSA65PublicKey.from_public_bytes(bytes(public_key))
+        public.verify(signature, bytes(message))
+        return True
+    except Exception:
+        return False
+
 def sign_with_node_key(message: bytes, secp_private_hex: str) -> str | None:
     """Hybrid-sign if a node PQ key is registered, else None."""
     if _NODE_PQ_PRIVATE_KEY is None or _NODE_PQ_PUBLIC_KEY is None:
