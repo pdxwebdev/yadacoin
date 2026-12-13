@@ -136,7 +136,9 @@ class Transaction(object):
         try:
             raw = bytes.fromhex(value)
         except ValueError as exc:
-            raise InvalidTransactionException("pq_public_key must be hex encoded") from exc
+            raise InvalidTransactionException(
+                "pq_public_key must be hex encoded"
+            ) from exc
         if len(raw) != 1952:
             raise InvalidTransactionException("pq_public_key must be 1952 bytes")
         return value
@@ -935,7 +937,9 @@ class Transaction(object):
             raise InvalidTransactionSignatureException(
                 "transaction contains conflicting ML-DSA commitments"
             )
-        return (candidates[0], inception, public_key_hash, tx_id) if candidates else None
+        return (
+            (candidates[0], inception, public_key_hash, tx_id) if candidates else None
+        )
 
     @staticmethod
     def _tx_matches_inception(tx, inception):
@@ -951,9 +955,15 @@ class Transaction(object):
 
     @staticmethod
     def _tx_id(tx):
-        return tx.get("id", "") if isinstance(tx, dict) else getattr(tx, "transaction_signature", "")
+        return (
+            tx.get("id", "")
+            if isinstance(tx, dict)
+            else getattr(tx, "transaction_signature", "")
+        )
 
-    async def pq_committed_public_key(self, batch_txns=None, block=None, extra_blocks=None):
+    async def pq_committed_public_key(
+        self, batch_txns=None, block=None, extra_blocks=None
+    ):
         """Return the one committed ML-DSA key for this KEL identity.
 
         The commitment may be an identity announcement committed in the KEL
@@ -1034,9 +1044,7 @@ class Transaction(object):
                             "transactions": {
                                 "$elemMatch": {
                                     "inception_public_key_hash": inception,
-                                    "relationship.identity.pq_public_key": {
-                                        "$ne": ""
-                                    },
+                                    "relationship.identity.pq_public_key": {"$ne": ""},
                                 }
                             }
                         },
@@ -1053,9 +1061,7 @@ class Transaction(object):
                                 "$elemMatch": {
                                     "public_key_hash": inception,
                                     "prev_public_key_hash": "",
-                                    "relationship.identity.pq_public_key": {
-                                        "$ne": ""
-                                    },
+                                    "relationship.identity.pq_public_key": {"$ne": ""},
                                 }
                             }
                         },
@@ -1071,7 +1077,9 @@ class Transaction(object):
                     if found:
                         prior_commitments.add(found[0])
         except Exception:
-            self.app_log.debug("unable to query historical PQ commitments", exc_info=True)
+            self.app_log.debug(
+                "unable to query historical PQ commitments", exc_info=True
+            )
 
         # Mempool is part of the candidate set only for live mempool validation,
         # never while validating a block.
@@ -1099,9 +1107,14 @@ class Transaction(object):
                             },
                         ]
                     },
-                    {"id": 1, "inception_public_key_hash": 1,
-                     "public_key_hash": 1, "prev_public_key_hash": 1,
-                     "pq_public_key": 1, "relationship": 1},
+                    {
+                        "id": 1,
+                        "inception_public_key_hash": 1,
+                        "public_key_hash": 1,
+                        "prev_public_key_hash": 1,
+                        "pq_public_key": 1,
+                        "relationship": 1,
+                    },
                 )
                 async for doc in cursor:
                     if doc.get("id") == self.transaction_signature:
@@ -1110,7 +1123,9 @@ class Transaction(object):
                     if found:
                         prior_commitments.add(found[0])
             except Exception:
-                self.app_log.debug("unable to query mempool PQ commitments", exc_info=True)
+                self.app_log.debug(
+                    "unable to query mempool PQ commitments", exc_info=True
+                )
 
         commitments = own_commitments | prior_commitments
         if len(commitments) > 1:
@@ -1135,13 +1150,16 @@ class Transaction(object):
     def _require_pq_commitments_allowed(self, height):
         rel = getattr(self, "relationship", None)
         rel_pq = bool(getattr(rel, "pq_public_key", ""))
-        if (getattr(self, "pq_public_key", "") or rel_pq) and int(height) < CHAIN.PQ_COMMITMENT_FORK:
+        if (getattr(self, "pq_public_key", "") or rel_pq) and int(
+            height
+        ) < CHAIN.PQ_COMMITMENT_FORK:
             raise InvalidTransactionException(
                 "ML-DSA commitments are not activated at this height"
             )
 
-    def verify_signature(self, address, hash_value=None, require_pq=None,
-                         expected_pq_public=None):
+    def verify_signature(
+        self, address, hash_value=None, require_pq=None, expected_pq_public=None
+    ):
         hash_bytes = (hash_value if hash_value is not None else self.hash).encode(
             "utf-8"
         )
@@ -1155,9 +1173,7 @@ class Transaction(object):
                 raise InvalidTransactionSignatureException(
                     "v8 transaction has no valid ML-DSA public key"
                 )
-            if not _pqc.mldsa_verify(
-                self.transaction_signature, hash_bytes, public
-            ):
+            if not _pqc.mldsa_verify(self.transaction_signature, hash_bytes, public):
                 raise InvalidTransactionSignatureException(
                     "v8 ML-DSA transaction signature did not verify"
                 )
@@ -1276,8 +1292,7 @@ class Transaction(object):
         if _pqc_gate.is_hybrid_signature(self.transaction_signature):
             if (
                 not self.coinbase
-                and getattr(self, "version", None)
-                != CHAIN.MULTI_ROTATION_TXN_VERSION
+                and getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION
             ):
                 raise InvalidTransactionException(
                     "hybrid signatures are only valid on version 8 transactions"
@@ -1299,8 +1314,7 @@ class Transaction(object):
             )
             _pq_height = int(_configured_index or 0) + (1 if mempool else 0)
         require_pq = (
-            self.requires_pq_signature()
-            and _pq_height >= CHAIN.PQ_SIGNATURE_FORK
+            self.requires_pq_signature() and _pq_height >= CHAIN.PQ_SIGNATURE_FORK
         )
         expected_pq_public = None
         if require_pq:
@@ -1557,6 +1571,11 @@ class Transaction(object):
                         f"{CHAIN.KEL_BRANCH_IDENTITY_FORK}"
                     )
         elif isinstance(self.relationship, TokenOperation):
+            from yadacoin.core.tokenoperation import validate_token_relationship
+
+            validate_token_relationship(
+                self.relationship, self.version, _relationship_verify_height(block)
+            )
             relationship = self.relationship.to_string()
         elif isinstance(self.relationship, ContentTakedownAnnouncement):
             relationship = self.relationship.to_string()
@@ -1824,6 +1843,11 @@ class Transaction(object):
         elif isinstance(self.relationship, ContentTakedownAnnouncement):
             relationship = self.relationship.to_string()
         elif isinstance(self.relationship, TokenOperation):
+            from yadacoin.core.tokenoperation import validate_token_relationship
+
+            validate_token_relationship(
+                self.relationship, self.version, _relationship_verify_height(block)
+            )
             relationship = self.relationship.to_string()
         elif isinstance(self.relationship, FileAnnouncement):
             relationship = self.relationship.to_string()
@@ -1868,7 +1892,11 @@ class Transaction(object):
                         + self.public_key_hash
                         + self.prev_public_key_hash
                         + rotations_to_string(self.rotations)
-                        + ("|pq:" + self.pq_public_key + "|" if getattr(self, "pq_public_key", "") else "")
+                        + (
+                            "|pq:" + self.pq_public_key + "|"
+                            if getattr(self, "pq_public_key", "")
+                            else ""
+                        )
                     ).encode("utf-8")
                 )
                 .digest()
@@ -1900,7 +1928,11 @@ class Transaction(object):
                         + self.twice_prerotated_key_hash
                         + self.public_key_hash
                         + self.prev_public_key_hash
-                        + ("|pq:" + self.pq_public_key + "|" if getattr(self, "pq_public_key", "") else "")
+                        + (
+                            "|pq:" + self.pq_public_key + "|"
+                            if getattr(self, "pq_public_key", "")
+                            else ""
+                        )
                     ).encode("utf-8")
                 )
                 .digest()
@@ -2087,9 +2119,7 @@ class Transaction(object):
 
     def is_multi_rotation(self):
         """True for a version 8 transaction carrying a rotations array."""
-        return (
-            self.version == CHAIN.MULTI_ROTATION_TXN_VERSION and bool(self.rotations)
-        )
+        return self.version == CHAIN.MULTI_ROTATION_TXN_VERSION and bool(self.rotations)
 
     def kel_rotation_slots(self):
         """Ordered ``(prev_public_key_hash, public_key_hash)`` slots this txn fills.
@@ -3033,7 +3063,9 @@ class Transaction(object):
             return True
         return False
 
-    async def _verify_multi_rotation(self, verify_hash, block, check_multi_rotation=None):
+    async def _verify_multi_rotation(
+        self, verify_hash, block, check_multi_rotation=None
+    ):
         """Consensus rules for version 8 multi-rotation transactions.
 
         Enforced unconditionally whenever a transaction carries a rotations

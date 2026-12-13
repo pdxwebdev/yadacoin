@@ -134,3 +134,16 @@ def test_permit_no_allowance_state():
     ledger, private_key, owner = setup_ledger()
     assert not hasattr(ledger, "allowances")
     assert not hasattr(ledger, "allowance_of")
+
+
+def test_token_relationship_fork_and_version_gate():
+    from yadacoin.core.chain import CHAIN
+    from yadacoin.core.tokenoperation import validate_token_relationship
+
+    ledger, private_key, owner = setup_ledger()
+    op = permit_op(private_key, owner)
+    with pytest.raises(TokenOperationException):
+        validate_token_relationship(op, 8, CHAIN.TOKEN_OPERATIONS_FORK - 1)
+    with pytest.raises(TokenOperationException):
+        validate_token_relationship(op, 7, CHAIN.TOKEN_OPERATIONS_FORK)
+    validate_token_relationship(op, 8, CHAIN.TOKEN_OPERATIONS_FORK)

@@ -473,6 +473,23 @@ class TokenOperation:
         return f"TokenOperation({self.to_string()})"
 
 
+def validate_token_relationship(relationship, version, height):
+    """Enforce token fork/version/structural rules on a transaction relationship."""
+    if not isinstance(relationship, TokenOperation):
+        return
+    from yadacoin.core.chain import CHAIN
+
+    if int(height) < CHAIN.TOKEN_OPERATIONS_FORK:
+        raise TokenOperationException(
+            f"token operations not allowed before fork height {CHAIN.TOKEN_OPERATIONS_FORK}"
+        )
+    if int(version or 0) != CHAIN.MULTI_ROTATION_TXN_VERSION:
+        raise TokenOperationException(
+            "token operations require a version 8 transaction"
+        )
+    relationship.validate_structure()
+
+
 class TokenEvent:
     """A single delta produced by TokenLedger.apply.
 
