@@ -30,3 +30,9 @@ def test_pq_kel_key_and_precommitments():
     assert current == address
     assert len({current, nxt, twice}) == 3
     assert all(is_pq_address(item) for item in (current, nxt, twice))
+
+
+def test_pq_kel_seed_accepts_bytes_and_rejects_other_types():
+    assert pq_kel_seed(b"mnemonic", "pin", 0) == pq_kel_seed("mnemonic", "pin", 0)
+    with pytest.raises(ValueError):
+        pq_kel_seed(123, "pin", 0)

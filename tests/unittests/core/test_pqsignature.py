@@ -53,9 +53,7 @@ def test_v8_transaction_input_witnesses():
     keys = []
     addresses = {}
     for index in range(2):
-        private_key, public_key = pqcrypto.pq_keypair_from_seed(
-            bytes([index]) * 32
-        )
+        private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([index]) * 32)
         keys.append(private_key)
         addresses[f"input-{index}"] = encode_pq_address(public_key)
 
@@ -67,10 +65,7 @@ def test_v8_transaction_input_witnesses():
     )
     txn.sign_pq_input_witnesses(
         "tx-hash",
-        {
-            f"input-{index}": private_key
-            for index, private_key in enumerate(keys)
-        },
+        {f"input-{index}": private_key for index, private_key in enumerate(keys)},
     )
     assert txn.verify_pq_input_witnesses("tx-hash", addresses)
     from yadacoin.core.transaction import InvalidTransactionException
@@ -118,3 +113,13 @@ def test_v8_verify_signature_uses_mldsa_path():
     txn.verify_signature(None, "verify-hash")
     with pytest.raises(Exception):
         txn.verify_signature(None, "wrong-hash")
+
+
+def test_pq_signature_error_paths():
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes(range(32)))
+    proof = PQSignatureProof.sign(b"message", private_key, public_key)
+    assert not proof.verify(b"message", "not-a-pq-address")
+    bad = PQSignatureProof("zz", proof.signature)
+    assert not bad.verify(b"message")
+    assert PQSignatureProof.from_dict(proof) is proof
+    assert "PQSignatureProof" in repr(proof)
