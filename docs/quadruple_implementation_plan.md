@@ -40,8 +40,9 @@ combined branch; the individual docs remain the detail references.
 - **Tokens and verifier claims are v8-only**; v7 users can still transfer
   legacy value and may convert at any time.
 - **Activation is 627000.** v8, PQ, tokens and claims go live there; v7
-  remains accepted indefinitely. v7 coinbase transactions are rejected after
-  the fork; only v8 coinbases are valid.
+  remains accepted indefinitely. Block signatures are ML-DSA-only after the
+  fork; v8 blocks may include v7 non-coinbase transactions. v7 coinbase
+  transactions are rejected after the fork; only v8 coinbases are valid.
 - **Typed prefixes** identify every address/precommitment type; the verifier
   dispatches on the prefix, not on position or key length.
 - **`MAX_ROTATIONS_PER_TXN = 2`** at launch.
@@ -148,8 +149,9 @@ KEL_ROTATION_PAIR_REMOVAL_FORK = dormant (v7 pairs remain)
 ```
 
 - Everything goes live at 627000: v8, PQ, tokens and claims. v7 transactions
-  remain accepted indefinitely; legacy pairs are not removed. Only v8
-  transactions may be coinbases after the fork.
+  remain accepted indefinitely; legacy pairs are not removed. Block signatures
+  are ML-DSA-only after the fork; v8 blocks may include v7 non-coinbase
+  transactions. Only v8 transactions may be coinbases after the fork.
 - There is **no pre-fork PQ enrollment window**. Commitments and signatures
   both activate at `ACTIVATION`. Existing identities must enroll at/after the
   fork; the enrollment transaction itself must be allowed without a hybrid
@@ -344,7 +346,10 @@ inputs:
   scheme switching.
 - Conversion is one transaction in the source domain: v7 spends secp and pays
   PQ; v8 spends PQ and pays secp. No forced migration; v7 remains accepted.
+- Block signatures are ML-DSA-only after 627000.
 - Coinbase is v8 PQ-only after 627000; v7 coinbases are rejected.
+- v8 blocks may include v7 non-coinbase transactions; their inputs remain
+  secp-authorized and their fees flow to the v8 coinbase.
 
 Block and mempool validation reject any input whose witness scheme does not
 match its referenced output type, and reject any transaction that attempts to
