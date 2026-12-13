@@ -646,22 +646,38 @@ async def announcement_verify(ctx, step):
         raise ScenarioError(f"unknown announcement kind: {kind!r}")
     doc = ctx.deref(step["doc"])
     identity = ctx.identity(step["identity"])
-    version = int(step.get("version", 7))
-    txn = Transaction(
-        relationship={relationship_key: doc},
-        public_key=identity["public_key"],
-        version=version,
-    )
+    pq_name = step.get("pq")
+    version = int(step.get("version", 8 if pq_name else 7))
+    if pq_name:
+        pq = ctx.pq[pq_name]
+        pqcrypto = _require_feature("pq")
+        txn = Transaction(
+            relationship={relationship_key: doc},
+            public_key=pq["public_hex"],
+            version=version,
+            pq_public_key=pq["public_hex"],
+        )
+    else:
+        txn = Transaction(
+            relationship={relationship_key: doc},
+            public_key=identity["public_key"],
+            version=version,
+        )
     if not isinstance(txn.relationship, relationship_class):
         raise AssertionError("Transaction did not parse the announcement relationship")
     txn.relationship_hash = hashlib.sha256(
         txn.relationship.to_string().encode("utf-8")
     ).hexdigest()
     txn.hash = await txn.generate_hash()
-    signature = PrivateKey(bytes.fromhex(identity["private_key"])).sign(
-        txn.hash.encode("utf-8")
-    )
-    txn.transaction_signature = base64.b64encode(signature).decode("ascii")
+    if pq_name:
+        txn.transaction_signature = pqcrypto.mldsa_sign(
+            txn.hash.encode("utf-8"), ctx.pq[pq_name]["private_key"]
+        )
+    else:
+        signature = PrivateKey(bytes.fromhex(identity["private_key"])).sign(
+            txn.hash.encode("utf-8")
+        )
+        txn.transaction_signature = base64.b64encode(signature).decode("ascii")
     # Announcement txns are value-less; marking them coinbase-shaped skips the
     # UTXO spend walk, which needs a full block and database.
     txn.coinbase = True

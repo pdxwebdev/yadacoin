@@ -1303,7 +1303,21 @@ class Transaction(object):
                 )
 
         verify_hash = await self.generate_hash()
-        address = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(self.public_key)))
+        try:
+            public_key_bytes = bytes.fromhex(self.public_key)
+            if (
+                getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
+                and len(public_key_bytes) == 1952
+            ):
+                from yadacoin.core.pqaddress import encode_pq_address
+
+                address = encode_pq_address(public_key_bytes)
+            else:
+                address = str(P2PKHBitcoinAddress.from_pubkey(public_key_bytes))
+        except Exception:
+            raise InvalidTransactionException(
+                "transaction public_key is not a valid address key"
+            )
         if block is not None:
             _pq_height = int(getattr(block, "index", 0) or 0)
         else:
@@ -1314,7 +1328,9 @@ class Transaction(object):
             )
             _pq_height = int(_configured_index or 0) + (1 if mempool else 0)
         require_pq = (
-            self.requires_pq_signature() and _pq_height >= CHAIN.PQ_SIGNATURE_FORK
+            self.requires_pq_signature()
+            and _pq_height >= CHAIN.PQ_SIGNATURE_FORK
+            and getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION
         )
         expected_pq_public = None
         if require_pq:
@@ -1328,6 +1344,7 @@ class Transaction(object):
 
         if self.rotations or (
             getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
+            and self.are_kel_fields_populated()
         ):
             await self._verify_multi_rotation(verify_hash, block, check_multi_rotation)
 
