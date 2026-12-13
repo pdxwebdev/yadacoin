@@ -877,13 +877,17 @@ def _fork_value(name):
 @action("fork.assert_order")
 def fork_assert_order(ctx, step):
     values = {name: _fork_value(name) for name in FORK_KEYS}
+    pair_dormant = values["KEL_ROTATION_PAIR_REMOVAL_FORK"] >= 10**9
     ordered = (
-        values["KEL_MULTI_ROTATION_FORK"]
-        <= values["KEL_ROTATION_PAIR_REMOVAL_FORK"]
-        < values["TOKEN_OPERATIONS_FORK"]
-        <= values["PQ_COMMITMENT_FORK"]
-        < values["PQ_SIGNATURE_FORK"]
+        values["KEL_MULTI_ROTATION_FORK"] <= values["TOKEN_OPERATIONS_FORK"]
+        <= values["PQ_COMMITMENT_FORK"] <= values["PQ_SIGNATURE_FORK"]
     )
+    if not pair_dormant:
+        ordered = ordered and (
+            values["KEL_MULTI_ROTATION_FORK"]
+            <= values["KEL_ROTATION_PAIR_REMOVAL_FORK"]
+            < values["TOKEN_OPERATIONS_FORK"]
+        )
     expected = bool(step.get("expected", True))
     if ordered != expected:
         raise AssertionError(

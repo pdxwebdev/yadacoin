@@ -163,18 +163,17 @@ class CHAIN(object):
     # version 8 transactions are accepted; below it they are rejected.  The
     # legacy unconfirmed + confirming pair stays valid until
     # KEL_ROTATION_PAIR_REMOVAL_FORK so in-flight pairs are not stranded.
-    # Placeholder height — set before mainnet activation.
-    KEL_MULTI_ROTATION_FORK = 630000
+    KEL_MULTI_ROTATION_FORK = 627000
     # Phase B: version 8 becomes the only accepted rotation format and
     # standalone unconfirmed/confirming pairs are rejected.  Kept separate from
     # the activation height to leave a migration buffer.  Placeholder height —
     # set before mainnet activation.
-    KEL_ROTATION_PAIR_REMOVAL_FORK = 630144
+    KEL_ROTATION_PAIR_REMOVAL_FORK = 10**9  # dormant; v7 pairs remain valid
     # Transaction version that carries the ``rotations`` array.
     MULTI_ROTATION_TXN_VERSION = 8
     # Upper bound on rotations per version 8 transaction, so verification cost
     # per transaction stays bounded at block validation time.
-    MAX_ROTATIONS_PER_TXN = 4
+    MAX_ROTATIONS_PER_TXN = 2
 
     @classmethod
     def multi_rotation_fork_active(cls, height) -> bool:
@@ -194,14 +193,12 @@ class CHAIN(object):
     # height — far-future sentinel (10**9) so the feature can never activate
     # accidentally; the real height must be set by the release process before
     # mainnet activation.
-    TOKEN_OPERATIONS_FORK = 10**9
+    TOKEN_OPERATIONS_FORK = 627000
 
-    # Post-quantum signatures are not active on mainnet yet.  Nodes may verify
-    # hybrid signatures before this height, but must not require or emit them.
-    # Set the coordinated activation height in a release after wallet and
-    # infrastructure readiness is confirmed.
-    PQ_COMMITMENT_FORK = 1_000_000_000
-    PQ_SIGNATURE_FORK = 1_000_000_001
+    # Post-quantum signatures activate with the v8 fork. PQ and v8 share the
+    # same height; v7 secp transactions remain valid indefinitely.
+    PQ_COMMITMENT_FORK = 627000
+    PQ_SIGNATURE_FORK = 627000
     if PQ_SIGNATURE_FORK < PQ_COMMITMENT_FORK:
         raise ValueError("PQ_SIGNATURE_FORK must be at or after PQ_COMMITMENT_FORK")
 

@@ -45,10 +45,10 @@ def test_pending_scenarios_skip_with_reason():
 def test_fork_overrides_are_restored_after_failure():
     if not engine.feature_available("multi_rotation"):
         pytest.skip("multi-rotation code is not present on this branch")
-    spec = engine.find_scenario("fork-schedule-invalid")
+    spec = engine.find_scenario("fork-schedule")
     original = CHAIN.PQ_SIGNATURE_FORK
     result = asyncio.run(
-        engine.run_scenario(spec, overrides={"PQ_SIGNATURE_FORK": original + 1})
+        engine.run_scenario(spec, overrides={"PQ_SIGNATURE_FORK": original - 1})
     )
     assert result["status"] == "failed"
     assert CHAIN.PQ_SIGNATURE_FORK == original

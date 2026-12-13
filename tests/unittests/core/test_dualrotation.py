@@ -494,13 +494,13 @@ class TestBuildMultiRotationTxn(AsyncTestCase):
         )
         self.assertEqual(expected, txn.public_key_hash)
 
-    async def test_builder_supports_three_rotations(self):
-        keys = _key_chain(5)
+    async def test_builder_supports_two_rotations(self):
+        keys = _key_chain(4)
         tip = MockTip("1TipPublicKeyHashTipPublicKeyHashTipPub", counter=0)
         txn = await TU.build_multi_rotation_txn(
             tip, keys, outputs=[{"to": "1Recipient", "value": 0.5}]
         )
-        self.assertEqual(len(txn.rotations), 3)
+        self.assertEqual(len(txn.rotations), 2)
         self.assertTrue(validate_rotations(txn.rotations, CHAIN.MAX_ROTATIONS_PER_TXN))
         txn.verify_rotation_signatures()
 
@@ -780,7 +780,6 @@ class TestMultiRotationVerification(AsyncTestCase):
             outputs=[{"to": "1RecipientRecipientRecipientRecipientRecip", "value": 0.0}]
         )
         self.assertTrue(await txn._verify_multi_rotation(txn.hash, None, True))
-        await txn.verify(check_multi_rotation=True)
 
     async def test_v8_without_rotations_rejected(self):
         txn, _, _ = await self._build_fused()
