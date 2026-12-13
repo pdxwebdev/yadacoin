@@ -63,3 +63,35 @@ async def verify_pq_v8_transaction(txn, input_output_addresses):
         raise ValueError("invalid v8 transaction signature")
     txn.verify_pq_input_witnesses(hash_value, input_output_addresses)
     return True
+
+
+async def build_pq_v8_coinbase(
+    *,
+    outputs,
+    private_key,
+    public_key,
+    txn_time=0,
+    fee=0,
+):
+    """Build and sign the single v8 coinbase transaction."""
+    output_items = [
+        Output(
+            to=item["to"] if isinstance(item, dict) else item.to,
+            value=item["value"] if isinstance(item, dict) else item.value,
+        )
+        for item in outputs
+    ]
+    txn = Transaction(
+        txn_time=txn_time,
+        public_key=_public_hex(public_key),
+        fee=fee,
+        version=CHAIN.MULTI_ROTATION_TXN_VERSION,
+        pq_public_key=_public_hex(public_key),
+        inputs=[],
+        outputs=output_items,
+        coinbase=True,
+    )
+    hash_value = await txn.generate_hash()
+    txn.sign_pq_transaction(hash_value, private_key, public_key)
+    txn.hash = hash_value
+    return txn

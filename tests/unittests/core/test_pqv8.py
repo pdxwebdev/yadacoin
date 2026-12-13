@@ -32,3 +32,24 @@ def test_pq_v8_transaction_build_and_verify():
     txn.hash = "00" * 32
     with pytest.raises(ValueError):
         asyncio.run(verify_pq_v8_transaction(txn, {"aa" * 32: input_address}))
+
+
+def test_pq_v8_coinbase_matches_block():
+    from yadacoin.core.block import Block
+    from yadacoin.core.pqv8 import build_pq_v8_coinbase
+
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([4]) * 32)
+    address = encode_pq_address(public_key)
+    coinbase = asyncio.run(
+        build_pq_v8_coinbase(
+            outputs=[{"to": address, "value": 1}],
+            private_key=private_key,
+            public_key=public_key,
+        )
+    )
+    block = Block()
+    block.index = 627000
+    block.public_key = public_key.hex()
+    assert Block.is_coinbase(block, coinbase)
+    assert Block.coinbase_version_allowed(block.index, coinbase)
+    assert coinbase.verify_pq_transaction_signature(coinbase.hash)
