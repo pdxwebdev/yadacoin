@@ -1147,6 +1147,22 @@ class Transaction(object):
         )
         from yadacoin.core import pqcrypto as _pqc
 
+        if getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION:
+            public_hex = expected_pq_public or self.public_key
+            try:
+                public = bytes.fromhex(public_hex)
+            except (TypeError, ValueError):
+                raise InvalidTransactionSignatureException(
+                    "v8 transaction has no valid ML-DSA public key"
+                )
+            if not _pqc.mldsa_verify(
+                self.transaction_signature, hash_bytes, public
+            ):
+                raise InvalidTransactionSignatureException(
+                    "v8 ML-DSA transaction signature did not verify"
+                )
+            return
+
         is_hybrid = _pqc.is_hybrid_signature(self.transaction_signature)
         if require_pq is None:
             require_pq = False

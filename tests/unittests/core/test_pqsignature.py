@@ -101,3 +101,20 @@ def test_v8_transaction_level_pq_signature():
     assert not txn.verify_pq_transaction_signature("wrong-hash")
     other = pqcrypto.pq_keypair_from_seed(bytes(range(1, 33)))[1]
     assert not txn.verify_pq_transaction_signature("v8-hash", other.hex())
+
+
+def test_v8_verify_signature_uses_mldsa_path():
+    from yadacoin.core.chain import CHAIN
+    from yadacoin.core.transaction import Transaction
+
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes(range(32)))
+    txn = Transaction(
+        public_key=public_key.hex(),
+        inputs=[],
+        outputs=[],
+        version=CHAIN.MULTI_ROTATION_TXN_VERSION,
+    )
+    txn.sign_pq_transaction("verify-hash", private_key, public_key)
+    txn.verify_signature(None, "verify-hash")
+    with pytest.raises(Exception):
+        txn.verify_signature(None, "wrong-hash")
