@@ -47,6 +47,9 @@ class Consensus(object):
         self.special_target = special_target
         self.syncing = False
         self.last_network_search = 0
+        from yadacoin.core.tokenstate import TokenState
+
+        self.token_state = TokenState(self.mongo.async_db, self.app_log)
 
         if self.config.LatestBlock.block:
             self.latest_block = self.config.LatestBlock.block
@@ -795,6 +798,8 @@ class Consensus(object):
                 doomed_tags = await KeyEventLog.clear_output_tags_for_reorg(block.index)
             except Exception:
                 doomed_tags = []
+            if block.index >= CHAIN.TOKEN_OPERATIONS_FORK:
+                await self.token_state.reverse_from(block.index)
             await self.mongo.async_db.blocks.delete_many(
                 {"index": {"$gte": block.index}}
             )
@@ -844,6 +849,9 @@ class Consensus(object):
 
             if block.index >= CHAIN.CONTENT_TAKEDOWN_FORK:
                 await self._apply_content_takedowns(block)
+
+            if block.index >= CHAIN.TOKEN_OPERATIONS_FORK:
+                await self.token_state.apply_block(block)
 
             await self.config.LatestBlock.update_latest_block()
 

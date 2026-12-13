@@ -1,0 +1,102 @@
+import asyncio
+from types import SimpleNamespace
+
+from yadacoin.core import pqcrypto
+from yadacoin.core.pqaddress import encode_pq_address
+from yadacoin.core.tokenoperation import TokenOperation
+from yadacoin.core.tokenstate import TokenState
+
+
+class FakeCursor:
+    def __init__(self, documents):
+        self.documents = list(documents)
+
+    def sort(self, spec):
+        for key, direction in reversed(spec):
+            self.documents.sort(
+                key=lambda item: item.get(key) or 0, reverse=direction < 0
+            )
+        return self
+
+    async def to_list(self, length):
+        return self.documents
+
+
+class FakeCollection:
+    def __init__(self):
+        self.documents = []
+
+    async def find_one(self, query):
+        for document in self.documents:
+            if all(document.get(k) == v for k, v in query.items()):
+                return dict(document)
+        return None
+
+    async def replace_one(self, query, payload, upsert=False):
+        for index, document in enumerate(self.documents):
+            if all(document.get(k) == v for k, v in query.items()):
+                self.documents[index] = dict(payload)
+                return
+        self.documents.append(dict(payload))
+
+    async def insert_many(self, documents):
+        self.documents.extend(dict(document) for document in documents)
+
+    def find(self, query):
+        selected = []
+        for document in self.documents:
+            block_index = document.get("block_index", 0)
+            condition = query.get("block_index", {})
+            if isinstance(condition, dict) and "$gte" in condition:
+                if block_index >= condition["$gte"]:
+                    selected.append(dict(document))
+            elif all(document.get(k) == v for k, v in query.items()):
+                selected.append(dict(document))
+        return FakeCursor(selected)
+
+    async def delete_many(self, query):
+        condition = query.get("block_index", {})
+        if isinstance(condition, dict) and "$gte" in condition:
+            self.documents = [
+                document
+                for document in self.documents
+                if document.get("block_index", 0) < condition["$gte"]
+            ]
+
+
+class FakeDB:
+    def __init__(self):
+        self.token_state = FakeCollection()
+        self.token_events = FakeCollection()
+
+
+def make_block(private_key, public_key, address, index=627001):
+    transaction = SimpleNamespace(
+        public_key=public_key.hex(),
+        version=8,
+        hash="aa" * 32,
+        transaction_signature="sig",
+        relationship=TokenOperation(
+            "create",
+            name="State",
+            symbol="ST",
+            decimals=0,
+            max_supply="1000",
+            minter=address,
+        ),
+    )
+    return SimpleNamespace(index=index, transactions=[transaction])
+
+
+def test_token_state_apply_and_reverse():
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([9]) * 32)
+    address = encode_pq_address(public_key)
+    db = FakeDB()
+    state = TokenState(db)
+    block = make_block(private_key, public_key, address)
+    events = asyncio.run(state.apply_block(block))
+    assert len(events) == 1
+    assert state.ledger.get_token("aa" * 32)["issuer"] == address
+    asyncio.run(state.reverse_from(block.index))
+    assert state.ledger.get_token("aa" * 32) is None
+    assert db.token_events.documents == []
