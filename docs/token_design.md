@@ -7,6 +7,7 @@
   KEL inception, hard supply cap, batch/size limits, fee priority.
 - Tokens are generic; there is no bridge/wrapped token type. Bridge or wrapped
   assets are ordinary tokens whose trust model is external to the protocol.
+  Protocol-level escrow/bridge machinery is deferred and can be added later.
 - No mandatory verifier claims for token operations at launch.
 
 

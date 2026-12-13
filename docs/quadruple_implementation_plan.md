@@ -587,6 +587,8 @@ Resolved:
 - Tokens are generic: there is no bridge/wrapped token type. Anyone can create
   a token that represents a wrapped or bridge asset; the bridge trust model is
   external and off-protocol. The protocol does not validate or endorse bridges.
+  Protocol-level escrow/bridge machinery is deferred; add it later as a
+  separate feature if needed.
 - Token-claim coupling: no mandatory verifier claims for token operations at
   launch.
 - Verifier decisions are resolved by the verifier branch: one-hop delegation,
