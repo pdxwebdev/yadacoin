@@ -1,30 +1,37 @@
 {
   "id": "tokens-invalid-ops",
-  "title": "Invalid token operations leave the ledger untouched",
-  "description": "Overspend, over-allowance, mint cap, over-burn, non-canonical amounts and unknown ops must all fail without mutating balances or supply.",
+  "title": "Invalid token operations and permits leave the ledger untouched",
+  "description": "Overspend, permit replay, permit expiry, permit value cap, mint cap, over-burn, non-canonical amounts and unknown ops must fail without mutating balances or supply beyond the successful operations.",
   "features": ["tokens"],
+  "requires_mldsa": true,
   "tags": ["negative"],
   "config": {
-    "height": 640000,
-    "KEL_MULTI_ROTATION_FORK": 630000,
-    "TOKEN_OPERATIONS_FORK": 640000
+    "height": 627000,
+    "KEL_MULTI_ROTATION_FORK": 627000,
+    "TOKEN_OPERATIONS_FORK": 627000,
+    "PQ_COMMITMENT_FORK": 627000,
+    "PQ_SIGNATURE_FORK": 627000
   },
   "steps": [
     {"action": "identity.create", "id": "alice"},
     {"action": "identity.create", "id": "bob"},
+    {"action": "pq.keygen", "id": "pqowner", "seed": "token-invalid-owner"},
     {"action": "token.op", "actor": "alice", "op": "create", "name": "Cap", "symbol": "CAP", "decimals": 0, "max_supply": "1000", "minter": "$alice.address", "save_as": "token"},
-    {"action": "token.op", "actor": "alice", "op": "mint", "token_id": "$token", "to": "$alice.address", "amount": "1000"},
-    {"action": "token.op", "actor": "alice", "op": "transfer", "token_id": "$token", "transfers": [{"to": "$bob.address", "amount": "1001"}], "expect_error": "insufficient balance"},
-    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$alice.address", "expected": 1000},
-    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$bob.address", "expected": 0},
-    {"action": "token.op", "actor": "alice", "op": "approve", "token_id": "$token", "spender": "$bob.address", "value": "50"},
-    {"action": "token.op", "actor": "bob", "op": "transfer_from", "token_id": "$token", "owner": "$alice.address", "transfers": [{"to": "$bob.address", "amount": "51"}], "expect_error": "insufficient allowance"},
+    {"action": "token.op", "actor": "alice", "op": "mint", "token_id": "$token", "to": "$pqowner.address", "amount": "1000"},
+    {"action": "token.op", "actor": "bob", "op": "transfer", "token_id": "$token", "transfers": [{"to": "$alice.address", "amount": "1"}], "expect_error": "insufficient balance"},
+    {"action": "token.permit_transfer", "token_id": "$token", "owner_pq": "pqowner", "spender": "$bob.address", "value": "10", "nonce": 1, "transfers": [{"to": "$bob.address", "amount": "11"}], "expect_error": "permit value exceeded"},
+    {"action": "token.permit_transfer", "token_id": "$token", "owner_pq": "pqowner", "spender": "$bob.address", "value": "20", "nonce": 2, "transfers": [{"to": "$bob.address", "amount": "5"}]},
+    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$pqowner.address", "expected": 995},
+    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$bob.address", "expected": 5},
+    {"action": "token.permit_transfer", "token_id": "$token", "owner_pq": "pqowner", "spender": "$bob.address", "value": "20", "nonce": 2, "transfers": [{"to": "$bob.address", "amount": "5"}], "expect_error": "nonce"},
+    {"action": "token.permit_transfer", "token_id": "$token", "owner_pq": "pqowner", "spender": "$bob.address", "value": "20", "nonce": 3, "expires_at_block": 626999, "transfers": [{"to": "$bob.address", "amount": "5"}], "expect_error": "expired"},
     {"action": "token.op", "actor": "alice", "op": "mint", "token_id": "$token", "to": "$alice.address", "amount": "1", "expect_error": "mint exceeds max_supply"},
-    {"action": "token.op", "actor": "alice", "op": "burn", "token_id": "$token", "amount": "1001", "expect_error": "insufficient balance"},
-    {"action": "token.op", "actor": "alice", "op": "transfer", "token_id": "$token", "transfers": [{"to": "$bob.address", "amount": "-1"}], "expect_error": "canonical decimal string"},
+    {"action": "token.op", "actor": "bob", "op": "burn", "token_id": "$token", "amount": "10000", "expect_error": "insufficient balance"},
+    {"action": "token.op", "actor": "bob", "op": "transfer", "token_id": "$token", "transfers": [{"to": "$alice.address", "amount": "-1"}], "expect_error": "canonical decimal string"},
     {"action": "token.op", "actor": "alice", "op": "destroy", "token_id": "$token", "expect_error": "unknown token op"},
-    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$alice.address", "expected": 1000},
+    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$pqowner.address", "expected": 995},
+    {"action": "assert.token", "kind": "balance", "token_id": "$token", "account": "$bob.address", "expected": 5},
     {"action": "assert.token", "kind": "supply", "token_id": "$token", "expected": 1000},
-    {"action": "assert.token", "kind": "allowance", "token_id": "$token", "owner": "$alice.address", "spender": "$bob.address", "expected": 50}
+    {"action": "assert.token", "kind": "permit_nonce", "token_id": "$token", "account": "$pqowner.address", "expected": 2}
   ]
 }

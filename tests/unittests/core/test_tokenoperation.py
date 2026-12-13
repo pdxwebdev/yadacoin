@@ -60,9 +60,7 @@ def fresh_ledger():
 
 def minted_ledger(amount="500"):
     ledger = fresh_ledger()
-    mint = TokenOperation(
-        "mint", token_id=CREATE_TXN_ID, to=ADDR_ALICE, amount=amount
-    )
+    mint = TokenOperation("mint", token_id=CREATE_TXN_ID, to=ADDR_ALICE, amount=amount)
     ledger.apply(mint, ADDR_MINTER, block_index=2, txn_id=MINT_TXN_ID)
     return ledger
 
@@ -80,18 +78,7 @@ class TestTokenOperationParsing(unittest.TestCase):
                 token_id=CREATE_TXN_ID,
                 transfers=[{"to": ADDR_ALICE, "amount": "1"}],
             ),
-            TokenOperation(
-                "approve", token_id=CREATE_TXN_ID, spender=ADDR_BOB, value="7"
-            ),
-            TokenOperation(
-                "transfer_from",
-                token_id=CREATE_TXN_ID,
-                owner=ADDR_ALICE,
-                transfers=[{"to": ADDR_BOB, "amount": "3"}],
-            ),
-            TokenOperation(
-                "mint", token_id=CREATE_TXN_ID, to=ADDR_ALICE, amount="9"
-            ),
+            TokenOperation("mint", token_id=CREATE_TXN_ID, to=ADDR_ALICE, amount="9"),
             TokenOperation("burn", token_id=CREATE_TXN_ID, amount="9"),
             TokenOperation("pause", token_id=CREATE_TXN_ID),
             TokenOperation("unpause", token_id=CREATE_TXN_ID),
@@ -112,27 +99,29 @@ class TestTokenOperationParsing(unittest.TestCase):
 
     def test_to_string_stable_literal(self):
         op = TokenOperation(
-            "approve", token_id=CREATE_TXN_ID, spender=ADDR_BOB, value="100"
+            "transfer",
+            token_id=CREATE_TXN_ID,
+            transfers=[{"to": ADDR_BOB, "amount": "100"}],
         )
         self.assertEqual(op.to_string(), op.to_string())
-        self.assertIn("approve", op.to_string())
+        self.assertIn("transfer", op.to_string())
 
     def test_uint128_max_accepted(self):
         op = TokenOperation(
-            "approve",
+            "mint",
             token_id=CREATE_TXN_ID,
-            spender=ADDR_BOB,
-            value=str(MAX_UINT128),
+            to=ADDR_ALICE,
+            amount=str(MAX_UINT128),
         )
-        self.assertEqual(op.value, MAX_UINT128)
+        self.assertEqual(op.amount, MAX_UINT128)
 
     def test_amount_above_uint128_rejected(self):
         with self.assertRaises(TokenOperationException):
             TokenOperation(
-                "approve",
+                "mint",
                 token_id=CREATE_TXN_ID,
-                spender=ADDR_BOB,
-                value=str(MAX_UINT128 + 1),
+                to=ADDR_ALICE,
+                amount=str(MAX_UINT128 + 1),
             )
 
     def test_invalid_amounts_rejected(self):
@@ -142,10 +131,10 @@ class TestTokenOperationParsing(unittest.TestCase):
                 TokenOperationException, msg=f"amount {bad_amount!r}"
             ):
                 TokenOperation(
-                    "approve",
+                    "mint",
                     token_id=CREATE_TXN_ID,
-                    spender=ADDR_BOB,
-                    value=bad_amount,
+                    to=ADDR_ALICE,
+                    amount=bad_amount,
                 )
 
     def test_non_string_amounts_rejected(self):
@@ -154,10 +143,10 @@ class TestTokenOperationParsing(unittest.TestCase):
                 TokenOperationException, msg=f"amount {bad_amount!r}"
             ):
                 TokenOperation(
-                    "approve",
+                    "mint",
                     token_id=CREATE_TXN_ID,
-                    spender=ADDR_BOB,
-                    value=bad_amount,
+                    to=ADDR_ALICE,
+                    amount=bad_amount,
                 )
 
     def test_unknown_op_rejected(self):
@@ -169,10 +158,9 @@ class TestTokenOperationParsing(unittest.TestCase):
     def test_unknown_fields_rejected(self):
         with self.assertRaises(TokenOperationException):
             TokenOperation(
-                "approve",
+                "transfer",
                 token_id=CREATE_TXN_ID,
-                spender=ADDR_BOB,
-                value="1",
+                transfers=[{"to": ADDR_BOB, "amount": "1"}],
                 bogus="x",
             )
         with self.assertRaises(TokenOperationException):
@@ -200,9 +188,7 @@ class TestTokenOperationParsing(unittest.TestCase):
 
     def test_token_id_must_be_64_lowercase_hex(self):
         for bad in ("AB" * 32, "zz" * 32, "ab" * 31, "", 123):
-            with self.assertRaises(
-                TokenOperationException, msg=f"token_id {bad!r}"
-            ):
+            with self.assertRaises(TokenOperationException, msg=f"token_id {bad!r}"):
                 TokenOperation("pause", token_id=bad)
 
     def test_transfer_cap_enforced(self):
@@ -210,15 +196,11 @@ class TestTokenOperationParsing(unittest.TestCase):
             {"to": ADDR_ALICE, "amount": "1"}
             for _ in range(MAX_TOKEN_TRANSFERS_PER_ENTRY)
         ]
-        op = TokenOperation(
-            "transfer", token_id=CREATE_TXN_ID, transfers=transfers
-        )
+        op = TokenOperation("transfer", token_id=CREATE_TXN_ID, transfers=transfers)
         self.assertEqual(len(op.transfers), MAX_TOKEN_TRANSFERS_PER_ENTRY)
         transfers.append({"to": ADDR_BOB, "amount": "1"})
         with self.assertRaises(TokenOperationException):
-            TokenOperation(
-                "transfer", token_id=CREATE_TXN_ID, transfers=transfers
-            )
+            TokenOperation("transfer", token_id=CREATE_TXN_ID, transfers=transfers)
 
     def test_create_validation(self):
         with self.assertRaises(TokenOperationException):
@@ -253,9 +235,7 @@ class TestTokenOperationParsing(unittest.TestCase):
             TokenOperation.from_relationship({"other": {}})
         with self.assertRaises(TokenOperationException):
             TokenOperation.from_relationship("not a dict")
-        op = TokenOperation.from_relationship(
-            {"token": make_create().to_dict()}
-        )
+        op = TokenOperation.from_relationship({"token": make_create().to_dict()})
         self.assertIsInstance(op, TokenOperation)
 
     def test_validate_structure_round_trip(self):
@@ -291,9 +271,7 @@ class TestTokenLedger(unittest.TestCase):
 
     def test_mint_requires_minter(self):
         ledger = fresh_ledger()
-        op = TokenOperation(
-            "mint", token_id=CREATE_TXN_ID, to=ADDR_ALICE, amount="10"
-        )
+        op = TokenOperation("mint", token_id=CREATE_TXN_ID, to=ADDR_ALICE, amount="10")
         with self.assertRaises(TokenOperationException):
             ledger.apply(op, ADDR_ALICE, block_index=2, txn_id=MINT_TXN_ID)
 
@@ -345,75 +323,6 @@ class TestTokenLedger(unittest.TestCase):
         self.assertEqual(ledger.balance_of(CREATE_TXN_ID, ADDR_ALICE), 100)
         self.assertEqual(ledger.balance_of(CREATE_TXN_ID, ADDR_BOB), 0)
 
-    def test_approve_and_transfer_from(self):
-        ledger = minted_ledger("500")
-        approve = TokenOperation(
-            "approve", token_id=CREATE_TXN_ID, spender=ADDR_BOB, value="200"
-        )
-        ledger.apply(approve, ADDR_ALICE, block_index=3, txn_id=CLAIM_TXN_ID)
-        self.assertEqual(ledger.allowance_of(CREATE_TXN_ID, ADDR_ALICE, ADDR_BOB), 200)
-        xfer = TokenOperation(
-            "transfer_from",
-            token_id=CREATE_TXN_ID,
-            owner=ADDR_ALICE,
-            transfers=[{"to": ADDR_CAROL, "amount": "75"}],
-        )
-        ledger.apply(xfer, ADDR_BOB, block_index=4, txn_id="ff" * 32)
-        self.assertEqual(ledger.balance_of(CREATE_TXN_ID, ADDR_CAROL), 75)
-        self.assertEqual(ledger.allowance_of(CREATE_TXN_ID, ADDR_ALICE, ADDR_BOB), 125)
-
-    def test_uint128_max_allowance_not_decremented(self):
-        ledger = minted_ledger("500")
-        approve = TokenOperation(
-            "approve",
-            token_id=CREATE_TXN_ID,
-            spender=ADDR_BOB,
-            value=str(MAX_UINT128),
-        )
-        ledger.apply(approve, ADDR_ALICE, block_index=3, txn_id=CLAIM_TXN_ID)
-        xfer = TokenOperation(
-            "transfer_from",
-            token_id=CREATE_TXN_ID,
-            owner=ADDR_ALICE,
-            transfers=[{"to": ADDR_CAROL, "amount": "123"}],
-        )
-        ledger.apply(xfer, ADDR_BOB, block_index=4, txn_id="ff" * 32)
-        self.assertEqual(
-            ledger.allowance_of(CREATE_TXN_ID, ADDR_ALICE, ADDR_BOB), MAX_UINT128
-        )
-
-    def test_transfer_from_overspend_allowance_rejected(self):
-        ledger = minted_ledger("500")
-        approve = TokenOperation(
-            "approve", token_id=CREATE_TXN_ID, spender=ADDR_BOB, value="10"
-        )
-        ledger.apply(approve, ADDR_ALICE, block_index=3, txn_id=CLAIM_TXN_ID)
-        xfer = TokenOperation(
-            "transfer_from",
-            token_id=CREATE_TXN_ID,
-            owner=ADDR_ALICE,
-            transfers=[{"to": ADDR_CAROL, "amount": "11"}],
-        )
-        with self.assertRaises(TokenOperationException):
-            ledger.apply(xfer, ADDR_BOB, block_index=4, txn_id="ff" * 32)
-        self.assertEqual(ledger.balance_of(CREATE_TXN_ID, ADDR_CAROL), 0)
-        self.assertEqual(ledger.allowance_of(CREATE_TXN_ID, ADDR_ALICE, ADDR_BOB), 10)
-
-    def test_transfer_from_owner_overspend_rejected(self):
-        ledger = minted_ledger("50")
-        approve = TokenOperation(
-            "approve", token_id=CREATE_TXN_ID, spender=ADDR_BOB, value="1000"
-        )
-        ledger.apply(approve, ADDR_ALICE, block_index=3, txn_id=CLAIM_TXN_ID)
-        xfer = TokenOperation(
-            "transfer_from",
-            token_id=CREATE_TXN_ID,
-            owner=ADDR_ALICE,
-            transfers=[{"to": ADDR_CAROL, "amount": "51"}],
-        )
-        with self.assertRaises(TokenOperationException):
-            ledger.apply(xfer, ADDR_BOB, block_index=4, txn_id="ff" * 32)
-
     def test_burn_reduces_balance_and_supply(self):
         ledger = minted_ledger("500")
         burn = TokenOperation("burn", token_id=CREATE_TXN_ID, amount="200")
@@ -427,7 +336,7 @@ class TestTokenLedger(unittest.TestCase):
         with self.assertRaises(TokenOperationException):
             ledger.apply(burn, ADDR_ALICE, block_index=3, txn_id=CLAIM_TXN_ID)
 
-    def test_pause_blocks_value_ops_but_not_approve(self):
+    def test_pause_blocks_value_ops(self):
         ledger = minted_ledger("500")
         pause = TokenOperation("pause", token_id=CREATE_TXN_ID)
         ledger.apply(pause, ADDR_ISSUER, block_index=3, txn_id=CLAIM_TXN_ID)
@@ -437,27 +346,12 @@ class TestTokenLedger(unittest.TestCase):
                 token_id=CREATE_TXN_ID,
                 transfers=[{"to": ADDR_BOB, "amount": "1"}],
             ),
-            TokenOperation(
-                "mint", token_id=CREATE_TXN_ID, to=ADDR_ALICE, amount="1"
-            ),
+            TokenOperation("mint", token_id=CREATE_TXN_ID, to=ADDR_ALICE, amount="1"),
             TokenOperation("burn", token_id=CREATE_TXN_ID, amount="1"),
         ):
             actor = ADDR_MINTER if op.op == "mint" else ADDR_ALICE
             with self.assertRaises(TokenOperationException):
                 ledger.apply(op, actor, block_index=4, txn_id="ff" * 32)
-        approve = TokenOperation(
-            "approve", token_id=CREATE_TXN_ID, spender=ADDR_BOB, value="5"
-        )
-        ledger.apply(approve, ADDR_ALICE, block_index=4, txn_id="ff" * 32)
-        self.assertEqual(ledger.allowance_of(CREATE_TXN_ID, ADDR_ALICE, ADDR_BOB), 5)
-        xfer_from = TokenOperation(
-            "transfer_from",
-            token_id=CREATE_TXN_ID,
-            owner=ADDR_ALICE,
-            transfers=[{"to": ADDR_CAROL, "amount": "1"}],
-        )
-        with self.assertRaises(TokenOperationException):
-            ledger.apply(xfer_from, ADDR_BOB, block_index=4, txn_id="aa" * 32)
 
     def test_unpause_restores_operations(self):
         ledger = minted_ledger("500")
@@ -526,16 +420,7 @@ class TestTokenLedger(unittest.TestCase):
 
     def test_reverse_restores_exact_state(self):
         ledger = minted_ledger("500")
-        ledger.apply(
-            TokenOperation(
-                "approve", token_id=CREATE_TXN_ID, spender=ADDR_BOB, value="100"
-            ),
-            ADDR_ALICE,
-            block_index=3,
-            txn_id=CLAIM_TXN_ID,
-        )
         snapshot_balances = copy.deepcopy(ledger.balances)
-        snapshot_allowances = copy.deepcopy(ledger.allowances)
         snapshot_tokens = copy.deepcopy(ledger.tokens)
 
         transfer = TokenOperation(
@@ -543,15 +428,12 @@ class TestTokenLedger(unittest.TestCase):
             token_id=CREATE_TXN_ID,
             transfers=[{"to": ADDR_BOB, "amount": "120"}],
         )
-        events = ledger.apply(
-            transfer, ADDR_ALICE, block_index=4, txn_id="dd" * 32
-        )
+        events = ledger.apply(transfer, ADDR_ALICE, block_index=4, txn_id="dd" * 32)
         burn = TokenOperation("burn", token_id=CREATE_TXN_ID, amount="20")
         events += ledger.apply(burn, ADDR_ALICE, block_index=5, txn_id="cc" * 32)
         ledger.reverse(events)
 
         self.assertEqual(ledger.balances, snapshot_balances)
-        self.assertEqual(ledger.allowances, snapshot_allowances)
         self.assertEqual(ledger.tokens, snapshot_tokens)
 
     def test_reverse_create_removes_token(self):
@@ -562,7 +444,7 @@ class TestTokenLedger(unittest.TestCase):
         ledger.reverse(events)
         self.assertIsNone(ledger.get_token(CREATE_TXN_ID))
         self.assertEqual(ledger.balances, {})
-        self.assertEqual(ledger.allowances, {})
+        self.assertEqual(ledger.permit_nonces, {})
 
     def test_reverse_full_lifecycle(self):
         ledger = TokenLedger()
@@ -580,10 +462,9 @@ class TestTokenLedger(unittest.TestCase):
         )
         events += ledger.apply(
             TokenOperation(
-                "approve",
+                "transfer",
                 token_id=CREATE_TXN_ID,
-                spender=ADDR_BOB,
-                value=str(MAX_UINT128),
+                transfers=[{"to": ADDR_BOB, "amount": "10"}],
             ),
             ADDR_ALICE,
             block_index=3,
@@ -592,7 +473,7 @@ class TestTokenLedger(unittest.TestCase):
         ledger.reverse(events)
         self.assertEqual(ledger.tokens, {})
         self.assertEqual(ledger.balances, {})
-        self.assertEqual(ledger.allowances, {})
+        self.assertEqual(ledger.permit_nonces, {})
 
 
 class TestTokenOperationTransactionWiring(AsyncTestCase):
@@ -634,5 +515,5 @@ class TestTokenOperationTransactionWiring(AsyncTestCase):
         self.assertIn("check_token_ops", params)
         self.assertIs(params["check_token_ops"].default, False)
 
-    def test_token_operations_fork_is_far_future_sentinel(self):
-        self.assertEqual(CHAIN.TOKEN_OPERATIONS_FORK, 10**9)
+    def test_token_operations_fork_activates_at_627000(self):
+        self.assertEqual(CHAIN.TOKEN_OPERATIONS_FORK, 627000)

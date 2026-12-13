@@ -348,6 +348,48 @@ def token_op(ctx, step):
     }
 
 
+@action("token.permit_transfer")
+def token_permit_transfer(ctx, step):
+    _ensure_config()
+    step = ctx.resolve(step)
+    from yadacoin.core.pqsignature import PQSignatureProof
+    from yadacoin.core.tokenoperation import TokenPermit
+
+    token_id = step["token_id"]
+    owner_pq = ctx.pq[step["owner_pq"]]
+    permit = TokenPermit(
+        token_id=token_id,
+        owner=owner_pq["address"],
+        spender=step["spender"],
+        value=step["value"],
+        nonce=int(step["nonce"]),
+        expires_at_block=int(step.get("expires_at_block", ctx.height + 1000)),
+    )
+    proof = PQSignatureProof.sign(
+        permit.signing_bytes(), owner_pq["private_key"], owner_pq["public"]
+    )
+    op = _token_operation_class()(
+        "transfer_with_permit",
+        token_id=token_id,
+        owner=owner_pq["address"],
+        transfers=step["transfers"],
+        permit=permit.to_dict(),
+        proof=proof.to_dict(),
+    )
+    op.validate_structure()
+    txn_id = step.get("txn_id") or ctx.next_txn_id("permit_transfer")
+    events = ctx.ledger.apply(
+        op, step["spender"], block_index=ctx.height, txn_id=txn_id
+    )
+    ctx.token_events.extend(events)
+    return {
+        "token_id": token_id,
+        "op": "transfer_with_permit",
+        "events": len(events),
+        "nonce": permit.nonce,
+    }
+
+
 @action("assert.token")
 def assert_token(ctx, step):
     step = ctx.resolve(step)
@@ -359,8 +401,8 @@ def assert_token(ctx, step):
     elif kind == "supply":
         actual = ctx.ledger.total_supply(token_id)
         expected = int(step["expected"])
-    elif kind == "allowance":
-        actual = ctx.ledger.allowance_of(token_id, step["owner"], step["spender"])
+    elif kind == "permit_nonce":
+        actual = ctx.ledger.permit_nonces.get(token_id, {}).get(step["account"], 0)
         expected = int(step["expected"])
     elif kind == "exists":
         actual = ctx.ledger.token_exists(token_id)
@@ -803,12 +845,18 @@ def pq_keygen(ctx, step):
     private_key, public_key = pqcrypto.pq_keypair_from_material(
         str(step.get("seed", name)), str(step.get("second_factor", ""))
     )
+    from yadacoin.core.pqaddress import encode_pq_address
+
     ctx.pq[name] = {
         "private_key": private_key,
         "public": public_key,
         "public_hex": public_key.hex(),
+        "address": encode_pq_address(public_key),
     }
-    return {"public_hex_length": len(public_key.hex())}
+    return {
+        "public_hex_length": len(public_key.hex()),
+        "address": ctx.pq[name]["address"],
+    }
 
 
 @action("pq.sign")
@@ -879,8 +927,10 @@ def fork_assert_order(ctx, step):
     values = {name: _fork_value(name) for name in FORK_KEYS}
     pair_dormant = values["KEL_ROTATION_PAIR_REMOVAL_FORK"] >= 10**9
     ordered = (
-        values["KEL_MULTI_ROTATION_FORK"] <= values["TOKEN_OPERATIONS_FORK"]
-        <= values["PQ_COMMITMENT_FORK"] <= values["PQ_SIGNATURE_FORK"]
+        values["KEL_MULTI_ROTATION_FORK"]
+        <= values["TOKEN_OPERATIONS_FORK"]
+        <= values["PQ_COMMITMENT_FORK"]
+        <= values["PQ_SIGNATURE_FORK"]
     )
     if not pair_dormant:
         ordered = ordered and (

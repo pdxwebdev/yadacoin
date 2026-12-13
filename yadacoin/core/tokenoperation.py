@@ -50,17 +50,13 @@ def _parse_amount(value, field):
 
 def _parse_token_id(value, field="token_id"):
     if not isinstance(value, str) or not _TOKEN_ID_RE.fullmatch(value):
-        raise TokenOperationException(
-            f"{field} must be 64 lowercase hex characters"
-        )
+        raise TokenOperationException(f"{field} must be 64 lowercase hex characters")
     return value
 
 
 def _validate_txn_id(value, field="txn_id"):
     if not isinstance(value, str) or not _TOKEN_ID_RE.fullmatch(value):
-        raise TokenOperationException(
-            f"{field} must be 64 lowercase hex characters"
-        )
+        raise TokenOperationException(f"{field} must be 64 lowercase hex characters")
     return value
 
 
@@ -153,10 +149,101 @@ def _lp(value):
     return f"{len(b)}:{b.decode('utf-8')}"
 
 
-_CREATE_FIELDS = frozenset({"name", "symbol", "decimals", "max_supply", "minter", "paused"})
+TOKEN_PERMIT_DOMAIN = "yadacoin/token-permit/v1"
+
+
+def _parse_positive_int(value, field):
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise TokenOperationException(f"{field} must be a positive integer")
+    return value
+
+
+class TokenPermit:
+    """Owner-signed authorization for a spender to move token value once."""
+
+    def __init__(
+        self,
+        *,
+        token_id,
+        owner,
+        spender,
+        value,
+        nonce,
+        expires_at_block,
+        version=1,
+        domain=TOKEN_PERMIT_DOMAIN,
+    ):
+        if version != 1:
+            raise TokenOperationException("unsupported token permit version")
+        if domain != TOKEN_PERMIT_DOMAIN:
+            raise TokenOperationException("invalid token permit domain")
+        self.version = version
+        self.domain = domain
+        self.token_id = _parse_token_id(token_id)
+        self.owner = _require_address(owner, "permit.owner")
+        self.spender = _require_address(spender, "permit.spender")
+        self.value = _parse_amount(value, "permit.value")
+        self.nonce = _parse_positive_int(nonce, "permit.nonce")
+        self.expires_at_block = _parse_positive_int(
+            expires_at_block, "permit.expires_at_block"
+        )
+
+    def to_dict(self):
+        return {
+            "version": self.version,
+            "domain": self.domain,
+            "token_id": self.token_id,
+            "owner": self.owner,
+            "spender": self.spender,
+            "value": str(self.value),
+            "nonce": self.nonce,
+            "expires_at_block": self.expires_at_block,
+        }
+
+    @classmethod
+    def from_dict(cls, data):
+        if isinstance(data, cls):
+            return data
+        if not isinstance(data, dict):
+            raise TokenOperationException("permit must be a dict")
+        return cls(**data)
+
+    def _preimage_fields(self):
+        return [
+            ("version", str(self.version)),
+            ("domain", self.domain),
+            ("token_id", self.token_id),
+            ("owner", self.owner),
+            ("spender", self.spender),
+            ("value", str(self.value)),
+            ("nonce", str(self.nonce)),
+            ("expires_at_block", str(self.expires_at_block)),
+        ]
+
+    def to_string(self):
+        return "permit|" + "|".join(
+            f"{_lp(k)}={_lp(v)}" for k, v in self._preimage_fields()
+        )
+
+    def signing_bytes(self):
+        return self.to_string().encode("utf-8")
+
+    def __eq__(self, other):
+        if not isinstance(other, TokenPermit):
+            return NotImplemented
+        return self.to_dict() == other.to_dict()
+
+    def __hash__(self):
+        return hash(self.to_string())
+
+
+_CREATE_FIELDS = frozenset(
+    {"name", "symbol", "decimals", "max_supply", "minter", "paused"}
+)
 _TRANSFER_FIELDS = frozenset({"token_id", "transfers"})
-_APPROVE_FIELDS = frozenset({"token_id", "spender", "value"})
-_TRANSFER_FROM_FIELDS = frozenset({"token_id", "owner", "transfers"})
+_PERMIT_TRANSFER_FIELDS = frozenset(
+    {"token_id", "owner", "transfers", "permit", "proof"}
+)
 _MINT_FIELDS = frozenset({"token_id", "to", "amount"})
 _BURN_FIELDS = frozenset({"token_id", "amount"})
 _TOKEN_ID_FIELDS = frozenset({"token_id"})
@@ -164,8 +251,7 @@ _TOKEN_ID_FIELDS = frozenset({"token_id"})
 _ALLOWED_FIELDS = {
     "create": _CREATE_FIELDS,
     "transfer": _TRANSFER_FIELDS,
-    "approve": _APPROVE_FIELDS,
-    "transfer_from": _TRANSFER_FROM_FIELDS,
+    "transfer_with_permit": _PERMIT_TRANSFER_FIELDS,
     "mint": _MINT_FIELDS,
     "burn": _BURN_FIELDS,
     "pause": _TOKEN_ID_FIELDS,
@@ -175,8 +261,9 @@ _ALLOWED_FIELDS = {
 _REQUIRED_FIELDS = {
     "create": frozenset({"name", "symbol", "decimals"}),
     "transfer": frozenset({"token_id", "transfers"}),
-    "approve": frozenset({"token_id", "spender", "value"}),
-    "transfer_from": frozenset({"token_id", "owner", "transfers"}),
+    "transfer_with_permit": frozenset(
+        {"token_id", "owner", "transfers", "permit", "proof"}
+    ),
     "mint": frozenset({"token_id", "to", "amount"}),
     "burn": frozenset({"token_id", "amount"}),
     "pause": frozenset({"token_id"}),
@@ -190,8 +277,7 @@ class TokenOperation:
         {
             "create",
             "transfer",
-            "approve",
-            "transfer_from",
+            "transfer_with_permit",
             "mint",
             "burn",
             "pause",
@@ -232,15 +318,20 @@ class TokenOperation:
         self.token_id = _parse_token_id(kwargs["token_id"])
         self.transfers = _parse_transfers(kwargs["transfers"], "transfers")
 
-    def _init_approve(self, kwargs):
-        self.token_id = _parse_token_id(kwargs["token_id"])
-        self.spender = _require_address(kwargs["spender"], "spender")
-        self.value = _parse_amount(kwargs["value"], "value")
-
-    def _init_transfer_from(self, kwargs):
+    def _init_transfer_with_permit(self, kwargs):
         self.token_id = _parse_token_id(kwargs["token_id"])
         self.owner = _require_address(kwargs["owner"], "owner")
         self.transfers = _parse_transfers(kwargs["transfers"], "transfers")
+        self.permit = TokenPermit.from_dict(kwargs["permit"])
+        from yadacoin.core.pqsignature import PQSignatureProof
+
+        self.proof = PQSignatureProof.from_dict(kwargs["proof"])
+        if self.permit.token_id != self.token_id:
+            raise TokenOperationException("permit token_id does not match")
+        if self.permit.owner != self.owner:
+            raise TokenOperationException("permit owner does not match")
+        if not self.proof.verify(self.permit.signing_bytes(), self.owner):
+            raise TokenOperationException("invalid token permit proof")
 
     def _init_mint(self, kwargs):
         self.token_id = _parse_token_id(kwargs["token_id"])
@@ -298,21 +389,16 @@ class TokenOperation:
                     {"to": t["to"], "amount": str(t["amount"])} for t in self.transfers
                 ],
             }
-        if self.op == "approve":
+        if self.op == "transfer_with_permit":
             return {
-                "op": "approve",
-                "token_id": self.token_id,
-                "spender": self.spender,
-                "value": str(self.value),
-            }
-        if self.op == "transfer_from":
-            return {
-                "op": "transfer_from",
+                "op": "transfer_with_permit",
                 "token_id": self.token_id,
                 "owner": self.owner,
                 "transfers": [
                     {"to": t["to"], "amount": str(t["amount"])} for t in self.transfers
                 ],
+                "permit": self.permit.to_dict(),
+                "proof": self.proof.to_dict(),
             }
         if self.op == "mint":
             return {
@@ -342,17 +428,21 @@ class TokenOperation:
             fields.append(("paused", "1" if self.paused else "0"))
             return fields
         fields.append(("token_id", self.token_id))
-        if self.op in ("transfer", "transfer_from"):
-            if self.op == "transfer_from":
-                fields.append(("owner", self.owner))
+        if self.op == "transfer":
             fields.append(("transfers", str(len(self.transfers))))
             for t in self.transfers:
                 fields.append(("to", t["to"]))
                 fields.append(("amount", str(t["amount"])))
             return fields
-        if self.op == "approve":
-            fields.append(("spender", self.spender))
-            fields.append(("value", str(self.value)))
+        if self.op == "transfer_with_permit":
+            fields.append(("owner", self.owner))
+            fields.append(("transfers", str(len(self.transfers))))
+            for t in self.transfers:
+                fields.append(("to", t["to"]))
+                fields.append(("amount", str(t["amount"])))
+            fields.append(("permit", self.permit.to_string()))
+            fields.append(("permit_public_key", self.proof.public_key))
+            fields.append(("permit_signature", self.proof.signature))
             return fields
         if self.op == "mint":
             fields.append(("to", self.to))
@@ -401,10 +491,9 @@ class TokenEvent:
         account=None,
         delta_balance=0,
         prev_balance=None,
-        owner=None,
-        spender=None,
-        delta_allowance=0,
-        prev_allowance=None,
+        permit_owner=None,
+        permit_nonce=None,
+        prev_permit_nonce=None,
         delta_supply=0,
         prev_supply=None,
         created_token=None,
@@ -419,10 +508,9 @@ class TokenEvent:
         self.account = account
         self.delta_balance = delta_balance
         self.prev_balance = prev_balance
-        self.owner = owner
-        self.spender = spender
-        self.delta_allowance = delta_allowance
-        self.prev_allowance = prev_allowance
+        self.permit_owner = permit_owner
+        self.permit_nonce = permit_nonce
+        self.prev_permit_nonce = prev_permit_nonce
         self.delta_supply = delta_supply
         self.prev_supply = prev_supply
         self.created_token = created_token
@@ -439,10 +527,9 @@ class TokenEvent:
             "account": self.account,
             "delta_balance": self.delta_balance,
             "prev_balance": self.prev_balance,
-            "owner": self.owner,
-            "spender": self.spender,
-            "delta_allowance": self.delta_allowance,
-            "prev_allowance": self.prev_allowance,
+            "permit_owner": self.permit_owner,
+            "permit_nonce": self.permit_nonce,
+            "prev_permit_nonce": self.prev_permit_nonce,
             "delta_supply": self.delta_supply,
             "prev_supply": self.prev_supply,
             "created_token": self.created_token,
@@ -454,8 +541,8 @@ class TokenEvent:
         return (
             f"TokenEvent(seq={self.seq}, op={self.op!r}, token_id={self.token_id!r}, "
             f"txn_id={self.txn_id!r}, account={self.account!r}, "
-            f"delta_balance={self.delta_balance}, delta_allowance={self.delta_allowance}, "
-            f"delta_supply={self.delta_supply})"
+            f"delta_balance={self.delta_balance}, delta_supply={self.delta_supply}, "
+            f"permit_owner={self.permit_owner!r}, permit_nonce={self.permit_nonce!r})"
         )
 
 
@@ -463,9 +550,9 @@ class TokenLedger:
     """Pure in-memory token ledger.
 
     State lives in three dicts:
-      tokens:     token_id -> token row dict
-      balances:   token_id -> account -> int balance (zero entries are removed)
-      allowances: token_id -> owner -> spender -> int allowance (zero entries are removed)
+      tokens:        token_id -> token row dict
+      balances:      token_id -> account -> int balance (zero entries are removed)
+      permit_nonces: token_id -> owner -> last used permit nonce
 
     apply() validates fully before mutating, so a failed op leaves state untouched.
     reverse() undoes a list of events (typically one apply() call's worth) in
@@ -475,7 +562,7 @@ class TokenLedger:
     def __init__(self):
         self.tokens = {}
         self.balances = {}
-        self.allowances = {}
+        self.permit_nonces = {}
 
     def token_exists(self, token_id):
         return token_id in self.tokens
@@ -486,9 +573,6 @@ class TokenLedger:
 
     def balance_of(self, token_id, account):
         return self.balances.get(token_id, {}).get(account, 0)
-
-    def allowance_of(self, token_id, owner, spender):
-        return self.allowances.get(token_id, {}).get(owner, {}).get(spender, 0)
 
     def total_supply(self, token_id):
         token = self.tokens.get(token_id)
@@ -527,13 +611,9 @@ class TokenLedger:
         for token_id in list(self.balances):
             if not self.balances[token_id]:
                 del self.balances[token_id]
-        for token_id in list(self.allowances):
-            owners = self.allowances[token_id]
-            for owner in list(owners):
-                if not owners[owner]:
-                    del owners[owner]
-            if not owners:
-                del self.allowances[token_id]
+        for token_id in list(self.permit_nonces):
+            if not self.permit_nonces[token_id]:
+                del self.permit_nonces[token_id]
 
     def _reverse_event(self, event):
         token_id = event.token_id
@@ -546,20 +626,18 @@ class TokenLedger:
                 if balances:
                     balances.pop(event.account, None)
             else:
-                self.balances.setdefault(token_id, {})[event.account] = (
-                    event.prev_balance
-                )
-        if event.owner is not None:
-            allowances = self.allowances.get(token_id)
-            if event.prev_allowance is None:
-                if allowances:
-                    spenders = allowances.get(event.owner)
-                    if spenders:
-                        spenders.pop(event.spender, None)
+                self.balances.setdefault(token_id, {})[
+                    event.account
+                ] = event.prev_balance
+        if event.permit_owner is not None:
+            nonces = self.permit_nonces.get(token_id)
+            if event.prev_permit_nonce is None:
+                if nonces:
+                    nonces.pop(event.permit_owner, None)
             else:
-                self.allowances.setdefault(token_id, {}).setdefault(
-                    event.owner, {}
-                )[event.spender] = event.prev_allowance
+                self.permit_nonces.setdefault(token_id, {})[
+                    event.permit_owner
+                ] = event.prev_permit_nonce
         if event.prev_supply is not None:
             token = self.tokens.get(token_id)
             if token is not None:
@@ -594,36 +672,6 @@ class TokenLedger:
                 account=account,
                 delta_balance=delta,
                 prev_balance=prev,
-            )
-        )
-
-    def _delta_allowance(
-        self, events, op, token_id, txn_id, block_index, owner, spender, new_value
-    ):
-        allowances = self.allowances.setdefault(token_id, {})
-        owner_map = allowances.get(owner)
-        prev = owner_map.get(spender) if owner_map else None
-        prev_value = prev if prev is not None else 0
-        if new_value == 0:
-            if owner_map is not None:
-                owner_map.pop(spender, None)
-                if not owner_map:
-                    allowances.pop(owner, None)
-            if not allowances:
-                self.allowances.pop(token_id, None)
-        else:
-            allowances.setdefault(owner, {})[spender] = new_value
-        events.append(
-            TokenEvent(
-                seq=0,
-                op=op,
-                token_id=token_id,
-                txn_id=txn_id,
-                block_index=block_index,
-                owner=owner,
-                spender=spender,
-                delta_allowance=new_value - prev_value,
-                prev_allowance=prev,
             )
         )
 
@@ -683,69 +731,65 @@ class TokenLedger:
             )
         return events
 
-    def _apply_approve(self, op, actor, block_index, txn_id):
-        self._get_token(op.token_id)
-        events = []
-        self._delta_allowance(
-            events,
-            "approve",
-            op.token_id,
-            txn_id,
-            block_index,
-            actor,
-            op.spender,
-            op.value,
-        )
-        return events
+    def _last_permit_nonce(self, token_id, owner):
+        return self.permit_nonces.get(token_id, {}).get(owner)
 
-    def _apply_transfer_from(self, op, actor, block_index, txn_id):
+    def _apply_transfer_with_permit(self, op, actor, block_index, txn_id):
         token = self._get_token(op.token_id)
         self._require_active(token)
-        total = sum(t["amount"] for t in op.transfers)
-        if self.balance_of(op.token_id, op.owner) < total:
+        permit = op.permit
+        if actor != permit.spender:
             raise TokenOperationException(
-                f"insufficient balance for {op.owner} on token {op.token_id}"
+                "permit spender does not match transaction actor"
             )
-        allowance = self.allowance_of(op.token_id, op.owner, actor)
-        decrement = allowance != MAX_UINT128
-        if decrement and allowance < total:
+        if block_index > permit.expires_at_block:
+            raise TokenOperationException("token permit has expired")
+        last_nonce = self._last_permit_nonce(op.token_id, permit.owner)
+        if last_nonce is not None and permit.nonce <= last_nonce:
+            raise TokenOperationException("token permit nonce has already been used")
+        total = sum(t["amount"] for t in op.transfers)
+        if total > permit.value:
+            raise TokenOperationException("token permit value exceeded")
+        if self.balance_of(op.token_id, permit.owner) < total:
             raise TokenOperationException(
-                f"insufficient allowance for {actor} on token {op.token_id}"
+                f"insufficient balance for {permit.owner} on token {op.token_id}"
             )
         events = []
         if total > 0:
             self._delta_balance(
                 events,
-                "transfer_from",
+                "transfer_with_permit",
                 op.token_id,
                 txn_id,
                 block_index,
-                op.owner,
+                permit.owner,
                 -total,
             )
-        for t in op.transfers:
-            if t["amount"] == 0:
+        for transfer in op.transfers:
+            if transfer["amount"] == 0:
                 continue
             self._delta_balance(
                 events,
-                "transfer_from",
+                "transfer_with_permit",
                 op.token_id,
                 txn_id,
                 block_index,
-                t["to"],
-                t["amount"],
+                transfer["to"],
+                transfer["amount"],
             )
-        if decrement:
-            self._delta_allowance(
-                events,
-                "transfer_from",
-                op.token_id,
-                txn_id,
-                block_index,
-                op.owner,
-                actor,
-                allowance - total,
+        self.permit_nonces.setdefault(op.token_id, {})[permit.owner] = permit.nonce
+        events.append(
+            TokenEvent(
+                seq=0,
+                op="permit",
+                token_id=op.token_id,
+                txn_id=txn_id,
+                block_index=block_index,
+                permit_owner=permit.owner,
+                permit_nonce=permit.nonce,
+                prev_permit_nonce=last_nonce,
             )
+        )
         return events
 
     def _apply_mint(self, op, actor, block_index, txn_id):
@@ -753,9 +797,7 @@ class TokenLedger:
         self._require_active(token)
         minter = token.get("minter")
         if not minter or actor != minter:
-            raise TokenOperationException(
-                "only the token minter may mint"
-            )
+            raise TokenOperationException("only the token minter may mint")
         prev_supply = token["total_supply"]
         new_supply = prev_supply + op.amount
         if new_supply > MAX_UINT128:
