@@ -14,9 +14,10 @@ combined branch; the individual docs remain the detail references.
   is no hybrid envelope and no secp half in v8.
 - **v7 remains accepted indefinitely**: secp addresses, KEL pairs and
   transactions stay valid; no forced migration and no pair-removal deadline.
-- **Both conversion directions are allowed at the output level**: a v7
-  transaction may pay to a PQ address, and a v8 transaction may pay to a v7
-  address. Output validation accepts both address types.
+- **Outputs may pay either address type**: a v7 transaction may pay a PQ
+  address, and a v8 transaction may pay a v7 address. This is an ordinary
+  payment output, not a conversion transaction. There is no conversion
+  concept, conversion fee or conversion rule.
 - **One signature scheme per transaction**: v7 inputs are secp-only; v8
   inputs are ML-DSA-only. A transaction cannot mix secp and PQ inputs. Outputs
   may pay either address type. Conversion is one transaction per direction:
@@ -38,7 +39,8 @@ combined branch; the individual docs remain the detail references.
   from the prefix. Once a KEL commits a PQ address, every later precommitment
   must be PQ; secp precommitments and downgrades are rejected.
 - **Tokens and verifier claims are v8-only**; v7 users can still transfer
-  legacy value and may convert at any time.
+  legacy value and may receive or pay either address type like any other
+  output.
 - **Activation is 627000.** v8, PQ, tokens and claims go live there; v7
   remains accepted indefinitely. Block signatures are ML-DSA-only after the
   fork; v8 blocks may include v7 non-coinbase transactions. v7 coinbase
@@ -315,9 +317,9 @@ A KEL may transition key type without creating a new identity. The rule:
 - A PQ address is a branded hash of the ML-DSA public key (32-byte hash plus
   type/version/checksum), not a transaction reference. The precommitment stores
   that typed address; the spender reveals the public key in the witness.
-- Value conversion and key-type transition are separate: v7 UTXOs remain
-  spendable, conversion is one transaction per direction, and KEL transition
-  changes the authorization key for future entries.
+- Value transfer and key-type transition are separate: v7 UTXOs remain
+  spendable, a transaction simply pays the destination address type, and KEL
+  transition changes the authorization key for future entries.
 
 Resolved: **one-way KEL upgrade.** Untyped precommitments are secp. Once a KEL
 commits a PQ (`yada1`) address anywhere in its rotation chain, every later
@@ -342,8 +344,8 @@ inputs:
   version. A secp sender can pay a PQ address; the recipient later spends that
   PQ output in a v8 transaction.
 - If a user holds both secp and PQ UTXOs, they make separate transactions or
-  convert first. There are no mixed-input witnesses and no transaction-level
-  scheme switching.
+  send or receive separately. There are no mixed-input witnesses and no
+  transaction-level scheme switching.
 - Conversion is one transaction in the source domain: v7 spends secp and pays
   PQ; v8 spends PQ and pays secp. No forced migration; v7 remains accepted.
 - Block signatures are ML-DSA-only after 627000.
@@ -532,61 +534,50 @@ Verified in this worktree so far:
 
 ## 7. Open decisions
 
-Consolidated from the four design sources (token, PQ, KEL v8, verifier);
-resolve before activation, not before integration work.
-
 Resolved:
 
-- v8 is PQ-only (ML-DSA-65 keys, addresses, KEL, rotations, signatures, block,
-  coinbase, P2P); no hybrid and no secp in v8.
-- v7 remains accepted indefinitely; secp addresses, KEL pairs and transactions
-  stay valid. No forced migration or pair-removal deadline.
-- Value can move both directions at the output level: v7 can pay to PQ and v8
-  can pay to v7. Inputs are not mixed; transaction version determines signature
-  scheme.
-- PQ addresses are branded hashes of ML-DSA public keys (32-byte hash plus
-  type/version/checksum); rotation addresses stay specific to their key.
+- v8 is PQ-only (ML-DSA-65 keys, addresses, KEL, rotations, signatures,
+  block, coinbase, P2P); no hybrid and no secp in v8.
+- v7 remains accepted indefinitely; secp addresses, KEL pairs and
+  transactions stay valid. No forced migration or pair-removal deadline.
+- Outputs may pay either address type; this is an ordinary payment, not a
+  conversion transaction. There is no conversion fee or rule.
+- One signature scheme per transaction: v7 secp, v8 ML-DSA. Inputs are not
+  mixed.
+- PQ addresses are Bech32m `yada1` values: version 1 + 32-byte SHA-256 hash of
+  the ML-DSA public key; untyped addresses default to secp.
+- KELs upgrade secp→PQ one-way; after a PQ address is committed, no secp
+  precommitments or downgrade.
+- Activation is 627000; `MAX_ROTATIONS_PER_TXN=2`.
+- Block signatures are ML-DSA-only after 627000; v8 coinbase only; v8 blocks
+  may include v7 non-coinbase transactions.
+- Tokens and verifier claims are v8-only; v7 users need a PQ output to use
+  them, like any other recipient.
 - Hardware wallet holds seeds, provisions PQ keys/rotation precommitments; JS
   signs. No on-device ML-DSA signing.
-- Tokens and verifier claims are v8-only.
-- One signature scheme per transaction: v7 secp-only, v8 ML-DSA-only; outputs
-  may be either address type; no mixed inputs.
-- PQ addresses are Bech32m `yada1` values: version 1 + 32-byte SHA-256 hash of
-  the ML-DSA public key; secp addresses remain Base58 P2PKH.
-- KELs can transition from secp256k1 to PQ; precommitment addresses are typed
-  with prefixes so the verifier selects the hash algorithm. No PQ-to-secp
-  downgrade (recommended).
-- Activation is 627000; `MAX_ROTATIONS_PER_TXN=2`; v8 coinbase only after the
-  fork.
 - Versions above 8 are always rejected.
-- One activation fork enables v8, PQ, tokens and verifier claims; v7 continues.
 - `VERSION` is 14.0.0; `MIN_VERSION` moves to 14.0.0 at activation.
 
 Still open:
 
-1. PQ address versioning/hash agility beyond v1: v1 is fixed as Bech32m
-   `yada1` with a version byte and a 32-byte SHA-256 domain-separated hash.
-   Untyped addresses default to secp; PQ is irreversible in a KEL.
-2. `MAX_ROTATIONS_PER_TXN` for PQ-only size: recommend 2 at launch, revisit
-   after benchmarks (each signature ~3.3 KB, each public key ~1.95 KB).
-3. v8 block signature and coinbase details: ML-DSA-only miner identity, block
-   header/public-key format, and whether v7 transactions can be included in v8
-   blocks (recommended yes).
-4. Cross-address output validation and conversion rules; enforce one input
-   scheme per transaction and define conversion fee/priority behavior.
-5. Token and claim behavior for v7 users: v8-only assets; conversion required
-   before use.
-6. Hardware provisioning contract: seed/PQ key export, rotation precommitment
-   format, dual v7/v8 QR support, and secure storage.
-7. KEL transition transaction shape and legacy indexing; type prefix and
-   one-way PQ upgrade are resolved (untyped = secp, `yada1` = PQ, no secp
-   precommitments after a PQ address).
-8. Migration/conversion tests: v7->PQ and PQ->v7 outputs, homogeneous-input
-   spending, old UTXO spend, reorg, restart, and address resolution through KEL.
-9. Trust-root anchoring, claim registry governance, credential v1 sunset,
-   verifier surfaces.
-10. Token rules, bridge/wrapping scope, takedown independence and token-claim
-    coupling.
+1. v8 block details: PQ block-header/miner-key layout and exact fee/coinbase
+   accounting for included v7 non-coinbase transactions.
+2. Enrollment bootstrap: exempt the first commitment-bearing enrollment
+   transaction from the PQ signature requirement (recommended).
+3. KEL transition transaction shape and legacy indexing; type prefix and
+   one-way PQ upgrade are resolved.
+4. Hardware provisioning contract: seed/PQ key export, precommitment format,
+   dual v7/v8 QR and secure storage.
+5. Client ship dates: JS KEL/bridge wallet, password/clients workspace and
+   hardware; dual v7/v8 support and mobile benchmarks.
+6. Token rules: issuer/minter authority, pause, recipient KEL inception,
+   supply cap, batch/size caps and fee priority.
+7. Bridge/wrapping scope: native-only v1 recommended.
+8. Takedown: token ledger independent of relationship takedown; issuer pause
+   only.
+9. Token-claim coupling: no mandatory verifier claims for token ops at launch.
+10. Verifier: trust-root anchoring, claim registry governance/delegation,
+    credential v1 sunset/v2 migration, API/tooling/UI order.
 11. Release gates: 100% core coverage, full suite, audits, regnet soak and
     activation rehearsal.
 
