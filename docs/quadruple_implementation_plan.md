@@ -22,21 +22,21 @@ combined branch; the individual docs remain the detail references.
   may pay either address type. Conversion is one transaction per direction:
   v7 spends secp and pays PQ, or v8 spends PQ and pays secp.
 - **PQ addresses are Bech32m hashes of ML-DSA public keys**, prefixed with
-  `yada1`. The payload is a version byte plus a 32-byte SHA-256 hash of the
-  ML-DSA public key (domain-separated); the spender reveals the public key in
-  its witness, and the verifier hashes it and checks the signature. Rotation
-  addresses remain specific to their key; KEL precommitments store the same
-  typed addresses. `Config.address_is_valid` accepts `yada1` addresses.
+  `yada1`. Untyped addresses are secp256k1/Bitcoin-style by default; the
+  `yada1` prefix is the only PQ marker. The payload is a version byte plus a
+  32-byte SHA-256 hash of the ML-DSA public key (domain-separated); the spender
+  reveals the public key in its witness, and the verifier hashes it and checks
+  the signature. Rotation addresses remain specific to their key; KEL
+  precommitments store the same typed addresses.
 - **Hardware wallet** holds seeds, derives/provisions PQ keys and rotation
   precommitments, and the JS wallet signs. It does not sign ML-DSA on-device.
 - **Authorization follows the input type**: a secp input needs a secp
   signature; a PQ input needs ML-DSA. Outputs are independent of the input
   scheme.
-- **KELs can transition from secp256k1 to PQ**: precommitment addresses/hashes
-  carry a type/version, so the verifier selects the address/hash algorithm from
-  the committed type rather than from the chain position. Legacy untyped
-  hashes are treated as secp; once a PQ key is recognized, subsequent
-  precommitments use the PQ address format.
+- **KELs can transition from secp256k1 to PQ**: untyped addresses are secp,
+  `yada1` addresses are PQ; the verifier selects the address/hash algorithm
+  from the prefix. Once a KEL commits a PQ address, every later precommitment
+  must be PQ; secp precommitments and downgrades are rejected.
 - **Tokens and verifier claims are v8-only**; v7 users can still transfer
   legacy value and may convert at any time.
 - **Activation is 627000.** v8, PQ, tokens and claims go live there; v7
@@ -317,9 +317,11 @@ A KEL may transition key type without creating a new identity. The rule:
   spendable, conversion is one transaction per direction, and KEL transition
   changes the authorization key for future entries.
 
-Recommended: **no PQ-to-secp KEL downgrade.** Once an identity is on a PQ key,
-it should not be able to rotate back to secp, to avoid a quantum downgrade
-attack. Value can still move to v7 addresses in either direction.
+Resolved: **one-way KEL upgrade.** Untyped precommitments are secp. Once a KEL
+commits a PQ (`yada1`) address anywhere in its rotation chain, every later
+precommitment for that KEL must be PQ; secp precommitments and PQ-to-secp
+downgrades are rejected. Value can still move to v7 addresses in either
+direction; only the KEL's future key type is locked to PQ.
 
 Open details: the exact branded prefix, the 32-byte PQ address hash algorithm,
 whether transition is a distinct transaction type or just a typed rotation
@@ -559,6 +561,7 @@ Still open:
 
 1. PQ address versioning/hash agility beyond v1: v1 is fixed as Bech32m
    `yada1` with a version byte and a 32-byte SHA-256 domain-separated hash.
+   Untyped addresses default to secp; PQ is irreversible in a KEL.
 2. `MAX_ROTATIONS_PER_TXN` for PQ-only size: recommend 2 at launch, revisit
    after benchmarks (each signature ~3.3 KB, each public key ~1.95 KB).
 3. v8 block signature and coinbase details: ML-DSA-only miner identity, block
@@ -570,9 +573,9 @@ Still open:
    before use.
 6. Hardware provisioning contract: seed/PQ key export, rotation precommitment
    format, dual v7/v8 QR support, and secure storage.
-7. KEL transition details: exact type marker/prefix, PQ address 32-byte hash,
-   transition transaction shape, legacy indexing, and whether any PQ-to-secp
-   downgrade is ever allowed (recommended: no).
+7. KEL transition transaction shape and legacy indexing; type prefix and
+   one-way PQ upgrade are resolved (untyped = secp, `yada1` = PQ, no secp
+   precommitments after a PQ address).
 8. Migration/conversion tests: v7->PQ and PQ->v7 outputs, homogeneous-input
    spending, old UTXO spend, reorg, restart, and address resolution through KEL.
 9. Trust-root anchoring, claim registry governance, credential v1 sunset,
