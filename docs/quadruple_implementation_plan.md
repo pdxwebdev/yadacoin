@@ -34,10 +34,14 @@ combined branch; the individual docs remain the detail references.
 - **Authorization follows the input type**: a secp input needs a secp
   signature; a PQ input needs ML-DSA. Outputs are independent of the input
   scheme.
-- **KELs can transition from secp256k1 to PQ**: untyped addresses are secp,
-  `yada1` addresses are PQ; the verifier selects the address/hash algorithm
-  from the prefix. Once a KEL commits a PQ address, every later precommitment
-  must be PQ; secp precommitments and downgrades are rejected.
+- **PQ can be the KEL inception key**: a new KEL may start with an ML-DSA key
+  and a PQ-signed inception. Existing KELs upgrade secp→PQ through a typed
+  rotation; after a PQ address is committed, every later precommitment must be
+  PQ, and secp precommitments/downgrades are rejected. No separate enrollment
+  exemption is needed.
+- **Per-input ML-DSA witnesses**: each v8 input carries its own ML-DSA public
+  key and signature over the transaction hash. Multiple PQ inputs/rotation
+  keys can be spent in one v8 transaction; all witnesses use ML-DSA.
 - **Tokens and verifier claims are v8-only**; v7 users can still transfer
   legacy value and may receive or pay either address type like any other
   output.
@@ -154,11 +158,10 @@ KEL_ROTATION_PAIR_REMOVAL_FORK = dormant (v7 pairs remain)
   remain accepted indefinitely; legacy pairs are not removed. Block signatures
   are ML-DSA-only after the fork; v8 blocks may include v7 non-coinbase
   transactions. Only v8 transactions may be coinbases after the fork.
-- There is **no pre-fork PQ enrollment window**. Commitments and signatures
-  both activate at `ACTIVATION`. Existing identities must enroll at/after the
-  fork; the enrollment transaction itself must be allowed without a hybrid
-  signature because it is what establishes the commitment. Every subsequent
-  KEL transaction is PQ-mandatory.
+- There is **no pre-fork PQ enrollment window**. New identities may use PQ for
+  KEL inception; existing KELs upgrade through a typed secp→PQ rotation. No
+  separate enrollment transaction or exemption is needed. Once a KEL commits a
+  PQ address, every later entry is PQ.
 - Activation is fixed at `627000`; `KEL_ROTATION_PAIR_REMOVAL_FORK` is dormant.
   `MAX_ROTATIONS_PER_TXN` moves to 2 at launch.
 - Nothing in this branch activates any of these forks.
@@ -338,24 +341,27 @@ Each transaction uses one signature scheme determined by the keys of its
 inputs:
 
 - v7 transactions spend secp inputs and are secp-signed.
-- v8 transactions spend PQ inputs and are ML-DSA-signed.
+- v8 transactions spend PQ inputs; each input carries its own ML-DSA public key
+  and signature (per-input witness). A transaction-level signature still
+  authorizes the KEL/relationship/coinbase context.
 - A transaction cannot mix secp and PQ inputs.
 - Outputs may pay either a secp or a PQ address, regardless of the transaction
   version. A secp sender can pay a PQ address; the recipient later spends that
   PQ output in a v8 transaction.
 - If a user holds both secp and PQ UTXOs, they make separate transactions or
-  send or receive separately. There are no mixed-input witnesses and no
+  send/receive separately. v8 witnesses are all ML-DSA; there is no
   transaction-level scheme switching.
-- Conversion is one transaction in the source domain: v7 spends secp and pays
-  PQ; v8 spends PQ and pays secp. No forced migration; v7 remains accepted.
+- A transaction simply pays the destination address type: a v7 transaction may
+  pay a PQ address; a v8 transaction may pay a secp address. This is not a
+  conversion concept. No forced migration; v7 remains accepted.
 - Block signatures are ML-DSA-only after 627000.
 - Coinbase is v8 PQ-only after 627000; v7 coinbases are rejected.
 - v8 blocks may include v7 non-coinbase transactions; their inputs remain
   secp-authorized and their fees flow to the v8 coinbase.
 
 Block and mempool validation reject any input whose witness scheme does not
-match its referenced output type, and reject any transaction that attempts to
-mix input schemes.
+match its referenced output type, and reject any v8 transaction that attempts
+to include non-ML-DSA input witnesses.
 
 ## 3. Merge provenance and conflict resolution
 
@@ -551,6 +557,10 @@ Resolved:
 - Activation is 627000; `MAX_ROTATIONS_PER_TXN=2`.
 - Block signatures are ML-DSA-only after 627000; v8 coinbase only; v8 blocks
   may include v7 non-coinbase transactions.
+- v8 inputs use per-input ML-DSA witnesses; multiple PQ inputs/keys are allowed
+  in one v8 transaction, with no mixed schemes.
+- PQ may be used for KEL inception; existing KELs upgrade secp→PQ; no
+  enrollment exemption.
 - The block structure and coinbase matching rules are unchanged. Only the
   block `public_key` and `signature` fields become ML-DSA; coinbase output
   matching against the block public key/miner identity stays the same.
@@ -563,24 +573,22 @@ Resolved:
 
 Still open:
 
-1. Enrollment bootstrap: exempt the first commitment-bearing enrollment
-   transaction from the PQ signature requirement (recommended).
-2. KEL transition transaction shape and legacy indexing; type prefix and
+1. KEL transition transaction shape and legacy indexing; type prefix and
    one-way PQ upgrade are resolved.
-3. Hardware provisioning contract: seed/PQ key export, precommitment format,
+2. Hardware provisioning contract: seed/PQ key export, precommitment format,
    dual v7/v8 QR and secure storage.
-4. Client ship dates: JS KEL/bridge wallet, password/clients workspace and
+3. Client ship dates: JS KEL/bridge wallet, password/clients workspace and
    hardware; dual v7/v8 support and mobile benchmarks.
-5. Token rules: issuer/minter authority, pause, recipient KEL inception,
+4. Token rules: issuer/minter authority, pause, recipient KEL inception,
    supply cap, batch/size caps and fee priority.
-6. Bridge/wrapping scope: native-only v1 recommended.
-7. Takedown: token ledger independent of relationship takedown; issuer pause
+5. Bridge/wrapping scope: native-only v1 recommended.
+6. Takedown: token ledger independent of relationship takedown; issuer pause
    only.
-8. Token-claim coupling: no mandatory verifier claims for token ops at launch.
-9. Verifier: trust-root anchoring, claim registry governance/delegation,
+7. Token-claim coupling: no mandatory verifier claims for token ops at launch.
+8. Verifier: trust-root anchoring, claim registry governance/delegation,
    credential v1 sunset/v2 migration, API/tooling/UI order.
-10. Release gates: 100% core coverage, full suite, audits, regnet soak and
-    activation rehearsal.
+9. Release gates: 100% core coverage, full suite, audits, regnet soak and
+   activation rehearsal.
 
 ## 8. Hard prohibitions on this branch
 
