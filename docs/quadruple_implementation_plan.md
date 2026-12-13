@@ -552,7 +552,8 @@ Resolved:
   mixed.
 - PQ addresses are Bech32m `yada1` values: version 1 + 32-byte SHA-256 hash of
   the ML-DSA public key; untyped addresses default to secp.
-- KELs upgrade secp→PQ one-way; after a PQ address is committed, no secp
+- KELs upgrade secp→PQ one-way through a normal typed rotation entry; there is
+  no special transition transaction. After a PQ address is committed, no secp
   precommitments or downgrade.
 - Activation is 627000; `MAX_ROTATIONS_PER_TXN=2`.
 - Block signatures are ML-DSA-only after 627000; v8 coinbase only; v8 blocks
@@ -575,21 +576,19 @@ Resolved:
 
 Still open:
 
-1. KEL transition transaction shape and legacy indexing; type prefix and
-   one-way PQ upgrade are resolved.
-2. Hardware provisioning contract: seed/PQ key export, precommitment format,
+1. Hardware provisioning contract: seed/PQ key export, precommitment format,
    dual v7/v8 QR and secure storage.
-3. Client ship dates: JS KEL/bridge wallet, password/clients workspace and
+2. Client ship dates: JS KEL/bridge wallet, password/clients workspace and
    hardware; dual v7/v8 support and mobile benchmarks.
-4. Token rules: issuer/minter authority, pause, recipient KEL inception,
+3. Token rules: issuer/minter authority, pause, recipient KEL inception,
    supply cap, batch/size caps and fee priority.
-5. Bridge/wrapping scope: native-only v1 recommended.
-6. Takedown: token ledger independent of relationship takedown; issuer pause
+4. Bridge/wrapping scope: native-only v1 recommended.
+5. Takedown: token ledger independent of relationship takedown; issuer pause
    only.
-7. Token-claim coupling: no mandatory verifier claims for token ops at launch.
-8. Verifier: trust-root anchoring, claim registry governance/delegation,
+6. Token-claim coupling: no mandatory verifier claims for token ops at launch.
+7. Verifier: trust-root anchoring, claim registry governance/delegation,
    credential v1 sunset/v2 migration, API/tooling/UI order.
-9. Release gates: 100% core coverage, full suite, audits, regnet soak and
+8. Release gates: 100% core coverage, full suite, audits, regnet soak and
    activation rehearsal.
 
 ## 8. Hard prohibitions on this branch
