@@ -2203,8 +2203,41 @@ class Block(object):
                     (coinbase_sum - reward),
                 )
 
+    def sign_pq_block(self, private_key, public_key=None):
+        """Sign the block hash with ML-DSA and set the block public key."""
+        from yadacoin.core import pqcrypto as _pqc
+
+        if getattr(self, "index", 0) < CHAIN.KEL_MULTI_ROTATION_FORK:
+            raise Exception("PQ block signatures require the activation fork")
+        public = (
+            bytes(public_key)
+            if public_key is not None
+            else _pqc.mldsa_public_key_bytes(private_key)
+        )
+        self.public_key = public.hex()
+        self.signature = _pqc.mldsa_sign(
+            self.hash.encode("utf-8"), private_key
+        )
+        return self
+
+    def verify_pq_block_signature(self):
+        from yadacoin.core import pqcrypto as _pqc
+
+        try:
+            public = bytes.fromhex(self.public_key)
+        except (TypeError, ValueError):
+            return False
+        return _pqc.mldsa_verify(
+            self.signature, self.hash.encode("utf-8"), public
+        )
+
     def verify_signature(self, address):
         from yadacoin.core import pqcrypto as _pqc
+
+        if getattr(self, "index", 0) >= CHAIN.KEL_MULTI_ROTATION_FORK:
+            if not self.verify_pq_block_signature():
+                raise Exception("block signature1 is invalid")
+            return
 
         if _pqc.is_hybrid_signature(self.signature):
             if not _pqc.verify_hybrid(
