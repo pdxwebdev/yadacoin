@@ -11,6 +11,7 @@ For commercial license inquiries, contact: info@yadacoin.io
 Full license terms: see LICENSE.txt in this repository.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from logging import getLogger
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -224,8 +225,14 @@ class RemainingBUCoverage(AsyncTestCase):
         ):
             with patch.object(self.bu.mongo, "balance_executor", None):
                 self.assertIsNone(await self.bu._tagged_kel_balance("addr"))
-            self.bu._load_tagged_utxos = AsyncMock(return_value=[])
+            self.bu._load_tagged_utxos = AsyncMock(return_value=None)
             self.assertIsNone(await self.bu._tagged_kel_balance("addr"))
+            self.bu._load_tagged_utxos = AsyncMock(return_value=[])
+            self.bu._tagged_inception_exists = AsyncMock(return_value=False)
+            self.assertIsNone(await self.bu._tagged_kel_balance("addr"))
+            self.bu._tagged_inception_exists = AsyncMock(return_value=True)
+            self.assertEqual(await self.bu._tagged_kel_balance("addr"), 0.0)
+            self.bu._tagged_inception_exists = AsyncMock(return_value=False)
             self.bu._load_tagged_utxos = AsyncMock(
                 return_value=[
                     {
@@ -278,6 +285,14 @@ class RemainingBUCoverage(AsyncTestCase):
         ):
             self.bu._load_tagged_utxos = AsyncMock(return_value=None)
             self.assertIsNone(await self.bu.tagged_kel_utxos("addr", max_utxos=1000))
+            self.bu._load_tagged_utxos = AsyncMock(return_value=[])
+            self.bu._tagged_inception_exists = AsyncMock(return_value=False)
+            self.assertIsNone(await self.bu.tagged_kel_utxos("addr", max_utxos=1000))
+            self.bu._tagged_inception_exists = AsyncMock(return_value=True)
+            spent_only = await self.bu.tagged_kel_utxos("addr", max_utxos=1000)
+            self.assertEqual(spent_only["unspent_utxos"], [])
+            self.assertEqual(spent_only["balance"], 0.0)
+            self.bu._tagged_inception_exists = AsyncMock(return_value=False)
             self.bu._load_tagged_utxos = AsyncMock(return_value=utxos)
             result = await self.bu.tagged_kel_utxos(
                 "addr", amount_needed=5.5, max_utxos=1000
@@ -384,6 +399,29 @@ class RemainingBUCoverage(AsyncTestCase):
         self.bu._cached_kel_addresses = AsyncMock(return_value=frozenset())
         self.bu.get_final_balance = AsyncMock(return_value=1.1)
         self.assertEqual(await self.bu.get_wallet_balance("addr"), 1.1)
+
+    async def test_tagged_inception_exists_with_and_without_hint(self):
+        coll = MagicMock()
+        coll.find_one = MagicMock(return_value={"_id": 1})
+        mock_mongo = MagicMock()
+        mock_mongo.get_balance_db.return_value = MagicMock(blocks=coll)
+        with patch.object(self.bu, "mongo", mock_mongo):
+            self.assertTrue(self.bu._sync_inception_is_tagged("inc"))
+            coll.find_one.assert_called_once()
+            self.assertEqual(
+                coll.find_one.call_args.kwargs.get("hint"),
+                "__txn_outputs_inception",
+            )
+
+            coll.find_one = MagicMock(side_effect=[TypeError("hint"), None])
+            self.assertFalse(self.bu._sync_inception_is_tagged("inc"))
+
+        mock_mongo.balance_executor = ThreadPoolExecutor(max_workers=1)
+        try:
+            self.bu._sync_inception_is_tagged = MagicMock(return_value=True)
+            self.assertTrue(await self.bu._tagged_inception_exists("inc"))
+        finally:
+            mock_mongo.balance_executor.shutdown(wait=False)
 
     async def test_public_key_pairs_without_executor(self):
         self.bu._aggregate_blocks = AsyncMock(
