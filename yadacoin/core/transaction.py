@@ -1843,11 +1843,6 @@ class Transaction(object):
         elif isinstance(self.relationship, ContentTakedownAnnouncement):
             relationship = self.relationship.to_string()
         elif isinstance(self.relationship, TokenOperation):
-            from yadacoin.core.tokenoperation import validate_token_relationship
-
-            validate_token_relationship(
-                self.relationship, self.version, _relationship_verify_height(block)
-            )
             relationship = self.relationship.to_string()
         elif isinstance(self.relationship, FileAnnouncement):
             relationship = self.relationship.to_string()
