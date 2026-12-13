@@ -575,6 +575,10 @@ Resolved:
 - Token operations are exempt from automatic content takedown. Token state and
   token KEL entries are not cleared; a takedown cannot cascade through the
   token ledger. Only an issuer pause affects transfers.
+- Verifier decisions are resolved by the verifier branch: one-hop delegation,
+  credential v1 sunset/v2 migration, pinned trust root with signed rotation,
+  and the published claim registry. Remaining verifier work is implementation
+  alignment, not a decision.
 - Hardware wallet keeps the same mechanics for both key types: same seed,
   rotation index, precommitment flow and QR schema. The interface adds a
   wallet-type selector (Secp Wallet / PQ Wallet). The PQ path provisions the
@@ -590,8 +594,6 @@ Still open:
    supply cap, batch/size caps and fee priority.
 2. Bridge/wrapping scope: native-only v1 recommended.
 3. Token-claim coupling: no mandatory verifier claims for token ops at launch.
-4. Verifier: trust-root anchoring, claim registry governance/delegation,
-   credential v1 sunset/v2 migration, API/tooling/UI order.
 
 Release gates are a checklist, not decisions: 100% core coverage, full suite,
 audits, regnet soak, `h-1/h/h+1` rehearsal and `MIN_VERSION 14.0.0` at
