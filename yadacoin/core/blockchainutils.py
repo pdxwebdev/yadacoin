@@ -1079,10 +1079,10 @@ class BlockChainUtils(object):
         if getattr(self.mongo, "balance_executor", None) is None:
             return None
         utxos = await self._load_tagged_utxos(inception)
-        if not utxos:
-            # No tagged outputs for this inception: historical outputs are not
-            # tagged, so fall back to the legacy per-address scan instead of
-            # reporting a false zero balance.
+        if utxos is None:
+            return None
+        utxos = await self._tagged_outputs_or_none(inception, utxos)
+        if utxos is None:
             return None
         candidates = {
             out.get("to")
@@ -1095,6 +1095,39 @@ class BlockChainUtils(object):
         if not utxos:
             return 0.0
         return sum(self._utxo_value(item) for item in utxos)
+
+    def _sync_inception_is_tagged(self, inception):
+        coll = self.mongo.get_balance_db().blocks
+        query = {"transactions.outputs.inception_public_key_hash": inception}
+        projection = {"_id": 1}
+        try:
+            doc = coll.find_one(query, projection, hint="__txn_outputs_inception")
+        except Exception:
+            doc = coll.find_one(query, projection)
+        return doc is not None
+
+    async def _tagged_inception_exists(self, inception):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self.mongo.balance_executor, self._sync_inception_is_tagged, inception
+        )
+
+    async def _tagged_outputs_or_none(self, inception, utxos):
+        """Return *utxos*, or None when no output for *inception* is tagged at all.
+
+        An empty list alone is ambiguous: it means either every tagged output
+        is spent, or nothing was ever tagged (pre-tagging KEL history). Only the
+        latter must fall back to the legacy scan.
+        """
+        if utxos:
+            return utxos
+        if await self._tagged_inception_exists(inception):
+            return utxos
+        self.config.app_log.info(
+            "No tagged outputs for inception %s; falling back to legacy UTXO scan",
+            inception,
+        )
+        return None
 
     async def _load_tagged_utxos(self, inception):
         if getattr(self.mongo, "balance_executor", None) is None:
@@ -1194,6 +1227,9 @@ class BlockChainUtils(object):
         if not inception or getattr(self.mongo, "balance_executor", None) is None:
             return None
         utxos = await self._load_tagged_utxos(inception)
+        if utxos is None:
+            return None
+        utxos = await self._tagged_outputs_or_none(inception, utxos)
         if utxos is None:
             return None
         candidates = {
