@@ -3848,19 +3848,24 @@ class Transaction(object):
 
 
 class Input(object):
-    def __init__(self, signature, input_txn=None):
+    def __init__(self, signature, input_txn=None, witness=None):
         self.id = signature
         self.input_txn = input_txn
+        self.witness = witness or None
 
     @classmethod
     def from_dict(cls, txn):
         return cls(
             signature=txn.get("id", ""),
             input_txn=txn.get("input_txn", ""),
+            witness=txn.get("witness"),
         )
 
     def to_dict(self):
-        return {"id": self.id}
+        data = {"id": self.id}
+        if self.witness is not None:
+            data["witness"] = self.witness
+        return data
 
 
 class Output(object):
