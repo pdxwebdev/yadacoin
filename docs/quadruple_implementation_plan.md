@@ -575,6 +575,10 @@ Resolved:
 - Token operations are exempt from automatic content takedown. Token state and
   token KEL entries are not cleared; a takedown cannot cascade through the
   token ledger. Only an issuer pause affects transfers.
+- Tokens use **permits only**: no approve, transfer_from or allowance state.
+  The owner signs an off-chain ML-DSA permit (token, owner, spender, value,
+  nonce, expiry block, domain); the spender submits it with the transfer and
+  the ledger verifies it, burns the nonce, and applies the transfer.
 - Verifier decisions are resolved by the verifier branch: one-hop delegation,
   credential v1 sunset/v2 migration, pinned trust root with signed rotation,
   and the published claim registry. Remaining verifier work is implementation
@@ -590,8 +594,9 @@ Resolved:
 
 Still open:
 
-1. Token rules: issuer/minter authority, pause, recipient KEL inception,
-   supply cap, batch/size caps and fee priority.
+1. Token rules: permit semantics (nonce, expiry, one-time vs partial,
+   domain), issuer/minter authority, pause, recipient KEL inception, supply
+   cap, batch/size caps and fee priority.
 2. Bridge/wrapping scope: native-only v1 recommended.
 3. Token-claim coupling: no mandatory verifier claims for token ops at launch.
 

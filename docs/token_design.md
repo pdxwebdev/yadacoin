@@ -1,3 +1,40 @@
+
+## Approval removal — permits only
+
+**Latest decision:** `approve`, `transfer_from` and all allowance state are
+removed. They are replaced by owner-signed permits. The older approval
+sections in this document are historical and must not be implemented.
+
+Permit payload:
+
+```
+{"permit": {
+  "version": 1,
+  "domain": "yadacoin/token-permit/v1",
+  "token_id": "<create txn id>",
+  "owner": "<yada1 owner address>",
+  "spender": "<spender address>",
+  "value": "<canonical integer string>",
+  "nonce": <positive int>,
+  "expires_at_block": <block height>
+}, "signature": "<ML-DSA-65 signature by owner>"}
+```
+
+Rules:
+
+- The owner signs the canonical permit bytes with ML-DSA-65. The permit carries
+  the owner public key; the verifier hashes it to the owner `yada1` address.
+- The spender submits the permit with a `transfer_with_permit` operation.
+  Transfers in that operation must total at most `value`.
+- `expires_at_block` is a block height, not wall-clock time. Expired permits
+  are rejected.
+- The nonce is monotonic per `(token_id, owner)`; a used or lower nonce is
+  rejected. There is no allowance storage.
+- Permits are one-time authorizations. A partial transfer consumes the whole
+  permit; issue a new permit for more.
+- No `approve` or `transfer_from` operation, no allowance events, no allowance
+  fields in token state.
+
 # YadaCoin Custom Tokens — Implementation Design
 
 Status: ready for orchestrator intake.
