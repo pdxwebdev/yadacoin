@@ -1,3 +1,13 @@
+## Latest token decisions
+
+- Permits only; no approve/transfer_from/allowance.
+- Permits are one-time, nonce monotonic per `(token_id, owner)`, expiry is a
+  block height, signature is domain-separated ML-DSA-65.
+- Creator is issuer, optional minter, issuer/minter pause, recipient must have a
+  KEL inception, hard supply cap, batch/size limits, fee priority.
+- Native tokens only for v1; wrapped assets/bridge deferred.
+- No mandatory verifier claims for token operations at launch.
+
 
 ## Approval removal — permits only
 

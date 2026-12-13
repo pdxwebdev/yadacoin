@@ -579,6 +579,14 @@ Resolved:
   The owner signs an off-chain ML-DSA permit (token, owner, spender, value,
   nonce, expiry block, domain); the spender submits it with the transfer and
   the ledger verifies it, burns the nonce, and applies the transfer.
+  Permits are one-time, nonce is monotonic per owner/token, and expiry is a
+  block height.
+- Token authority: creator is issuer, optional minter, issuer/minter pause,
+  recipient must have a KEL inception, hard supply cap, batch/size limits and
+  fee priority.
+- Bridge scope: native tokens only for v1; wrapped assets/bridge are deferred.
+- Token-claim coupling: no mandatory verifier claims for token operations at
+  launch.
 - Verifier decisions are resolved by the verifier branch: one-hop delegation,
   credential v1 sunset/v2 migration, pinned trust root with signed rotation,
   and the published claim registry. Remaining verifier work is implementation
@@ -592,16 +600,8 @@ Resolved:
 - Versions above 8 are always rejected.
 - `VERSION` is 14.0.0; `MIN_VERSION` moves to 14.0.0 at activation.
 
-Still open:
-
-1. Token rules: permit semantics (nonce, expiry, one-time vs partial,
-   domain), issuer/minter authority, pause, recipient KEL inception, supply
-   cap, batch/size caps and fee priority.
-2. Bridge/wrapping scope: native-only v1 recommended.
-3. Token-claim coupling: no mandatory verifier claims for token ops at launch.
-
-Release gates are a checklist, not decisions: 100% core coverage, full suite,
-audits, regnet soak, `h-1/h/h+1` rehearsal and `MIN_VERSION 14.0.0` at
+No open decisions. Release gates remain a checklist: 100% core coverage, full
+suite, audits, regnet soak, `h-1/h/h+1` rehearsal and `MIN_VERSION 14.0.0` at
 activation.
 
 ## 8. Hard prohibitions on this branch
