@@ -225,4 +225,14 @@ def validate_rotations(rotations, max_rotations: int, reveals_keys: bool = True)
                 f"({previous.twice_prerotated_key_hash}) != "
                 f"rotation[i+1].prerotated_key_hash ({current.prerotated_key_hash})"
             )
+    from yadacoin.core.pqaddress import validate_upgrade_sequence
+
+    for element in rotations:
+        validate_upgrade_sequence(
+            [
+                element.public_key_hash,
+                element.prerotated_key_hash,
+                element.twice_prerotated_key_hash,
+            ]
+        )
     return True

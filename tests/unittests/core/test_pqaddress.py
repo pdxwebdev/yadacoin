@@ -75,3 +75,14 @@ def test_config_accepts_pq_and_legacy_addresses():
     )
     assert Config.address_is_valid(legacy)
     assert not Config.address_is_valid("not-an-address")
+
+
+def test_address_key_type_and_upgrade_sequence():
+    public_key = synthetic_public_key()
+    pq = pqaddress.encode_pq_address(public_key)
+    legacy = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT"
+    assert pqaddress.address_key_type(pq) == "pq"
+    assert pqaddress.address_key_type(legacy) == "secp"
+    assert pqaddress.validate_upgrade_sequence([legacy, pq, pq])
+    with pytest.raises(pqaddress.PQAddressError):
+        pqaddress.validate_upgrade_sequence([pq, legacy])

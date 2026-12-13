@@ -159,3 +159,24 @@ def verify_pq_address(address, public_key):
     except (PQAddressError, TypeError):
         return False
     return decoded["key_hash"] == pq_public_key_hash(public_key).hex()
+
+
+def address_key_type(address):
+    """Return 'pq' for yada1 addresses and 'secp' for unprefixed legacy ones."""
+    if not isinstance(address, str) or not address:
+        raise PQAddressError("address must be a non-empty string")
+    return "pq" if is_pq_address(address) else "secp"
+
+
+def validate_upgrade_sequence(addresses):
+    """Reject secp precommitments after a PQ address has appeared."""
+    upgraded = False
+    for address in addresses:
+        kind = address_key_type(address)
+        if kind == "secp" and upgraded:
+            raise PQAddressError(
+                "secp precommitment after PQ upgrade is not allowed"
+            )
+        if kind == "pq":
+            upgraded = True
+    return upgraded
