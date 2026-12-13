@@ -17,15 +17,19 @@ combined branch; the individual docs remain the detail references.
 - **Both conversion directions are allowed at the output level**: a v7
   transaction may pay to a PQ address, and a v8 transaction may pay to a v7
   address. Output validation accepts both address types.
-- **Inputs are not mixed**: the transaction version determines authorization.
-  v7 inputs require secp; v8 inputs require ML-DSA. Converting value is one
-  transaction in the source domain: v7 spends v7 and pays PQ, or v8 spends PQ
-  and pays v7.
+- **Mixed inputs are allowed in v8**: a v8 transaction may spend both secp and
+  PQ inputs. Each input carries a type-tagged witness (secp ECDSA or ML-DSA),
+  and the verifier checks it against that input's output address type. v7
+  remains secp-only; v8-only transactions remain PQ-only. Conversion can happen
+  in a single mixed v8 transaction.
 - **PQ addresses reference the KEL/identity transaction id**, not an embedded
   1952-byte public key. The verifier resolves the current ML-DSA key through
   the KEL and checks the signature.
 - **Hardware wallet** holds seeds, derives/provisions PQ keys and rotation
   precommitments, and the JS wallet signs. It does not sign ML-DSA on-device.
+- **Mixed-input evidence is per input**: resolving an output is not
+  authorization; each input must present the signature type required by its
+  address.
 - **KELs can transition from secp256k1 to PQ**: precommitment addresses/hashes
   carry a type/version, so the verifier selects the address/hash algorithm from
   the committed type rather than from the chain position. Legacy untyped
@@ -320,6 +324,33 @@ whether transition is a distinct transaction type or just a typed rotation
 entry, legacy KEL indexing, hardware precommitment provisioning and the
 mixed-type test matrix.
 
+### 2.11 Mixed-input witnesses in v8
+
+A v8 transaction may spend secp and PQ outputs in the same transaction. The
+authorization rule:
+
+- Each input carries a type-tagged witness: secp256k1 ECDSA or ML-DSA-65.
+- The verifier resolves the referenced output, selects the address type, and
+  checks only the matching witness. A secp witness cannot authorize a PQ
+  output and vice versa.
+- The transaction hash covers inputs/outputs/metadata but not the witnesses.
+  Witnesses sign that hash.
+- A v8 transaction spending only PQ inputs remains PQ-only. A mixed transaction
+  necessarily contains secp witnesses for its legacy inputs.
+- v7 transactions remain secp-only and cannot carry PQ witnesses; mixed inputs
+  are a v8 feature.
+- KEL rotation entries continue to be authorized by the current KEL key type;
+  mixed UTXO witnesses and the KEL relationship signature are separate
+  concerns.
+- Recovery/replay: one witness per input, no duplicates, witness type must
+  match the output address type, and the input must not be double-spent.
+
+Open design details: per-input witness encoding, whether the transaction-level
+signature remains for regular v8 transactions or is replaced by per-input
+witnesses (coinbase still needs a PQ signature), how KEL relationship
+authorization composes with mixed inputs, block/mempool verification call
+sites, size limits and tests.
+
 ## 3. Merge provenance and conflict resolution
 
 Patches were exported from the three worktrees without modifying them, applied
@@ -514,6 +545,8 @@ Resolved:
 - Hardware wallet holds seeds, provisions PQ keys/rotation precommitments; JS
   signs. No on-device ML-DSA signing.
 - Tokens and verifier claims are v8-only.
+- v8 allows mixed secp/PQ inputs with per-input type-tagged witnesses; v7
+  remains secp-only.
 - KELs can transition from secp256k1 to PQ; precommitment addresses are typed
   with prefixes so the verifier selects the hash algorithm. No PQ-to-secp
   downgrade (recommended).
@@ -532,8 +565,8 @@ Still open:
 3. v8 block signature and coinbase details: ML-DSA-only miner identity, block
    header/public-key format, and whether v7 transactions can be included in v8
    blocks (recommended yes).
-4. Output validation rules for mixed address types and conversion transactions;
-   reject mixed-input transactions (recommended).
+4. Mixed-input witness design: per-input encoding, transaction-level signature
+   role, KEL composition, block/mempool verification and size limits.
 5. Token and claim behavior for v7 users: v8-only assets; conversion required
    before use.
 6. Hardware provisioning contract: seed/PQ key export, rotation precommitment
@@ -541,8 +574,8 @@ Still open:
 7. KEL transition details: exact type marker/prefix, PQ address hash algorithm,
    transition transaction shape, legacy indexing, and whether any PQ-to-secp
    downgrade is ever allowed (recommended: no).
-8. Migration/conversion tests: v7->PQ and PQ->v7 outputs, old UTXO spend,
-   reorg, restart, and address resolution through KEL.
+8. Migration/conversion tests: v7->PQ and PQ->v7 outputs, mixed-input spending,
+   old UTXO spend, reorg, restart, and address resolution through KEL.
 9. Trust-root anchoring, claim registry governance, credential v1 sunset,
    verifier surfaces.
 10. Token rules, bridge/wrapping scope, takedown independence and token-claim
