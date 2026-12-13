@@ -30,9 +30,9 @@ combined branch; the individual docs remain the detail references.
   the signature. Rotation addresses remain specific to their key; KEL
   precommitments store the same typed addresses.
 - **Hardware wallet** mechanics are unchanged: same seed, rotation flow, data
-  structures and QR schema. It only derives/provisions the selected key type
-  (secp or PQ); the JS wallet signs. No on-device signing. Only the YadaCoin JS
-  blockchain module changes; BSC/Base remain secp.
+  structures and QR schema. The interface adds only a wallet-type selector
+  (Secp Wallet / PQ Wallet); everything after that is the same. The JS wallet
+  signs. Only the YadaCoin JS blockchain module changes; BSC/Base remain secp.
 - **Authorization follows the input type**: a secp input needs a secp
   signature; a PQ input needs ML-DSA. Outputs are independent of the input
   scheme.
@@ -570,9 +570,10 @@ Resolved:
 - Tokens and verifier claims are v8-only; v7 users need a PQ output to use
   them, like any other recipient.
 - Hardware wallet keeps the same mechanics for both key types: same seed,
-  rotation index, precommitment flow and QR schema. Only the derived key
-  (secp vs ML-DSA) and address encoding differ. No schema/data-structure
-  change; only the YadaCoin JS blockchain module is affected.
+  rotation index, precommitment flow and QR schema. The interface adds a
+  wallet-type selector (Secp Wallet / PQ Wallet); only the derived key and
+  address encoding differ. No schema/data-structure change; only the YadaCoin
+  JS blockchain module is affected.
 - Versions above 8 are always rejected.
 - `VERSION` is 14.0.0; `MIN_VERSION` moves to 14.0.0 at activation.
 
