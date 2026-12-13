@@ -31,8 +31,11 @@ combined branch; the individual docs remain the detail references.
   precommitments store the same typed addresses.
 - **Hardware wallet** mechanics are unchanged: same seed, rotation flow, data
   structures and QR schema. The interface adds only a wallet-type selector
-  (Secp Wallet / PQ Wallet); everything after that is the same. The JS wallet
-  signs. Only the YadaCoin JS blockchain module changes; BSC/Base remain secp.
+  (Secp Wallet / PQ Wallet); everything after that is the same. The device
+  provisions the expanded ML-DSA private key (4,032 bytes), **not the seed**;
+  because it cannot fit one QR, the same payload is chunked across multiple QR
+  frames. The JS wallet signs. Only the YadaCoin JS blockchain module changes;
+  BSC/Base remain secp.
 - **Authorization follows the input type**: a secp input needs a secp
   signature; a PQ input needs ML-DSA. Outputs are independent of the input
   scheme.
@@ -571,27 +574,26 @@ Resolved:
   them, like any other recipient.
 - Hardware wallet keeps the same mechanics for both key types: same seed,
   rotation index, precommitment flow and QR schema. The interface adds a
-  wallet-type selector (Secp Wallet / PQ Wallet); only the derived key and
-  address encoding differ. No schema/data-structure change; only the YadaCoin
-  JS blockchain module is affected.
+  wallet-type selector (Secp Wallet / PQ Wallet). The PQ path provisions the
+  expanded ML-DSA private key (not the seed), chunked across multiple QR frames;
+  only the derived key and address encoding differ. No schema/data-structure
+  change; only the YadaCoin JS blockchain module is affected.
 - Versions above 8 are always rejected.
 - `VERSION` is 14.0.0; `MIN_VERSION` moves to 14.0.0 at activation.
 
 Still open:
 
-1. Hardware provisioning values: seed/PQ key encoding and address values in
-   the existing QR schema; no schema or rotation-flow change.
-2. Client ship dates: JS KEL/bridge wallet, password/clients workspace and
+1. Client ship dates: JS KEL/bridge wallet, password/clients workspace and
    hardware; dual v7/v8 support and mobile benchmarks.
-3. Token rules: issuer/minter authority, pause, recipient KEL inception,
+2. Token rules: issuer/minter authority, pause, recipient KEL inception,
    supply cap, batch/size caps and fee priority.
-4. Bridge/wrapping scope: native-only v1 recommended.
-5. Takedown: token ledger independent of relationship takedown; issuer pause
+3. Bridge/wrapping scope: native-only v1 recommended.
+4. Takedown: token ledger independent of relationship takedown; issuer pause
    only.
-6. Token-claim coupling: no mandatory verifier claims for token ops at launch.
-7. Verifier: trust-root anchoring, claim registry governance/delegation,
+5. Token-claim coupling: no mandatory verifier claims for token ops at launch.
+6. Verifier: trust-root anchoring, claim registry governance/delegation,
    credential v1 sunset/v2 migration, API/tooling/UI order.
-8. Release gates: 100% core coverage, full suite, audits, regnet soak and
+7. Release gates: 100% core coverage, full suite, audits, regnet soak and
    activation rehearsal.
 
 ## 8. Hard prohibitions on this branch
