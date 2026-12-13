@@ -27,7 +27,10 @@ async def build_pq_v8_transaction(
     input_keys = {}
     for item in inputs:
         txn_id = item["id"] if isinstance(item, dict) else item
-        input_items.append(Input(txn_id))
+        input_item = Input(txn_id)
+        if isinstance(item, dict) and item.get("input_txn") is not None:
+            input_item.input_txn = item["input_txn"]
+        input_items.append(input_item)
         if isinstance(item, dict):
             input_keys[txn_id] = item["private_key"]
     output_items = [
@@ -37,9 +40,20 @@ async def build_pq_v8_transaction(
         )
         for item in outputs
     ]
+    relationship_hash = ""
+    if relationship:
+        import hashlib
+
+        raw = (
+            relationship.to_string()
+            if hasattr(relationship, "to_string")
+            else relationship
+        )
+        relationship_hash = hashlib.sha256(raw.encode()).hexdigest()
     txn = Transaction(
         txn_time=txn_time,
         relationship=relationship,
+        relationship_hash=relationship_hash,
         public_key=_public_hex(public_key),
         fee=fee,
         version=CHAIN.MULTI_ROTATION_TXN_VERSION,

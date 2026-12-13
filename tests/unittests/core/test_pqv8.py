@@ -82,3 +82,108 @@ def test_build_pq_multi_rotation_txn():
     assert txn.verify_pq_transaction_signature(txn.hash)
     assert txn.verify_rotation_signatures()
     asyncio.run(txn._verify_multi_rotation(txn.hash, None, True))
+
+
+def test_pq_v8_builder_error_and_hex_paths():
+    from types import SimpleNamespace
+    from yadacoin.core.pqv8 import (
+        build_pq_multi_rotation_txn,
+        build_pq_v8_transaction,
+        _public_hex,
+    )
+
+    assert _public_hex("abcd") == "abcd"
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([1]) * 32)
+    with pytest.raises(ValueError):
+        asyncio.run(
+            build_pq_multi_rotation_txn(
+                tip=SimpleNamespace(),
+                seed_material="x",
+                second_factor="y",
+                outputs=[],
+                rotations=1,
+            )
+        )
+    with pytest.raises(ValueError):
+        asyncio.run(
+            build_pq_multi_rotation_txn(
+                tip=SimpleNamespace(),
+                seed_material="x",
+                second_factor="y",
+                outputs=[],
+                rotations=5,
+            )
+        )
+    txn = asyncio.run(
+        build_pq_v8_transaction(
+            inputs=[],
+            outputs=[],
+            private_key=private_key,
+            public_key=public_key,
+        )
+    )
+    txn.transaction_signature = "bad"
+    with pytest.raises(ValueError):
+        asyncio.run(verify_pq_v8_transaction(txn, {}))
+
+
+def test_pq_v8_builder_change_and_relationship():
+    from types import SimpleNamespace
+    from yadacoin.core.pqkeychain import pq_kel_key
+    from yadacoin.core.pqv8 import build_pq_multi_rotation_txn
+
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([1]) * 32)
+    input_private, input_public = pqcrypto.pq_keypair_from_seed(bytes([2]) * 32)
+    recipient = encode_pq_address(pqcrypto.pq_keypair_from_seed(bytes([3]) * 32)[1])
+    _tip_priv, _tip_pub, tip_addr = pq_kel_key("kel-seed", "pin", 10)
+    input_txn = SimpleNamespace(
+        outputs=[SimpleNamespace(value=5.0, to=encode_pq_address(input_public))]
+    )
+    tip = SimpleNamespace(
+        public_key_hash=tip_addr,
+        counter=5,
+        inception_public_key_hash=tip_addr,
+    )
+    txn = asyncio.run(
+        build_pq_multi_rotation_txn(
+            tip=tip,
+            seed_material="kel-seed",
+            second_factor="pin",
+            inputs=[
+                __import__("yadacoin.core.transaction", fromlist=["Input"]).Input(
+                    "aa" * 32, input_txn=input_txn
+                )
+            ],
+            outputs=[{"to": recipient, "value": 1.0}],
+            relationship="claim",
+        )
+    )
+    assert sorted(out.value for out in txn.outputs) == [1.0, 4.0]
+    assert txn.relationship_hash
+
+
+def test_pq_v8_simple_builder_with_input_txn_and_relationship():
+    from types import SimpleNamespace
+    from yadacoin.core.pqv8 import build_pq_v8_transaction
+
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([1]) * 32)
+    input_private, input_public = pqcrypto.pq_keypair_from_seed(bytes([2]) * 32)
+    input_txn = SimpleNamespace(
+        outputs=[SimpleNamespace(value=5.0, to=encode_pq_address(input_public))]
+    )
+    txn = asyncio.run(
+        build_pq_v8_transaction(
+            inputs=[
+                {
+                    "id": "aa" * 32,
+                    "private_key": input_private,
+                    "input_txn": input_txn,
+                }
+            ],
+            outputs=[],
+            private_key=private_key,
+            public_key=public_key,
+            relationship="claim",
+        )
+    )
+    assert txn.relationship_hash

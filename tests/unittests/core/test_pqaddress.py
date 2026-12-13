@@ -86,3 +86,33 @@ def test_address_key_type_and_upgrade_sequence():
     assert pqaddress.validate_upgrade_sequence([legacy, pq, pq])
     with pytest.raises(pqaddress.PQAddressError):
         pqaddress.validate_upgrade_sequence([pq, legacy])
+
+
+def test_pqaddress_error_paths():
+    pub = synthetic_public_key()
+    hash_bytes = pqaddress.pq_public_key_hash(pub)
+    payload = bytes([pqaddress.PQ_ADDRESS_VERSION]) + hash_bytes
+    with pytest.raises(pqaddress.PQAddressError):
+        pqaddress._convert_bits([256], 8, 5, True)
+    with pytest.raises(pqaddress.PQAddressError):
+        pqaddress._convert_bits([1], 5, 8, False)
+    valid = pqaddress.encode_pq_address(pub)
+    with pytest.raises(pqaddress.PQAddressError):
+        pqaddress.decode_pq_address("yada1b" + valid[6:])
+    words = pqaddress._convert_bits(payload, 8, 5, True)
+    wrong_hrp = pqaddress._bech32m_encode("yadx", words)
+    with pytest.raises(pqaddress.PQAddressError):
+        pqaddress.decode_pq_address(wrong_hrp)
+    short = pqaddress._bech32m_encode(
+        "yada", pqaddress._convert_bits(b"\x01", 8, 5, True)
+    )
+    with pytest.raises(pqaddress.PQAddressError):
+        pqaddress.decode_pq_address(short)
+    wrong_version = pqaddress._bech32m_encode(
+        "yada", pqaddress._convert_bits(b"\x02" + hash_bytes, 8, 5, True)
+    )
+    with pytest.raises(pqaddress.PQAddressError):
+        pqaddress.decode_pq_address(wrong_version)
+    assert not pqaddress.verify_pq_address("not-an-address", pub)
+    with pytest.raises(pqaddress.PQAddressError):
+        pqaddress.address_key_type("")
