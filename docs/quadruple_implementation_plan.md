@@ -29,8 +29,10 @@ combined branch; the individual docs remain the detail references.
   reveals the public key in its witness, and the verifier hashes it and checks
   the signature. Rotation addresses remain specific to their key; KEL
   precommitments store the same typed addresses.
-- **Hardware wallet** holds seeds, derives/provisions PQ keys and rotation
-  precommitments, and the JS wallet signs. It does not sign ML-DSA on-device.
+- **Hardware wallet** mechanics are unchanged: same seed, rotation flow, data
+  structures and QR schema. It only derives/provisions the selected key type
+  (secp or PQ); the JS wallet signs. No on-device signing. Only the YadaCoin JS
+  blockchain module changes; BSC/Base remain secp.
 - **Authorization follows the input type**: a secp input needs a secp
   signature; a PQ input needs ML-DSA. Outputs are independent of the input
   scheme.
@@ -567,17 +569,17 @@ Resolved:
   matching against the block public key/miner identity stays the same.
 - Tokens and verifier claims are v8-only; v7 users need a PQ output to use
   them, like any other recipient.
-- Hardware wallet keeps both paths: the existing secp256k1 WIF/address/KEL
-  rotation provisioning stays unchanged, and a separate PQ path provisions
-  ML-DSA keys/addresses/precommitments. The JS wallet supports both; no
-  on-device signing.
+- Hardware wallet keeps the same mechanics for both key types: same seed,
+  rotation index, precommitment flow and QR schema. Only the derived key
+  (secp vs ML-DSA) and address encoding differ. No schema/data-structure
+  change; only the YadaCoin JS blockchain module is affected.
 - Versions above 8 are always rejected.
 - `VERSION` is 14.0.0; `MIN_VERSION` moves to 14.0.0 at activation.
 
 Still open:
 
-1. Hardware provisioning contract: seed/PQ key export, precommitment format,
-   dual v7/v8 QR and secure storage.
+1. Hardware provisioning values: seed/PQ key encoding and address values in
+   the existing QR schema; no schema or rotation-flow change.
 2. Client ship dates: JS KEL/bridge wallet, password/clients workspace and
    hardware; dual v7/v8 support and mobile benchmarks.
 3. Token rules: issuer/minter authority, pause, recipient KEL inception,
