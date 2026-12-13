@@ -147,3 +147,16 @@ def test_token_relationship_fork_and_version_gate():
     with pytest.raises(TokenOperationException):
         validate_token_relationship(op, 7, CHAIN.TOKEN_OPERATIONS_FORK)
     validate_token_relationship(op, 8, CHAIN.TOKEN_OPERATIONS_FORK)
+
+
+def test_ledger_and_events_serialize_roundtrip():
+    from yadacoin.core.tokenoperation import TokenEvent
+
+    ledger, private_key, owner = setup_ledger()
+    op = permit_op(private_key, owner)
+    events = ledger.apply(op, SPENDER, block_index=10, txn_id="ff" * 32)
+    restored = TokenLedger.from_dict(ledger.to_dict())
+    assert restored.to_dict() == ledger.to_dict()
+    rebuilt = [TokenEvent.from_dict(event.to_dict()) for event in events]
+    restored.reverse(rebuilt)
+    assert restored.balance_of(CREATE, owner) == 1000

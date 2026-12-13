@@ -11,6 +11,7 @@ For commercial license inquiries, contact: info@yadacoin.io
 Full license terms: see LICENSE.txt in this repository.
 """
 
+import copy
 import re
 
 MAX_UINT128 = 2**128 - 1
@@ -554,6 +555,27 @@ class TokenEvent:
             "new_paused": self.new_paused,
         }
 
+    @classmethod
+    def from_dict(cls, data):
+        return cls(
+            seq=data.get("seq"),
+            op=data.get("op"),
+            token_id=data.get("token_id"),
+            txn_id=data.get("txn_id"),
+            block_index=data.get("block_index"),
+            account=data.get("account"),
+            delta_balance=data.get("delta_balance", 0),
+            prev_balance=data.get("prev_balance"),
+            permit_owner=data.get("permit_owner"),
+            permit_nonce=data.get("permit_nonce"),
+            prev_permit_nonce=data.get("prev_permit_nonce"),
+            delta_supply=data.get("delta_supply", 0),
+            prev_supply=data.get("prev_supply"),
+            created_token=data.get("created_token"),
+            prev_paused=data.get("prev_paused"),
+            new_paused=data.get("new_paused"),
+        )
+
     def __repr__(self):
         return (
             f"TokenEvent(seq={self.seq}, op={self.op!r}, token_id={self.token_id!r}, "
@@ -580,6 +602,21 @@ class TokenLedger:
         self.tokens = {}
         self.balances = {}
         self.permit_nonces = {}
+
+    def to_dict(self):
+        return {
+            "tokens": copy.deepcopy(self.tokens),
+            "balances": copy.deepcopy(self.balances),
+            "permit_nonces": copy.deepcopy(self.permit_nonces),
+        }
+
+    @classmethod
+    def from_dict(cls, data):
+        ledger = cls()
+        ledger.tokens = copy.deepcopy(data.get("tokens", {}))
+        ledger.balances = copy.deepcopy(data.get("balances", {}))
+        ledger.permit_nonces = copy.deepcopy(data.get("permit_nonces", {}))
+        return ledger
 
     def token_exists(self, token_id):
         return token_id in self.tokens
