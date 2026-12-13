@@ -197,7 +197,7 @@ Known client implementations:
 | Client | Source / artifact | State and required work |
 |---|---|---|
 | JS KEL wallet + Base/BSC bridge | `/home/t/yadakeyeventwallet` (repo `pdxwebdev/yadacoinwallet`); built bytes copied into `plugins/yadacoinwallet/web/assets/main-Dmyzboa0.js` | YadaCoin v7 builder in `src/blockchains/YadaCoin.js`, plus Base/BSC bridge support; scans the ESP32 QR payloads with `jsqr`. Add ML-DSA-65, v8 rotations/preimage, hybrid element signatures, PQ key storage, Web Worker signing, then rebuild and copy `dist/` |
-| Hardware KEL wallet | `/home/t/yada-wallet` (repo `pdxwebdev/yada-wallet`), ESP32 firmware | Air-gapped YadaCoin/BSC/Base key derivation, rotation index and QR key display; it produces the QR codes the JS wallet scans. Currently no transaction broadcasting. It must emit the additional key material v8/PQ needs (see §2.7); if it must sign v8 reveals, ML-DSA on ESP32 is a substantial firmware and memory project |
+| Hardware KEL wallet | `/home/t/yada-wallet` (repo `pdxwebdev/yada-wallet`), ESP32 firmware | Air-gapped YadaCoin/BSC/Base key derivation, rotation index and QR key display. It keeps both the legacy secp256k1 path and a new PQ path (ML-DSA keygen/addresses/precommitments); the JS wallet supports both. Currently no transaction broadcasting or on-device signing. |
 | Clients workspace / Yada Password | `clients/` in the host repo (gitignored via `clients/*/`), which contains the password app and the distributable JavaScript library (`packages/core`) | Directory is **absent in this checkout**; obtain/sync it, update the shared transaction/crypto module, then rebuild `plugins/passwordrotation/static/mobile/js/main.js` |
 | Yada Password plugin | `plugins/passwordrotation` (repo `pdxwebdev/passwordrotation`) | Ships only the built mobile bundle; source of record is the clients workspace / `packages/core` |
 
@@ -566,8 +566,10 @@ Resolved:
   matching against the block public key/miner identity stays the same.
 - Tokens and verifier claims are v8-only; v7 users need a PQ output to use
   them, like any other recipient.
-- Hardware wallet holds seeds, provisions PQ keys/rotation precommitments; JS
-  signs. No on-device ML-DSA signing.
+- Hardware wallet keeps both paths: the existing secp256k1 WIF/address/KEL
+  rotation provisioning stays unchanged, and a separate PQ path provisions
+  ML-DSA keys/addresses/precommitments. The JS wallet supports both; no
+  on-device signing.
 - Versions above 8 are always rejected.
 - `VERSION` is 14.0.0; `MIN_VERSION` moves to 14.0.0 at activation.
 
