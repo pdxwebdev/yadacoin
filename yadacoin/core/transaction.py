@@ -2201,8 +2201,6 @@ class Transaction(object):
                     "rotations[0] must mirror the transaction-level KEL fields: "
                     + ", ".join(mismatched)
                 )
-            if (first.public_key_hash or "") != (self.public_key_hash or ""):
-                raise ValueError("rotations[0].public_key_hash mismatch")
         return True
 
     def verify_rotation_signatures(self, hash_value=None):
