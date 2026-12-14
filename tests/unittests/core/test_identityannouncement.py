@@ -891,3 +891,220 @@ class TestIdentityAnnouncementVerifyAsync(AsyncTestCase):
         ):
             with self.assertRaises(InvalidTransactionException):
                 await ann.verify(_PUB_HEX)
+
+
+class TestIdentityAnnouncementPQ(unittest.TestCase):
+    def test_pq_public_key_validation(self):
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        with self.assertRaises(ValueError) as ctx:
+            IdentityAnnouncement(
+                username="u", username_signature="s", pq_public_key="zz"
+            )
+        self.assertIn("hex encoded", str(ctx.exception))
+        with self.assertRaises(ValueError) as ctx:
+            IdentityAnnouncement(
+                username="u", username_signature="s", pq_public_key="aa"
+            )
+        self.assertIn("1952-byte", str(ctx.exception))
+
+
+class TestExistsPublicKey(AsyncTestCase):
+    async def test_false_when_no_match(self):
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        cfg = MagicMock()
+
+        async def _find(*args, **kwargs):
+            if False:
+                yield None
+
+        cfg.mongo.async_db.blocks.find = MagicMock(side_effect=_find)
+        cfg.mongo.async_db.miner_transactions.find_one = AsyncMock(return_value=None)
+        self.assertFalse(
+            await IdentityAnnouncement.exists_public_key("pkh", config=cfg)
+        )
+
+    async def test_blockchain_pq_match(self):
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        cfg = MagicMock()
+
+        async def _find(*args, **kwargs):
+            yield {
+                "index": 10,
+                "transactions": [
+                    {
+                        "id": "tx",
+                        "public_key_hash": "pkh",
+                        "relationship": {"identity": {"pq_public_key": "aa"}},
+                    }
+                ],
+            }
+
+        cfg.mongo.async_db.blocks.find = MagicMock(side_effect=_find)
+        cfg.mongo.async_db.miner_transactions.find_one = AsyncMock(return_value=None)
+        self.assertTrue(
+            await IdentityAnnouncement.exists_public_key(
+                "pkh", require_pq=True, config=cfg
+            )
+        )
+
+    async def test_batch_object_and_exclude(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        cfg = MagicMock()
+
+        async def _find(*args, **kwargs):
+            if False:
+                yield None
+
+        cfg.mongo.async_db.blocks.find = MagicMock(side_effect=_find)
+        cfg.mongo.async_db.miner_transactions.find_one = AsyncMock(return_value=None)
+        ann = object.__new__(IdentityAnnouncement)
+        ann.pq_public_key = "aa"
+        tx = SimpleNamespace(
+            relationship=ann, public_key_hash="pkh", transaction_signature="tx"
+        )
+        self.assertTrue(
+            await IdentityAnnouncement.exists_public_key(
+                "pkh", require_pq=True, batch_txns=[tx], config=cfg
+            )
+        )
+        self.assertFalse(
+            await IdentityAnnouncement.exists_public_key(
+                "pkh",
+                require_pq=True,
+                batch_txns=[tx],
+                exclude_txn_sig="tx",
+                config=cfg,
+            )
+        )
+
+    async def test_extra_blocks_scope_and_fork_indices(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        cfg = MagicMock()
+        for name in ("blocks", "miner_transactions"):
+            setattr(
+                cfg.mongo.async_db,
+                name,
+                MagicMock(
+                    find=MagicMock(return_value=iter([])),
+                    find_one=AsyncMock(return_value=None),
+                ),
+            )
+
+        async def _find(*args, **kwargs):
+            if False:
+                yield None
+
+        cfg.mongo.async_db.blocks.find = MagicMock(side_effect=_find)
+        doc = {
+            "id": "tx",
+            "public_key_hash": "pkh",
+            "relationship": {"identity": {"pq_public_key": "aa"}},
+        }
+        self.assertFalse(
+            await IdentityAnnouncement.exists_public_key(
+                "pkh",
+                require_pq=True,
+                extra_blocks=[SimpleNamespace(index=5, transactions=[doc])],
+                below_index=5,
+                config=cfg,
+            )
+        )
+        self.assertTrue(
+            await IdentityAnnouncement.exists_public_key(
+                "pkh",
+                require_pq=True,
+                extra_blocks=[SimpleNamespace(index=5, transactions=[doc])],
+                below_index=6,
+                config=cfg,
+            )
+        )
+
+    async def test_mempool_hit(self):
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        cfg = MagicMock()
+
+        async def _find(*args, **kwargs):
+            if False:
+                yield None
+
+        cfg.mongo.async_db.blocks.find = MagicMock(side_effect=_find)
+        cfg.mongo.async_db.miner_transactions.find_one = AsyncMock(
+            return_value={"id": "tx"}
+        )
+        self.assertTrue(
+            await IdentityAnnouncement.exists_public_key(
+                "pkh", require_pq=False, config=cfg
+            )
+        )
+
+
+class TestIdentityVerifyPQ(AsyncTestCase):
+    def _annotation(self):
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        return IdentityAnnouncement(
+            username="example.com",
+            username_signature=_make_valid_sig("example.com", _PRIV_HEX),
+            identity_type="dns",
+            pq_public_key="aa" * 1952,
+        )
+
+    async def test_invalid_public_key(self):
+        from yadacoin.core.transaction import InvalidTransactionException
+
+        ann = self._annotation()
+        ann.verify_username_signature = MagicMock(return_value=True)
+        with self.assertRaises(InvalidTransactionException) as ctx:
+            await ann.verify("zz")
+        self.assertIn("invalid public key", str(ctx.exception))
+
+    async def test_existing_pq_commitment_rejected(self):
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+        from yadacoin.core.transaction import InvalidTransactionException
+
+        ann = self._annotation()
+        with patch.object(
+            IdentityAnnouncement, "exists_public_key", AsyncMock(return_value=True)
+        ):
+            with self.assertRaises(InvalidTransactionException) as ctx:
+                await ann.verify(_PUB_HEX, below_index=1)
+        self.assertIn("already has an ML-DSA commitment", str(ctx.exception))
+
+    async def test_migration_closed_after_activation(self):
+        from yadacoin.core.chain import CHAIN
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+        from yadacoin.core.transaction import InvalidTransactionException
+
+        ann = self._annotation()
+        with patch.object(
+            IdentityAnnouncement,
+            "exists_public_key",
+            AsyncMock(side_effect=[False, True]),
+        ):
+            with self.assertRaises(InvalidTransactionException) as ctx:
+                await ann.verify(_PUB_HEX, below_index=CHAIN.PQ_SIGNATURE_FORK)
+        self.assertIn("migration closed", str(ctx.exception))
+
+    async def test_migration_allowed_before_activation(self):
+        from yadacoin.core.chain import CHAIN
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        ann = self._annotation()
+        with patch.object(
+            IdentityAnnouncement,
+            "exists_public_key",
+            AsyncMock(side_effect=[False, True]),
+        ), patch.object(
+            IdentityAnnouncement, "exists_username", AsyncMock(return_value=False)
+        ):
+            await ann.verify(_PUB_HEX, below_index=CHAIN.PQ_SIGNATURE_FORK - 1)
