@@ -2027,3 +2027,31 @@ class TestApplyContentTakedowns(ConsensusBase):
         await self.consensus._apply_content_takedowns(block)
 
         self.consensus.mongo.async_db.blocks.update_many.assert_not_called()
+
+
+class TestTokenTakedownExemption(ConsensusBase):
+    async def test_token_target_is_not_cleared_or_archived(self):
+        result = MagicMock()
+        result.modified_count = 1
+        db = self.consensus.mongo.async_db
+        db.blocks.find_one = AsyncMock(
+            return_value={
+                "transactions": [
+                    {
+                        "id": "token_txn",
+                        "relationship": {"token": {"op": "transfer"}},
+                    }
+                ]
+            }
+        )
+        db.blocks.update_many = AsyncMock(return_value=result)
+        db.content_takedown_archive = MagicMock()
+        db.content_takedown_archive.insert_one = AsyncMock()
+        self.consensus.config.content_takedown_auto_comply = frozenset(["csam"])
+        self.consensus.config.content_takedown_comply_and_save = frozenset()
+
+        block = _mk_block(transactions=[_mk_takedown_txn("token_txn", "csam")])
+        await self.consensus._apply_content_takedowns(block)
+
+        db.blocks.update_many.assert_not_called()
+        db.content_takedown_archive.insert_one.assert_not_called()

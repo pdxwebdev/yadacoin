@@ -937,12 +937,22 @@ class Consensus(object):
             )
             original_relationship = ""
             found_target = False
+            token_target = False
             if target_block:
                 for stored_txn in target_block.get("transactions", []):
                     if stored_txn.get("id") == target_id:
                         original_relationship = stored_txn.get("relationship", "")
                         found_target = True
+                        token_target = (
+                            isinstance(original_relationship, dict)
+                            and "token" in original_relationship
+                        )
                         break
+
+            # Token operations are consensus state and are exempt from the
+            # node-local content-takedown policy.  Never clear their carrier.
+            if token_target:
+                continue
 
             # If archiving, locate and save the original relationship value first.
             if should_save and found_target:
