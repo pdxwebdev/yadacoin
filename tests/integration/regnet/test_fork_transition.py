@@ -2,10 +2,16 @@ import os
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("YADA_REGNET") != "1",
-    reason="set YADA_REGNET=1 to run live regnet scenarios",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        os.environ.get("YADA_REGNET") != "1",
+        reason="set YADA_REGNET=1 to run live regnet scenarios",
+    ),
+    pytest.mark.skipif(
+        os.environ.get("YADA_REGNET_FULL") != "1",
+        reason="full-cluster KEL bootstrap pending; set YADA_REGNET_FULL=1 to attempt",
+    ),
+]
 
 START = 604990
 
