@@ -32,11 +32,16 @@ def test_v8_single_node_production(regnet, monkeypatch):
     height, _ = cluster.wait_converged(timeout=30)
     assert height == START - 1 + 5
 
-    block = cluster.db(4)["blocks"].find_one({"index": V8})
-    assert block is not None
-    assert len(block["public_key"]) // 2 == 1952
-    assert len(block["id"]) > 4000
-    coinbase = block["transactions"][0]
-    assert coinbase["version"] == 8
-    assert len(coinbase["pq_public_key"]) // 2 == 1952
-    assert coinbase["outputs"][0]["to"].startswith("yada1")
+    blocks = cluster.db(4)["blocks"]
+    before = blocks.find_one({"index": V8 - 1})
+    at = blocks.find_one({"index": V8})
+    after = blocks.find_one({"index": V8 + 1})
+    assert before and at and after
+    assert before["transactions"][0]["version"] == 7
+    for block in (at, after):
+        assert len(block["public_key"]) // 2 == 1952
+        assert len(block["id"]) > 4000
+        coinbase = block["transactions"][0]
+        assert coinbase["version"] == 8
+        assert len(coinbase["pq_public_key"]) // 2 == 1952
+        assert coinbase["outputs"][0]["to"].startswith("yada1")

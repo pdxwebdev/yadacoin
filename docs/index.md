@@ -13,6 +13,7 @@ Welcome to the YadaCoin developer documentation.
 * [KEL Multi-Rotation Transactions (v8)](./kel_dual_rotation_v8) - Single-transaction KEL advance and the remaining implementation phases.
 * [Quadruple Implementation Plan](./quadruple_implementation_plan) - Combined tokens + ML-DSA-65 + KEL v8 + verifier claims integration contract.
 * [Integration Testing](./integration_testing) - Configurable scenario catalog, runner and kickoff/monitoring dashboard.
+* [Quadruple Release Checklist](./release_checklist) - Release gates, audit scope, regnet soak and activation rehearsal.
 * [`API`](./API) - Create a new project.
     * [`explorer`](./API/explorer) - Explorer endpoints will return relevant blockchain information for various search terms.
     * [`graph`](./API/graph) - Endpoints necessary for creating a YadaCoin enabled application.

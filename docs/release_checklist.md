@@ -1,0 +1,65 @@
+# Quadruple Release Checklist
+
+Status as of the `feat/quadruple-implementation` branch.
+
+## Code gates
+
+- [x] `VERSION` is `14.0.0`; `MIN_VERSION` remains `11.0.27` until activation.
+- [x] All production activation heights are at or below `627000`.
+- [x] PQ-only v8: ML-DSA transaction signatures, per-input witnesses, PQ KEL
+  keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
+- [x] v7 secp transactions remain valid and includable as non-coinbase.
+- [x] KEL one-way secp-to-PQ upgrade; PQ inception allowed.
+- [x] Tokens are permits-only with one-time nonces, expiry, ML-DSA owner proof,
+  issuer/minter pause, recipient KEL inception, caps, and takedown exemption.
+- [x] `yadacoin.core` unit coverage: **100.00%**.
+- [x] Full unit suite: **3,568 passed**.
+- [x] In-process integration scenarios: **29 passed, 4 skipped**.
+- [x] Live regnet `h-1 / h / h+1` rehearsal: v7 coinbase at `h-1`, PQ block key
+  and v8 coinbase at `h` and `h+1`: **1 passed**.
+- [ ] Full 4-node v8 regnet soak (block propagation plus token activity).
+- [ ] Independent security audit.
+- [ ] Public testnet activation rehearsal.
+
+## Independent audit scope
+
+- ML-DSA-65 key derivation, address domain separation, and seed handling.
+- v8 transaction preimage, transaction signature, and per-input witnesses.
+- KEL v8 fused rotation expansion, hash links, element signatures, and one-way
+  secp-to-PQ transition.
+- v8 coinbase construction, block signing, and coinbase matching.
+- Token permit domain, nonce monotonicity, expiry, caps, and reorg state.
+- Verifier claim/revocation carriers and trust-anchor pinning.
+- DoS review: batch/size limits, ML-DSA verification cost, mempool admission.
+
+## Regnet soak acceptance
+
+Command:
+
+```bash
+YADA_REGNET=1 pytest tests/integration/regnet -q
+```
+
+Full-cluster variant requires `YADA_REGNET_FULL=1`. Soak passes when:
+
+- All nodes converge to the same tip after each mined block.
+- v8 blocks propagate over TCP to every peer.
+- Token operations apply identically on every node and reverse cleanly on reorg.
+- No node logs invalid-signature, KEL-transition, or token-state errors.
+- Monitored memory remains below the MongoDB 3 GB cgroup cap.
+
+## Activation rehearsal
+
+- Run four nodes at `h-1` with the release build.
+- Confirm v7 transactions and a v7 coinbase are accepted at `h-1`.
+- Mine across `h`: exactly one v8 coinbase, PQ block key, and v8 transactions.
+- Confirm the first v7 post-activation transaction is accepted but cannot be a
+  coinbase.
+- Exercise a KEL upgrade, a token permit, and a reorg across `h`.
+- Verify all nodes converge and restart cleanly.
+
+## Deferred
+
+- Hardware wallet selector, chunked ML-DSA private-key QR provisioning, and
+  device benchmarks. The host keygen/parity proof remains in `pq_poc`.
+- Client PQ UI beyond the recovered passwordrotation signing library.
