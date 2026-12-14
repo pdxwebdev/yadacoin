@@ -35,13 +35,13 @@ from yadacoin.core.contenttakedown import (
     MINIMUM_TAKEDOWN_FEE,
     ContentTakedownAnnouncement,
 )
+from yadacoin.core.credentialannouncement import CredentialAnnouncement
+from yadacoin.core.credentialreceipt import CredentialReceipt
 from yadacoin.core.dualrotation import (
     KELRotationElement,
     rotations_to_string,
     validate_rotations,
 )
-from yadacoin.core.credentialannouncement import CredentialAnnouncement
-from yadacoin.core.credentialreceipt import CredentialReceipt
 from yadacoin.core.fileannouncement import FileAnnouncement
 from yadacoin.core.identityannouncement import IdentityAnnouncement
 from yadacoin.core.nodeannouncement import NodeAnnouncement
@@ -974,12 +974,14 @@ class Transaction(object):
         inception = getattr(self, "inception_public_key_hash", None)
         if not inception and isinstance(self.relationship, IdentityAnnouncement):
             inception = self.public_key_hash
-        if not inception:
-            return None
 
         own_commitments = set()
         prior_commitments = set()
         own = self._pq_commitment_from_tx(self)
+        if self.coinbase and own:
+            return own[0]
+        if not inception:
+            return None
         if own:
             own_commitments.add(own[0])
 
@@ -1168,7 +1170,10 @@ class Transaction(object):
         if getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION:
             public_hex = expected_pq_public or self.public_key
             try:
-                public = bytes.fromhex(public_hex)
+                if isinstance(public_hex, (bytes, bytearray)):
+                    public = bytes(public_hex)
+                else:
+                    public = bytes.fromhex(public_hex)
             except (TypeError, ValueError):
                 raise InvalidTransactionSignatureException(
                     "v8 transaction has no valid ML-DSA public key"
@@ -1708,8 +1713,10 @@ class Transaction(object):
             else False
         )
 
+        owned_output_addresses = {}
         async for txn in self.get_inputs(self.inputs):
             txn_input = None
+            owned_addresses = []
             if txn.input_txn:
                 input_txn = txn.input_txn
                 txn_input = txn.input_txn
@@ -1776,11 +1783,36 @@ class Transaction(object):
                 if owned:
                     found = True
                     total_input += float(output.value)
+                    if out_to not in owned_addresses:
+                        owned_addresses.append(out_to)
 
             if not found:
                 raise InvalidTransactionException(
                     "using inputs from a transaction where you were not one of the recipients."
                 )
+            owned_output_addresses[txn.id] = owned_addresses
+
+        if (
+            getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
+            and self.inputs
+            and not self.coinbase
+        ):
+            from yadacoin.core.pqsignature import PQSignatureProof
+
+            for input_item in self.inputs:
+                if not input_item.witness:
+                    raise InvalidTransactionException(
+                        f"v8 input {input_item.id} has no PQ witness"
+                    )
+                proof = PQSignatureProof.from_dict(input_item.witness)
+                candidates = owned_output_addresses.get(input_item.id, [])
+                if not any(
+                    proof.verify(verify_hash.encode("utf-8"), candidate)
+                    for candidate in candidates
+                ):
+                    raise InvalidTransactionException(
+                        f"invalid PQ witness for input {input_item.id}"
+                    )
 
         if block is not None and not self.coinbase:
             from yadacoin.core.block import Block

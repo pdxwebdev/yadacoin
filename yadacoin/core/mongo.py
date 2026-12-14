@@ -1472,8 +1472,10 @@ class Mongo(object):
             )
 
         # Protocol fork: one-time truncate so nodes re-verify/resync from 605075.
-        FORK_REVERIFY_INDEX = 605075
-        fork_migration_id = "fork_reverify_605075"
+        from yadacoin.core.chain import CHAIN
+
+        FORK_REVERIFY_INDEX = CHAIN.KEL_PROTOCOL_REVERIFY_FORK
+        fork_migration_id = f"fork_reverify_{FORK_REVERIFY_INDEX}"
         try:
             fork_done = self.db.migrations.find_one(
                 {"_id": fork_migration_id, "complete": True}

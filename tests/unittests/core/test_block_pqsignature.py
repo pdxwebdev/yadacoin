@@ -51,3 +51,34 @@ def test_pq_coinbase_matching_and_version_rule():
     coinbase.version = 7
     assert not Block.coinbase_version_allowed(block.index, coinbase)
     assert Block.coinbase_version_allowed(block.index - 1, coinbase)
+
+
+def test_v8_coinbase_is_single_pq_transaction(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from yadacoin.core.nodestester import NodesTester
+    from yadacoin.core.pqaddress import encode_pq_address
+
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes(range(32)))
+    monkeypatch.setattr(NodesTester, "successful_nodes", [], raising=False)
+    block = Block()
+    block.index = CHAIN.KEL_MULTI_ROTATION_FORK
+    block.time = 1700000000
+    block.config = SimpleNamespace(
+        kel_manager=SimpleNamespace(node_pq_keypair=lambda: (private_key, public_key))
+    )
+    coinbase = asyncio.run(block.pay_masternodes([], None, 100))
+    assert coinbase.version == CHAIN.MULTI_ROTATION_TXN_VERSION
+    assert coinbase.public_key == public_key.hex()
+    assert coinbase.pq_public_key == public_key.hex()
+    assert coinbase.inputs == []
+    assert coinbase.outputs[0].to == encode_pq_address(public_key)
+    assert pqcrypto.mldsa_verify(
+        coinbase.transaction_signature,
+        coinbase.hash.encode("utf-8"),
+        public_key,
+    )
+    assert block.public_key == public_key.hex()
+    assert Block.is_coinbase(block, coinbase)
+    assert Block.coinbase_version_allowed(block.index, coinbase)

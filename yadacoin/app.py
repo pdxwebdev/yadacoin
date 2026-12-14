@@ -999,6 +999,7 @@ class NodeApplication(Application):
                 self.config.network = options.network
 
         self.config.reset = options.reset
+        CHAIN.load_env_fork_overrides(self.config.network)
         if options.mongohost and self.config.mongodb_host in (
             "localhost",
             "127.0.0.1",

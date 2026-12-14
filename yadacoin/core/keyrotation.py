@@ -905,7 +905,8 @@ class NodeKeyRotationManager:
                         else ""
                     ),
                     "pq_commitment_verified": bool(
-                        self._pq_commitments_active() and getattr(self, "pq_public_key", "")
+                        self._pq_commitments_active()
+                        and getattr(self, "pq_public_key", "")
                     ),
                     "timestamp": time.time(),
                 },
@@ -986,6 +987,17 @@ class NodeKeyRotationManager:
         if not key or not self._pq_private_key:
             return False
         return self._pq_private_key, bytes.fromhex(key)
+
+    def node_pq_keypair(self):
+        """Return the node's derived ML-DSA keypair even before activation.
+
+        Producers need it when constructing the first v8 block; registering the
+        process-wide signing key still waits for ``_pq_protocol_active`` so v7
+        signatures cannot accidentally become hybrid early.
+        """
+        if self._pq_private_key is None or not self.pq_public_key:
+            return None
+        return self._pq_private_key, bytes.fromhex(self.pq_public_key)
 
     def _main_pq_keypair_for_signing(self):
         if not self._pq_protocol_active():
@@ -1607,9 +1619,7 @@ class NodeKeyRotationManager:
             )
             if identity_txn_id and not _branch_identity_fork_active(config):
                 identity_txn_id = ""
-            _branch_pq_pair = self._branch_pq_keypair_for_signing(
-                identity_announcement
-            )
+            _branch_pq_pair = self._branch_pq_keypair_for_signing(identity_announcement)
             branch_rel = BranchAnnouncement(
                 prerotated_key_hash=kp0_address,
                 twice_prerotated_key_hash=kp1_address,
@@ -3052,7 +3062,11 @@ class NodeKeyRotationManager:
 
         try:
             check_multi_rotation = CHAIN.multi_rotation_fork_active(
-                getattr(getattr(getattr(config, "LatestBlock", None), "block", None), "index", None)
+                getattr(
+                    getattr(getattr(config, "LatestBlock", None), "block", None),
+                    "index",
+                    None,
+                )
             )
             await txn.verify(
                 check_kel=True,

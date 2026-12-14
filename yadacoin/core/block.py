@@ -19,11 +19,11 @@ import time
 from decimal import Decimal, getcontext, localcontext
 from logging import getLogger
 
+import pyrx
 from bitcoin.signmessage import BitcoinMessage, VerifyMessage
 from bitcoin.wallet import P2PKHBitcoinAddress
 from coincurve.utils import verify_signature
 
-import pyrx
 import yadacoin.core.config
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.config import Config
@@ -251,7 +251,10 @@ class Block(object):
         if nonce:
             block.nonce = str(nonce)
 
-        triplet = await config.kel_manager.advance_block_ratchet(block=block)
+        if index >= CHAIN.KEL_MULTI_ROTATION_FORK:
+            triplet = None
+        else:
+            triplet = await config.kel_manager.advance_block_ratchet(block=block)
 
         # Template-only coinbase confirming KEL step (no preceding block-reanchor
         # U/C pair). Parent must be the on-chain KEL tip (see advance_block_ratchet).
@@ -352,6 +355,7 @@ class Block(object):
         which provides the KEL fields and signing key for the coinbase,
         continuing the key derivation lineage from the re-anchor pair.
         """
+        from yadacoin.core import pqcrypto as _pqcrypto
         from yadacoin.core.keyrotation import KelMiningRatchetNotReady
 
         index = self.index
@@ -362,6 +366,27 @@ class Block(object):
         # too large.  Recompute from the surviving non-coinbase transactions and
         # rebuild the coinbase in-place.
         if index >= CHAIN.PAY_MASTER_NODES_FORK:
+            if index >= CHAIN.KEL_MULTI_ROTATION_FORK:
+                from types import SimpleNamespace
+
+                from yadacoin.core.pqaddress import encode_pq_address
+
+                pq_priv, pq_pub = self.config.kel_manager.node_pq_keypair()
+                if not pq_priv or not pq_pub:
+                    raise KelMiningRatchetNotReady(
+                        "v8 coinbase requires an ML-DSA node key"
+                    )
+                miner_address = encode_pq_address(pq_pub)
+                triplet = SimpleNamespace(
+                    coinbase_prerotated=miner_address,
+                    coinbase_twice_prerotated="",
+                    coinbase_public_key_hash="",
+                    coinbase_prev_public_key_hash="",
+                    coinbase_counter=None,
+                    coinbase_inception_public_key_hash="",
+                    signer_public_key=pq_pub.hex(),
+                    signer_private_key=pq_priv,
+                )
             if triplet is None or not getattr(triplet, "coinbase_prerotated", None):
                 raise KelMiningRatchetNotReady(
                     "pay_masternodes requires a complete ReanchorTriplet "
@@ -436,7 +461,11 @@ class Block(object):
             block_time = getattr(self, "time", None)
             new_coinbase = Transaction(
                 txn_time=int(block_time) if block_time else int(time.time()),
-                version=7,
+                version=(
+                    CHAIN.MULTI_ROTATION_TXN_VERSION
+                    if index >= CHAIN.KEL_MULTI_ROTATION_FORK
+                    else 7
+                ),
                 outputs=updated_outputs,
                 coinbase=True,
             )
@@ -444,27 +473,36 @@ class Block(object):
             return
 
         new_coinbase.public_key = triplet.signer_public_key
-        new_coinbase.prerotated_key_hash = triplet.coinbase_prerotated
-        new_coinbase.twice_prerotated_key_hash = triplet.coinbase_twice_prerotated
-        new_coinbase.public_key_hash = triplet.coinbase_public_key_hash
-        new_coinbase.prev_public_key_hash = triplet.coinbase_prev_public_key_hash
-        if getattr(triplet, "coinbase_counter", None) is not None:
-            new_coinbase.counter = triplet.coinbase_counter
-        if getattr(triplet, "coinbase_inception_public_key_hash", None):
-            new_coinbase.inception_public_key_hash = (
-                triplet.coinbase_inception_public_key_hash
-            )
+        self.public_key = triplet.signer_public_key
+        if index >= CHAIN.KEL_MULTI_ROTATION_FORK:
+            new_coinbase.pq_public_key = triplet.signer_public_key
+            new_coinbase.template_kel = False
+        else:
+            new_coinbase.prerotated_key_hash = triplet.coinbase_prerotated
+            new_coinbase.twice_prerotated_key_hash = triplet.coinbase_twice_prerotated
+            new_coinbase.public_key_hash = triplet.coinbase_public_key_hash
+            new_coinbase.prev_public_key_hash = triplet.coinbase_prev_public_key_hash
+            if getattr(triplet, "coinbase_counter", None) is not None:
+                new_coinbase.counter = triplet.coinbase_counter
+            if getattr(triplet, "coinbase_inception_public_key_hash", None):
+                new_coinbase.inception_public_key_hash = (
+                    triplet.coinbase_inception_public_key_hash
+                )
+            new_coinbase.template_kel = True
         self_output.to = triplet.coinbase_prerotated
 
         new_coinbase.hash = await new_coinbase.generate_hash()
-        from yadacoin.core import pqcrypto as _pqcrypto
-
-        new_coinbase.transaction_signature = NodeKeyRotationManager._sign(
-            triplet.signer_private_key,
-            new_coinbase.hash,
-            pq_keypair=_pqcrypto.node_pq_keypair() or False,
-        )
-        new_coinbase.template_kel = True
+        if index >= CHAIN.KEL_MULTI_ROTATION_FORK:
+            new_coinbase.transaction_signature = _pqcrypto.mldsa_sign(
+                new_coinbase.hash.encode("utf-8"),
+                triplet.signer_private_key,
+            )
+        else:
+            new_coinbase.transaction_signature = NodeKeyRotationManager._sign(
+                triplet.signer_private_key,
+                new_coinbase.hash,
+                pq_keypair=_pqcrypto.node_pq_keypair() or False,
+            )
         return new_coinbase
 
     @staticmethod
@@ -1485,9 +1523,9 @@ class Block(object):
                             except Exception:
                                 # Fail closed: cannot prove distinct KELs.
                                 failed = True
-                        used_inputs[
-                            (x.id, transaction_obj.public_key)
-                        ] = transaction_obj
+                        used_inputs[(x.id, transaction_obj.public_key)] = (
+                            transaction_obj
+                        )
                         used_inputs_by_id[x.id] = (
                             transaction_obj.public_key,
                             spender_inc,
@@ -1735,7 +1773,16 @@ class Block(object):
             )
             raise Exception("Invalid block hash")
 
-        address = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(self.public_key)))
+        public_key_bytes = bytes.fromhex(self.public_key)
+        if (
+            int(self.index) >= CHAIN.KEL_MULTI_ROTATION_FORK
+            and len(public_key_bytes) == 1952
+        ):
+            from yadacoin.core.pqaddress import encode_pq_address
+
+            address = encode_pq_address(public_key_bytes)
+        else:
+            address = str(P2PKHBitcoinAddress.from_pubkey(public_key_bytes))
         self.verify_signature(address)
 
         for txn in self.transactions:
@@ -1753,9 +1800,19 @@ class Block(object):
                         raise Exception(
                             "KEL transaction has no ML-DSA identity commitment"
                         )
-                    _tx_address = str(
-                        P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(txn.public_key))
-                    )
+                    txn_public_bytes = bytes.fromhex(txn.public_key)
+                    if (
+                        getattr(txn, "version", None)
+                        == CHAIN.MULTI_ROTATION_TXN_VERSION
+                        and len(txn_public_bytes) == 1952
+                    ):
+                        from yadacoin.core.pqaddress import encode_pq_address
+
+                        _tx_address = encode_pq_address(txn_public_bytes)
+                    else:
+                        _tx_address = str(
+                            P2PKHBitcoinAddress.from_pubkey(txn_public_bytes)
+                        )
                     txn.verify_signature(
                         _tx_address,
                         hash_value=txn.hash,
@@ -2234,9 +2291,7 @@ class Block(object):
             else _pqc.mldsa_public_key_bytes(private_key)
         )
         self.public_key = public.hex()
-        self.signature = _pqc.mldsa_sign(
-            self.hash.encode("utf-8"), private_key
-        )
+        self.signature = _pqc.mldsa_sign(self.hash.encode("utf-8"), private_key)
         return self
 
     def verify_pq_block_signature(self):
@@ -2246,9 +2301,7 @@ class Block(object):
             public = bytes.fromhex(self.public_key)
         except (TypeError, ValueError):
             return False
-        return _pqc.mldsa_verify(
-            self.signature, self.hash.encode("utf-8"), public
-        )
+        return _pqc.mldsa_verify(self.signature, self.hash.encode("utf-8"), public)
 
     def verify_signature(self, address):
         from yadacoin.core import pqcrypto as _pqc

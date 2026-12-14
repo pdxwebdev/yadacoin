@@ -261,11 +261,15 @@ class MiningPool(object):
         if test_hash < int(block_candidate.target) or self.config.network == "regnet":
             from yadacoin.core import pqcrypto as _pqcrypto
 
-            block_candidate.signature = self.config.kel_manager._sign(
-                block_candidate.private_key,
-                block_candidate.hash,
-                pq_keypair=_pqcrypto.node_pq_keypair() or False,
-            )
+            if block_candidate.index >= CHAIN.KEL_MULTI_ROTATION_FORK:
+                pq_priv, pq_pub = self.config.kel_manager.node_pq_keypair()
+                block_candidate.sign_pq_block(pq_priv, pq_pub)
+            else:
+                block_candidate.signature = self.config.kel_manager._sign(
+                    block_candidate.private_key,
+                    block_candidate.hash,
+                    pq_keypair=_pqcrypto.node_pq_keypair() or False,
+                )
 
             if header != block_candidate.header:
                 return {
@@ -322,11 +326,15 @@ class MiningPool(object):
         ):
             from yadacoin.core import pqcrypto as _pqcrypto
 
-            block_candidate.signature = self.config.kel_manager._sign(
-                block_candidate.private_key,
-                block_candidate.hash,
-                pq_keypair=_pqcrypto.node_pq_keypair() or False,
-            )
+            if block_candidate.index >= CHAIN.KEL_MULTI_ROTATION_FORK:
+                pq_priv, pq_pub = self.config.kel_manager.node_pq_keypair()
+                block_candidate.sign_pq_block(pq_priv, pq_pub)
+            else:
+                block_candidate.signature = self.config.kel_manager._sign(
+                    block_candidate.private_key,
+                    block_candidate.hash,
+                    pq_keypair=_pqcrypto.node_pq_keypair() or False,
+                )
 
             try:
                 await block_candidate.verify()

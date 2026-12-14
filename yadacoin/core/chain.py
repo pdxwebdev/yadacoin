@@ -15,6 +15,9 @@ Full license terms: see LICENSE.txt in this repository.
 This is a class to store the global chain params
 """
 
+import json
+import os
+
 from yadacoin.core.config import Config
 
 
@@ -135,6 +138,8 @@ class CHAIN(object):
     # relationships are rejected during transaction verification.
     # Placeholder height — set before mainnet activation.
     KEL_BRANCH_ANNOUNCEMENT_FORK = 605000
+    # One-time local chain truncation point for the protocol fork (see mongo.py).
+    KEL_PROTOCOL_REVERIFY_FORK = 605075
     # Reject a second KEL inception for the same public_key_hash / inception
     # tag even when the transaction id is identical (same-id re-inclusion) or
     # when username uniqueness is bypassed by exclude_txn_sig. Last duplicate
@@ -201,6 +206,55 @@ class CHAIN(object):
     PQ_SIGNATURE_FORK = 627000
     if PQ_SIGNATURE_FORK < PQ_COMMITMENT_FORK:
         raise ValueError("PQ_SIGNATURE_FORK must be at or after PQ_COMMITMENT_FORK")
+
+    FORK_OVERRIDE_ENV = "YADA_REGNET_FORK_OVERRIDES"
+
+    @classmethod
+    def fork_constant_names(cls):
+        return sorted(
+            name
+            for name, value in vars(cls).items()
+            if name.isupper() and "FORK" in name and isinstance(value, int)
+        )
+
+    @classmethod
+    def apply_fork_overrides(cls, overrides: dict, network: str) -> dict:
+        """Override fork heights. Refused on every network except regnet."""
+        if network != "regnet":
+            raise ValueError("fork height overrides are only allowed on regnet")
+        cls._snapshot_fork_defaults()
+        known = set(cls.fork_constant_names())
+        applied = {}
+        for name, value in overrides.items():
+            if name not in known:
+                raise ValueError(f"unknown fork constant: {name}")
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"fork height for {name} must be a non-negative int")
+            applied[name] = value
+        for name, value in applied.items():
+            setattr(cls, name, value)
+        if cls.PQ_SIGNATURE_FORK < cls.PQ_COMMITMENT_FORK:
+            cls.reset_fork_overrides()
+            raise ValueError("PQ_SIGNATURE_FORK must be at or after PQ_COMMITMENT_FORK")
+        return applied
+
+    @classmethod
+    def _snapshot_fork_defaults(cls) -> None:
+        if "_FORK_DEFAULTS" not in cls.__dict__:
+            cls._FORK_DEFAULTS = {n: getattr(cls, n) for n in cls.fork_constant_names()}
+
+    @classmethod
+    def reset_fork_overrides(cls) -> None:
+        cls._snapshot_fork_defaults()
+        for name, value in cls._FORK_DEFAULTS.items():
+            setattr(cls, name, value)
+
+    @classmethod
+    def load_env_fork_overrides(cls, network: str) -> dict:
+        raw = os.environ.get(cls.FORK_OVERRIDE_ENV)
+        if not raw:
+            return {}
+        return cls.apply_fork_overrides(json.loads(raw), network)
 
     @classmethod
     def target_block_time(cls, network: str):

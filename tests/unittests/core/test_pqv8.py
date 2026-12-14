@@ -86,10 +86,11 @@ def test_build_pq_multi_rotation_txn():
 
 def test_pq_v8_builder_error_and_hex_paths():
     from types import SimpleNamespace
+
     from yadacoin.core.pqv8 import (
+        _public_hex,
         build_pq_multi_rotation_txn,
         build_pq_v8_transaction,
-        _public_hex,
     )
 
     assert _public_hex("abcd") == "abcd"
@@ -129,6 +130,7 @@ def test_pq_v8_builder_error_and_hex_paths():
 
 def test_pq_v8_builder_change_and_relationship():
     from types import SimpleNamespace
+
     from yadacoin.core.pqkeychain import pq_kel_key
     from yadacoin.core.pqv8 import build_pq_multi_rotation_txn
 
@@ -164,6 +166,7 @@ def test_pq_v8_builder_change_and_relationship():
 
 def test_pq_v8_simple_builder_with_input_txn_and_relationship():
     from types import SimpleNamespace
+
     from yadacoin.core.pqv8 import build_pq_v8_transaction
 
     private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([1]) * 32)
@@ -187,3 +190,51 @@ def test_pq_v8_simple_builder_with_input_txn_and_relationship():
         )
     )
     assert txn.relationship_hash
+
+
+def test_v8_verify_rejects_missing_or_invalid_input_witness():
+    from types import SimpleNamespace
+
+    from yadacoin.core.transaction import Output, Transaction
+
+    block = SimpleNamespace(index=627000, public_key="")
+
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([9]) * 32)
+    address = encode_pq_address(public_key)
+    recipient = encode_pq_address(pqcrypto.pq_keypair_from_seed(bytes([10]) * 32)[1])
+    parent = Transaction(
+        txn_time=1,
+        public_key=public_key.hex(),
+        outputs=[Output(address, 2)],
+        version=7,
+    )
+    parent.transaction_signature = "11" * 32
+
+    def build_child():
+        child = asyncio.run(
+            build_pq_v8_transaction(
+                inputs=[
+                    {"id": parent.transaction_signature, "private_key": private_key}
+                ],
+                outputs=[{"to": recipient, "value": 2}],
+                private_key=private_key,
+                public_key=public_key,
+            )
+        )
+        child.inputs[0].input_txn = parent
+        return child
+
+    child = build_child()
+    asyncio.run(child.verify(block=block))
+
+    missing = build_child()
+    missing.inputs[0].witness = None
+    with pytest.raises(Exception):
+        asyncio.run(missing.verify(block=block))
+
+    invalid = build_child()
+    invalid.inputs[0].witness["public_key"] = pqcrypto.pq_keypair_from_seed(
+        bytes([11]) * 32
+    )[1].hex()
+    with pytest.raises(Exception):
+        asyncio.run(invalid.verify(block=block))
