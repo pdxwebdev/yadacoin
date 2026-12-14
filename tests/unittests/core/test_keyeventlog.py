@@ -4697,9 +4697,9 @@ class TestKeyEventLogFinalCoverage(AsyncTestCase):
         parent_doc = dict(_INCEPTION_TXN_DICT)
         parent_doc["prev_public_key_hash"] = "PREV_PKH"
         parent_doc["relationship"] = "reanchor 100 interval"
-        parent_doc[
-            "relationship_hash"
-        ] = "55afdc41381d988f1e8530feaceee222d6a7aef1421693cb8616cca83fbbb34c"
+        parent_doc["relationship_hash"] = (
+            "55afdc41381d988f1e8530feaceee222d6a7aef1421693cb8616cca83fbbb34c"
+        )
 
         ke = _make_mock_ke()
         mock_mongo = MagicMock()
@@ -8246,3 +8246,43 @@ class TestClearOutputTagsForReorg(AsyncTestCase):
         with patch("yadacoin.core.keyeventlog.Config", return_value=cfg):
             addresses = await KeyEventLog.clear_output_tags_for_reorg(10)
         self.assertEqual(addresses, {"1Addr", "1Pre"})
+
+
+def test_synthesized_rotation_helpers():
+    from types import SimpleNamespace
+
+    from yadacoin.core.keyeventlog import (
+        rotation_sibling_parent,
+        synthesized_rotation_index,
+    )
+
+    assert synthesized_rotation_index(SimpleNamespace()) is None
+    assert (
+        synthesized_rotation_index(
+            SimpleNamespace(_synthesized_from_rotation=True, _rotation_index="x")
+        )
+        is None
+    )
+    assert (
+        synthesized_rotation_index(
+            SimpleNamespace(_synthesized_from_rotation=True, _rotation_index=True)
+        )
+        is None
+    )
+    txn = SimpleNamespace(_synthesized_from_rotation=True, _rotation_index=0)
+    assert synthesized_rotation_index(txn) == 0
+    assert rotation_sibling_parent(txn) is None
+    txn = SimpleNamespace(
+        _synthesized_from_rotation=True,
+        _rotation_index=2,
+        _rotation_siblings=None,
+    )
+    assert rotation_sibling_parent(txn) is None
+    txn._rotation_siblings = [1]
+    assert rotation_sibling_parent(txn) is None
+    txn._rotation_siblings = [1, 2]
+    assert rotation_sibling_parent(txn) == 2
+    assert (
+        rotation_sibling_parent(SimpleNamespace(_synthesized_from_rotation=False))
+        is None
+    )
