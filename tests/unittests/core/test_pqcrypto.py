@@ -78,7 +78,9 @@ def test_envelope_roundtrip_and_tamper(node_keypair):
     # Flip one byte in the pq signature; verification must fail
     tampered = bytearray(raw)
     tampered[-1] ^= 0x01
-    assert pqcrypto.decode_envelope(bytes(tampered)) is None or not pqcrypto.verify_hybrid(
+    assert pqcrypto.decode_envelope(
+        bytes(tampered)
+    ) is None or not pqcrypto.verify_hybrid(
         base64.b64encode(bytes(tampered)).decode(), b"msg", secp_pub
     )
 
@@ -155,6 +157,8 @@ class TestHybridTransactionIntegration:
             assert False, "expected InvalidTransactionSignatureException"
         except InvalidTransactionSignatureException:
             pass
+
+
 def test_identity_and_branch_announcements_commit_pq_key():
     from yadacoin.core.branchannouncement import BranchAnnouncement
     from yadacoin.core.identityannouncement import IdentityAnnouncement
@@ -218,7 +222,6 @@ def test_require_pq_rejects_legacy_signature():
         pass
 
 
-
 def test_kel_commitment_lookup_from_inception_batch():
     from bitcoin.wallet import P2PKHBitcoinAddress
     from coincurve import PrivateKey
@@ -258,9 +261,7 @@ def test_kel_commitment_lookup_from_inception_batch():
     )
     import asyncio
 
-    expected = asyncio.run(
-        child.pq_committed_public_key(batch_txns=[inception])
-    )
+    expected = asyncio.run(child.pq_committed_public_key(batch_txns=[inception]))
     assert expected == pq_pub
     child.verify_signature(
         "unused",
@@ -268,6 +269,8 @@ def test_kel_commitment_lookup_from_inception_batch():
         require_pq=True,
         expected_pq_public=expected,
     )
+
+
 def test_self_committed_kel_key_is_used():
     from coincurve import PrivateKey
 
@@ -330,6 +333,8 @@ def test_conflicting_kel_commitments_are_rejected():
 
     with pytest.raises(InvalidTransactionSignatureException):
         asyncio.run(first.pq_committed_public_key(batch_txns=[first, second]))
+
+
 def test_pq_commitment_changes_v7_hash():
     from coincurve import PrivateKey
 
@@ -392,9 +397,7 @@ def test_hybrid_signature_rejected_on_v7():
         public_key_hash="a" * 40,
         prerotated_key_hash="b" * 40,
     )
-    txn.transaction_signature = pqcrypto.hybrid_sign(
-        b"x", priv, pq_priv, pq_pub
-    )
+    txn.transaction_signature = pqcrypto.hybrid_sign(b"x", priv, pq_priv, pq_pub)
     with pytest.raises(InvalidTransactionException, match="version 8"):
         asyncio.run(txn.verify())
 
@@ -434,3 +437,114 @@ def test_raw_mldsa_sign_verify():
     )
     assert not pqcrypto.mldsa_verify("not-base64", message, public_key)
     assert pqcrypto.mldsa_public_key_bytes(private_key) == public_key
+
+
+def test_node_key_lifecycle_and_seed_variants():
+    pqcrypto.unregister_node_pq_key()
+    assert pqcrypto.node_pq_keypair() is None
+    assert pqcrypto.node_pq_public_key() is None
+    assert pqcrypto.node_pq_public_key_hex() == ""
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([7]) * 32)
+    pqcrypto.register_node_pq_key(private_key, public_key)
+    assert pqcrypto.node_pq_keypair() == (private_key, public_key)
+    assert pqcrypto.node_pq_public_key() == public_key
+    assert pqcrypto.node_pq_public_key_hex() == public_key.hex()
+    pqcrypto.unregister_node_pq_key()
+
+    assert pqcrypto.pq_seed_from_material_bytes(b"seed", b"sf") == (
+        pqcrypto.pq_seed_from_material("seed", "sf")
+    )
+    with pytest.raises(ValueError, match="branch PQ context"):
+        pqcrypto.branch_pq_keypair_from_seed(bytes(32), "")
+    assert pqcrypto.branch_pq_keypair_from_seed(bytes(32), b"ctx")[1]
+    assert pqcrypto.branch_pq_keypair_from_seed(bytes(32), "ctx")[1]
+
+
+def test_normalize_and_seed_length_errors():
+    assert pqcrypto.normalize_pq_public_key(None) is None
+    assert pqcrypto.normalize_pq_public_key("") is None
+    assert pqcrypto.normalize_pq_public_key("zz") is None
+    assert pqcrypto.normalize_pq_public_key(b"aa") is None
+    _, public_key = pqcrypto.pq_keypair_from_seed(bytes([8]) * 32)
+    assert pqcrypto.normalize_pq_public_key(public_key) == public_key
+    assert pqcrypto.normalize_pq_public_key(public_key.hex()) == public_key
+    with pytest.raises(ValueError, match="exactly 32 bytes"):
+        pqcrypto.pq_keypair_from_seed(b"short")
+
+
+def test_envelope_validation_errors(node_keypair):
+    _, public_key = node_keypair
+    secp_priv, secp_pub = _secp_keypair()
+    message = b"envelope"
+    signature = base64.b64decode(
+        pqcrypto.hybrid_sign(message, secp_priv, *node_keypair)
+    )
+    assert pqcrypto.decode_envelope(signature) is not None
+    with pytest.raises(ValueError, match="invalid ML-DSA-65 public key length"):
+        pqcrypto.encode_envelope(b"sig", b"short", b"x" * pqcrypto.PQ_SIGNATURE_SIZE)
+    with pytest.raises(ValueError, match="invalid ML-DSA-65 signature length"):
+        pqcrypto.encode_envelope(b"sig", public_key, b"short")
+    with pytest.raises(ValueError, match="secp256k1 signature too large"):
+        pqcrypto.encode_envelope(
+            b"x" * 65536, public_key, b"x" * pqcrypto.PQ_SIGNATURE_SIZE
+        )
+    assert pqcrypto.decode_envelope(b"not-envelope") is None
+    assert pqcrypto.decode_envelope(None) is None
+    assert not pqcrypto.is_hybrid_signature(None)
+    assert not pqcrypto.is_hybrid_signature("not-base64")
+    assert not pqcrypto.verify_hybrid("not-base64", message, secp_pub)
+
+
+def test_hybrid_verify_policy_paths(node_keypair):
+    secp_priv, secp_pub = _secp_keypair()
+    message = b"policy"
+    pq_private, pq_public = node_keypair
+    signature = pqcrypto.hybrid_sign(message, secp_priv, pq_private, pq_public)
+    assert pqcrypto.verify_hybrid(
+        signature, message, secp_pub, expected_pq_public=pq_public
+    )
+    _, other_public = pqcrypto.pq_keypair_from_seed(bytes([9]) * 32)
+    assert not pqcrypto.verify_hybrid(
+        signature, message, secp_pub, expected_pq_public=other_public
+    )
+    assert not pqcrypto.verify_any(signature, message, secp_pub, allow_hybrid=False)
+    assert not pqcrypto.verify_any(
+        base64.b64encode(b"legacy").decode(),
+        message,
+        secp_pub,
+        policy="required",
+    )
+    assert pqcrypto.sign_with_node_key(message, secp_priv) is None
+    pqcrypto.register_node_pq_key(pq_private, pq_public)
+    try:
+        assert pqcrypto.sign_with_node_key(message, secp_priv)
+    finally:
+        pqcrypto.unregister_node_pq_key()
+
+
+def test_pq_seed_second_factor_string_and_platform_failures(monkeypatch):
+    assert pqcrypto.pq_seed_from_material_bytes(b"seed", "sf") == (
+        pqcrypto.pq_seed_from_material("seed", "sf")
+    )
+    from cryptography.hazmat.backends.openssl.backend import backend
+
+    monkeypatch.setattr(
+        backend,
+        "mldsa_supported",
+        lambda: (_ for _ in ()).throw(RuntimeError("unsupported")),
+    )
+    assert pqcrypto.mldsa_available() is False
+    assert pqcrypto._secp_verify(b"bad", b"message", b"bad") is False
+    assert not pqcrypto.verify_hybrid(
+        base64.b64encode(b"not-envelope").decode(), b"message", b"pub"
+    )
+
+
+def test_sign_with_node_key_propagates_signing_failure():
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([11]) * 32)
+    pqcrypto.register_node_pq_key(private_key, public_key)
+    try:
+        with pytest.raises(Exception):
+            pqcrypto.sign_with_node_key(b"message", "zz")
+    finally:
+        pqcrypto.unregister_node_pq_key()
