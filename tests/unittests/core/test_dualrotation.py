@@ -66,6 +66,7 @@ def _elements(keys, reveals=True):
                 prerotated_key_hash=_addr(index + 1)[0],
                 twice_prerotated_key_hash=_addr(index + 2)[0],
                 public_key=public_key if (index and reveals) else "",
+                signature=f"sig{index}" if (index and reveals) else "",
             )
         )
     return elements
@@ -130,12 +131,14 @@ class TestKELRotationElement(unittest.TestCase):
         )
         self.assertNotIn("signature=", element.to_string(include_signature=False))
         self.assertIn("signature=sig", element.to_string())
-        self.assertNotIn(
-            "signature=", rotations_to_string([element, element])
-        )
+        self.assertNotIn("signature=", rotations_to_string([element, element]))
 
     def test_from_list_accepts_dicts_and_instances(self):
-        raw = {"public_key_hash": "A", "prerotated_key_hash": "B", "twice_prerotated_key_hash": "C"}
+        raw = {
+            "public_key_hash": "A",
+            "prerotated_key_hash": "B",
+            "twice_prerotated_key_hash": "C",
+        }
         element = KELRotationElement(**raw)
         self.assertEqual(len(KELRotationElement.from_list([raw, element])), 2)
         self.assertEqual(KELRotationElement.from_list(None), [])
@@ -200,25 +203,14 @@ class TestKELRotationElement(unittest.TestCase):
             public_key=pub.hex(),
         )
         self.assertFalse(mismatch.matches_public_key())
-        self.assertFalse(
-            KELRotationElement(public_key_hash="A").matches_public_key()
-        )
+        self.assertFalse(KELRotationElement(public_key_hash="A").matches_public_key())
 
 
 class TestValidateRotations(unittest.TestCase):
     def _linked(self, count=2):
-        # Chain of addresses that satisfy pre[i] == pkh[i+1], twice[i] == pre[i+1].
-        keys = [f"K{i}" for i in range(count + 2)]
-        return [
-            KELRotationElement(
-                public_key_hash=keys[i],
-                prerotated_key_hash=keys[i + 1],
-                twice_prerotated_key_hash=keys[i + 2],
-                public_key="" if i == 0 else f"pub{i}",
-                signature="" if i == 0 else f"sig{i}",
-            )
-            for i in range(count)
-        ]
+        # Chain of real secp keys satisfying pre[i] == pkh[i+1],
+        # twice[i] == pre[i+1], with matching key reveals.
+        return _elements(_key_chain(count + 2))
 
     def test_valid_pair(self):
         self.assertTrue(validate_rotations(self._linked(2), max_rotations=4))
@@ -262,9 +254,7 @@ class TestMultiRotationChainConstants(unittest.TestCase):
         self.assertFalse(
             CHAIN.multi_rotation_fork_active(CHAIN.KEL_MULTI_ROTATION_FORK - 1)
         )
-        self.assertTrue(
-            CHAIN.multi_rotation_fork_active(CHAIN.KEL_MULTI_ROTATION_FORK)
-        )
+        self.assertTrue(CHAIN.multi_rotation_fork_active(CHAIN.KEL_MULTI_ROTATION_FORK))
         self.assertFalse(CHAIN.multi_rotation_fork_active(None))
         self.assertFalse(CHAIN.multi_rotation_fork_active("not-a-height"))
 
@@ -295,9 +285,11 @@ class TestTransactionRotations(AsyncTestCase):
     def _signer_pub(keys):
         from coincurve import PrivateKey as CcPrivateKey
 
-        return CcPrivateKey(keys[0]["private_key"]).public_key.format(
-            compressed=True
-        ).hex()
+        return (
+            CcPrivateKey(keys[0]["private_key"])
+            .public_key.format(compressed=True)
+            .hex()
+        )
 
     def _txn(self, keys=None, **kwargs):
         keys = keys or _key_chain(4)
@@ -341,7 +333,9 @@ class TestTransactionRotations(AsyncTestCase):
         elements, txn = self._txn()
         slots = txn.kel_rotation_slots()
         self.assertEqual(len(slots), 2)
-        self.assertEqual(slots[0], (txn.prev_public_key_hash, elements[0].public_key_hash))
+        self.assertEqual(
+            slots[0], (txn.prev_public_key_hash, elements[0].public_key_hash)
+        )
         self.assertEqual(
             slots[1], (elements[0].public_key_hash, elements[1].public_key_hash)
         )
@@ -405,7 +399,9 @@ class TestTransactionRotations(AsyncTestCase):
         unconfirmed, confirming = halves
         self.assertEqual(unconfirmed.version, 7)
         self.assertEqual(unconfirmed.public_key_hash, elements[0].public_key_hash)
-        self.assertEqual(unconfirmed.prerotated_key_hash, elements[0].prerotated_key_hash)
+        self.assertEqual(
+            unconfirmed.prerotated_key_hash, elements[0].prerotated_key_hash
+        )
         self.assertEqual(unconfirmed.counter, 5)
         self.assertEqual(confirming.counter, 6)
         self.assertEqual(confirming.prev_public_key_hash, elements[0].public_key_hash)
@@ -463,7 +459,9 @@ class TestBuildMultiRotationTxn(AsyncTestCase):
         txn = await TU.build_multi_rotation_txn(
             tip,
             keys,
-            outputs=[{"to": "1RecipientRecipientRecipientRecipientRecip", "value": 1.5}],
+            outputs=[
+                {"to": "1RecipientRecipientRecipientRecipientRecip", "value": 1.5}
+            ],
             fee=0.0,
         )
         self.assertEqual(txn.version, CHAIN.MULTI_ROTATION_TXN_VERSION)
@@ -647,7 +645,9 @@ class TestMultiRotationVerification(AsyncTestCase):
                 txn.rotations[1].__class__(
                     public_key_hash=txn.rotations[1].public_key_hash,
                     prerotated_key_hash=other_pkh,
-                    twice_prerotated_key_hash=txn.rotations[1].twice_prerotated_key_hash,
+                    twice_prerotated_key_hash=txn.rotations[
+                        1
+                    ].twice_prerotated_key_hash,
                     public_key=txn.rotations[1].public_key,
                     signature=txn.rotations[1].signature,
                 ),
@@ -660,7 +660,11 @@ class TestMultiRotationVerification(AsyncTestCase):
             verify_kel_step(tip_tx, txn)
 
     async def test_halves_verify_through_key_event(self):
-        from yadacoin.core.keyeventlog import KeyEvent, KeyEventFlag, KeyEventChainStatus
+        from yadacoin.core.keyeventlog import (
+            KeyEvent,
+            KeyEventFlag,
+            KeyEventChainStatus,
+        )
 
         txn, halves, tip_tx = await self._build_fused()
         for half, flag in (
@@ -671,17 +675,29 @@ class TestMultiRotationVerification(AsyncTestCase):
             await ke.verify(batch_txns=[tip_tx])
 
     async def test_sibling_parent_lookup(self):
-        from yadacoin.core.keyeventlog import KeyEvent, KeyEventFlag, KeyEventChainStatus
+        from yadacoin.core.keyeventlog import (
+            KeyEvent,
+            KeyEventFlag,
+            KeyEventChainStatus,
+        )
 
         txn, halves, tip_tx = await self._build_fused()
-        ke = KeyEvent(halves[1], flag=KeyEventFlag.CONFIRMING, status=KeyEventChainStatus.MEMPOOL)
+        ke = KeyEvent(
+            halves[1], flag=KeyEventFlag.CONFIRMING, status=KeyEventChainStatus.MEMPOOL
+        )
         onchain = await ke.get_onchain_parent()
         mempool = await ke.get_mempool_parent()
         self.assertIs(onchain["key_event"].txn, halves[0])
         self.assertIs(mempool["key_event"].txn, halves[0])
-        tip_ke = KeyEvent(halves[0], flag=KeyEventFlag.UNCONFIRMED, status=KeyEventChainStatus.MEMPOOL)
+        tip_ke = KeyEvent(
+            halves[0], flag=KeyEventFlag.UNCONFIRMED, status=KeyEventChainStatus.MEMPOOL
+        )
         sibling = await tip_ke.get_onchain_parent()
-        self.assertTrue(sibling is None or sibling.get("key_event") is None or sibling["key_event"].txn is not halves[0])
+        self.assertTrue(
+            sibling is None
+            or sibling.get("key_event") is None
+            or sibling["key_event"].txn is not halves[0]
+        )
 
     async def test_verify_confirming_skips_single_output_rule_for_synthesized(self):
         from unittest.mock import MagicMock
@@ -808,7 +824,9 @@ class TestMultiRotationVerification(AsyncTestCase):
         merged = _augment_hash_collection(base, iter_key_event_txns(txn))
         self.assertIn(halves[1].public_key_hash, merged.public_key_hashes)
         self.assertIn(halves[1].prerotated_key_hash, merged.prerotated_key_hashes)
-        self.assertIn(halves[1].twice_prerotated_key_hash, merged.twice_prerotated_key_hashes)
+        self.assertIn(
+            halves[1].twice_prerotated_key_hash, merged.twice_prerotated_key_hashes
+        )
 
 
 class TestBuildMultiRotationTxnWithInputs(AsyncTestCase):
@@ -827,12 +845,16 @@ class TestBuildMultiRotationTxnWithInputs(AsyncTestCase):
         txn = await TU.build_multi_rotation_txn(
             tip,
             keys,
-            outputs=[{"to": "1RecipientRecipientRecipientRecipientRecip", "value": 1.0}],
+            outputs=[
+                {"to": "1RecipientRecipientRecipientRecipientRecip", "value": 1.0}
+            ],
             inputs=[Input(signature="00" * 32, input_txn=funding)],
             fee=0.25,
         )
         self.assertEqual(txn.outputs[0].to, txn.rotations[0].prerotated_key_hash)
         self.assertAlmostEqual(txn.outputs[0].value, 0.75)
-        self.assertEqual(txn.outputs[1].to, "1RecipientRecipientRecipientRecipientRecip")
+        self.assertEqual(
+            txn.outputs[1].to, "1RecipientRecipientRecipientRecipientRecip"
+        )
         self.assertTrue(txn.inputs)
         txn.validate_rotations_structure()

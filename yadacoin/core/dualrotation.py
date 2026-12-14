@@ -152,8 +152,7 @@ class KELRotationElement:
             )
         if reveals_key and not self.signature:
             raise ValueError(
-                f"rotation[{index}] must carry a signature over the "
-                "transaction hash"
+                f"rotation[{index}] must carry a signature over the " "transaction hash"
             )
         if not reveals_key and (self.public_key or self.signature):
             raise ValueError(
@@ -162,10 +161,23 @@ class KELRotationElement:
         return True
 
     def matches_public_key(self) -> bool:
-        """True when public_key_hash is the P2PKH of the revealed public_key."""
+        """True when the revealed key hashes to ``public_key_hash``."""
         if not self.public_key or not self.public_key_hash:
             return False
-        return address_of_pubkey(self.public_key) == self.public_key_hash
+        from yadacoin.core.pqaddress import (
+            address_key_type,
+            encode_pq_address,
+        )
+
+        try:
+            if address_key_type(self.public_key_hash) == "pq":
+                return (
+                    encode_pq_address(bytes.fromhex(self.public_key))
+                    == self.public_key_hash
+                )
+            return address_of_pubkey(self.public_key) == self.public_key_hash
+        except (TypeError, ValueError):
+            return False
 
 
 def address_of_pubkey(public_key_hex: str) -> str:
@@ -235,4 +247,10 @@ def validate_rotations(rotations, max_rotations: int, reveals_keys: bool = True)
                 element.twice_prerotated_key_hash,
             ]
         )
+    if reveals_keys:
+        for index, element in enumerate(rotations):
+            if index > 0 and not element.matches_public_key():
+                raise ValueError(
+                    f"rotation[{index}].public_key does not hash to public_key_hash"
+                )
     return True

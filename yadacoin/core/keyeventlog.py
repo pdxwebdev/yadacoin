@@ -33,6 +33,20 @@ if TYPE_CHECKING:
     from yadacoin.core.block import Block
 
 
+def public_key_address(public_key):
+    """Address for a secp256k1 or ML-DSA public key.
+
+    v8 KEL entries use 1952-byte ML-DSA keys and ``yada1`` addresses; legacy
+    keys keep their P2PKH addresses.
+    """
+    raw = bytes.fromhex(public_key)
+    if len(raw) == 1952:
+        from yadacoin.core.pqaddress import encode_pq_address
+
+        return encode_pq_address(raw)
+    return str(P2PKHBitcoinAddress.from_pubkey(raw))
+
+
 class KELException(Exception):
     """Base KEL exception.
 
@@ -741,6 +755,27 @@ class KeyEvent:
         self.path = path
         self.config = Config()
 
+    def enforce_key_type_transition(self):
+        """Reject a secp KEL entry after the parent tip upgraded to PQ."""
+        prev = getattr(self.txn, "prev_public_key_hash", "") or ""
+        if not prev:
+            return
+        from yadacoin.core.pqaddress import address_key_type
+
+        if address_key_type(prev) != "pq":
+            return
+        for field in (
+            "public_key_hash",
+            "prerotated_key_hash",
+            "twice_prerotated_key_hash",
+        ):
+            value = getattr(self.txn, field, "") or ""
+            if address_key_type(value) != "pq":
+                raise KeyEventException(
+                    f"{field} must remain a yada1 PQ address after the KEL "
+                    "upgraded from secp to PQ"
+                )
+
     def verify_fields(self, prev_public_key_hash_required=False):
         if not Config().address_is_valid(self.txn.twice_prerotated_key_hash):
             raise KeyEventException("twice_prerotated_key_hash is not a valid hash")
@@ -751,11 +786,7 @@ class KeyEvent:
         if not Config().address_is_valid(self.txn.public_key_hash):
             raise KeyEventException("public_key_hash is not a valid hash")
 
-        from bitcoin.wallet import P2PKHBitcoinAddress
-
-        expected_public_key_hash = str(
-            P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(self.txn.public_key))
-        )
+        expected_public_key_hash = public_key_address(self.txn.public_key)
         if self.txn.public_key_hash != expected_public_key_hash:
             raise KeyEventException(
                 "public_key_hash does not match the P2PKH address of public_key"
@@ -1133,13 +1164,12 @@ class KeyEvent:
         # disallow when block_index is provided (block verification path).
         if allow_offchain_parent is None:
             allow_offchain_parent = use_mempool and block_index is None
-        address = str(
-            P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(self.txn.public_key))
-        )
+        address = public_key_address(self.txn.public_key)
         if address != self.txn.public_key_hash:
             raise PublicKeyMismatchException(
                 "transaction public_key does not correspond to public_key_hash"
             )
+        self.enforce_key_type_transition()
 
         # Short-circuit for recovers-inception.  The generic predecessor
         # existence check below would fail because the recovering device's K_0
@@ -1694,9 +1724,9 @@ class KELHashCollection:
                 raise KELHashCollectionException(
                     "Duplication key event in mempool. Removing. (twice_prerotated_key_hash)"
                 )
-            self.twice_prerotated_key_hashes[
-                transaction.twice_prerotated_key_hash
-            ] = transaction
+            self.twice_prerotated_key_hashes[transaction.twice_prerotated_key_hash] = (
+                transaction
+            )
 
         if transaction.prerotated_key_hash:
             if transaction.prerotated_key_hash in self.prerotated_key_hashes:
@@ -1727,9 +1757,9 @@ class KELHashCollection:
             if not is_recovers_inception(transaction) and not is_branch_root_entry(
                 transaction
             ):
-                self.prev_public_key_hashes[
-                    transaction.prev_public_key_hash
-                ] = transaction
+                self.prev_public_key_hashes[transaction.prev_public_key_hash] = (
+                    transaction
+                )
 
 
 class KeyEventLog:
@@ -2661,9 +2691,7 @@ class KeyEventLog:
             return frozenset()
         if not address and public_key:
             try:
-                address = str(
-                    P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key))
-                )
+                address = public_key_address(public_key)
             except Exception:
                 return frozenset()
 
@@ -2919,11 +2947,11 @@ class KeyEventLog:
         tag_b = KeyEventLog._inception_tag(inception_b)
 
         try:
-            addr_a = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key_a)))
+            addr_a = public_key_address(public_key_a)
         except Exception:
             addr_a = None
         try:
-            addr_b = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key_b)))
+            addr_b = public_key_address(public_key_b)
         except Exception:
             addr_b = None
 
@@ -3001,7 +3029,7 @@ class KeyEventLog:
         """
         config = Config()
         if address is None:
-            address = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key)))
+            address = public_key_address(public_key)
 
         result = config.mongo.async_db.blocks.aggregate(
             [
@@ -3464,7 +3492,7 @@ class KeyEventLog:
         """
         config = Config()
         try:
-            address = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key)))
+            address = public_key_address(public_key)
         except Exception:
             return await KeyEventLog._walk_onchain_hashlink_tip(
                 public_key, follow_recovery=follow_recovery
@@ -3552,7 +3580,7 @@ class KeyEventLog:
         if not public_key and not address:
             raise ValueError("Either public_key or address must be provided")
         if not address:
-            address = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key)))
+            address = public_key_address(public_key)
 
         if hasattr(config, "key_log_debug") and config.key_log_debug:
             config.app_log.debug(

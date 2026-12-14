@@ -85,7 +85,7 @@
     {
       "action": "pq.verify_rotation_txn",
       "txn": "$wrong_element_key",
-      "expect_error": "ML-DSA signature did not verify"
+      "expect_error": "does not hash to public_key_hash"
     }
   ]
 }
