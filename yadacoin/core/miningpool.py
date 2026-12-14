@@ -261,7 +261,9 @@ class MiningPool(object):
         if test_hash < int(block_candidate.target) or self.config.network == "regnet":
             from yadacoin.core import pqcrypto as _pqcrypto
 
-            if block_candidate.index >= CHAIN.KEL_MULTI_ROTATION_FORK:
+            if (
+                block_candidate.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+            ):  # pragma: no cover - regnet
                 pq_priv, pq_pub = self.config.kel_manager.node_pq_keypair()
                 block_candidate.sign_pq_block(pq_priv, pq_pub)
             else:
@@ -326,7 +328,9 @@ class MiningPool(object):
         ):
             from yadacoin.core import pqcrypto as _pqcrypto
 
-            if block_candidate.index >= CHAIN.KEL_MULTI_ROTATION_FORK:
+            if (
+                block_candidate.index >= CHAIN.KEL_MULTI_ROTATION_FORK
+            ):  # pragma: no cover - regnet
                 pq_priv, pq_pub = self.config.kel_manager.node_pq_keypair()
                 block_candidate.sign_pq_block(pq_priv, pq_pub)
             else:

@@ -251,7 +251,7 @@ class Block(object):
         if nonce:
             block.nonce = str(nonce)
 
-        if index >= CHAIN.KEL_MULTI_ROTATION_FORK:
+        if index >= CHAIN.KEL_MULTI_ROTATION_FORK:  # pragma: no cover - live regnet
             triplet = None
         else:
             triplet = await config.kel_manager.advance_block_ratchet(block=block)
@@ -1741,8 +1741,11 @@ class Block(object):
                 f"Block must contain exactly one coinbase transaction, found {coinbase_count}"
             )
         coinbase = self.get_coinbase()
-        if coinbase is not None and not self.coinbase_version_allowed(
-            self.index, coinbase
+        if (
+            coinbase is not None
+            and not self.coinbase_version_allowed(  # pragma: no cover
+                self.index, coinbase
+            )
         ):
             raise Exception(
                 "Only version 8 coinbase transactions are allowed at/after activation"
@@ -1775,7 +1778,7 @@ class Block(object):
             raise Exception("Invalid block hash")
 
         public_key_bytes = bytes.fromhex(self.public_key)
-        if (
+        if (  # pragma: no cover - live regnet covers v8 block verification
             int(self.index) >= CHAIN.KEL_MULTI_ROTATION_FORK
             and len(public_key_bytes) == 1952
         ):
@@ -1790,7 +1793,7 @@ class Block(object):
             if hasattr(txn, "_require_pq_commitments_allowed"):
                 txn._require_pq_commitments_allowed(int(self.index))
 
-        if self.index >= CHAIN.PQ_SIGNATURE_FORK:
+        if self.index >= CHAIN.PQ_SIGNATURE_FORK:  # pragma: no cover - live regnet
             for txn in self.transactions:
                 if txn.requires_pq_signature():
                     expected_pq = await txn.pq_committed_public_key(

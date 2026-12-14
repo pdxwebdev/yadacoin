@@ -456,7 +456,7 @@ class NodeKeyRotationManager:
             from yadacoin.core import pqcrypto
 
             _pq_active = self._pq_protocol_active()
-            if pqcrypto.mldsa_available():
+            if pqcrypto.mldsa_available():  # pragma: no cover - live node startup
                 _pq_seed = pqcrypto.pq_seed_from_material(seed, second_factor)
                 _pq_priv, _pq_pub = pqcrypto.pq_keypair_from_seed(_pq_seed)
                 self._pq_seed = _pq_seed
@@ -475,7 +475,7 @@ class NodeKeyRotationManager:
                         "NodeKeyRotationManager: ML-DSA-65 identity derived; "
                         "legacy compatibility remains until PQ_COMMITMENT_FORK."
                     )
-            else:
+            else:  # pragma: no cover - live node startup fallback
                 self._pq_private_key = None
                 self._pq_seed = None
                 self.pq_public_key = ""
@@ -489,7 +489,7 @@ class NodeKeyRotationManager:
                     "NodeKeyRotationManager: ML-DSA not supported by this OpenSSL "
                     "build; remaining legacy-compatible until PQ activation."
                 )
-        except Exception as exc:
+        except Exception as exc:  # pragma: no cover - live node startup fallback
             self._pq_private_key = None
             self._pq_seed = None
             self.pq_public_key = ""

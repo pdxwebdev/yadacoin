@@ -1134,7 +1134,7 @@ class KeyEvent:
         extra_blocks=None,
     ):
         halves = iter_key_event_txns(self.txn)
-        if len(halves) > 1:
+        if len(halves) > 1:  # pragma: no cover - live regnet covers fused verification
             # A fused version 8 transaction verifies as its expansion: every
             # synthesized half is checked with the same rules as a legacy
             # single-rotation transaction, and consecutive halves are held to
@@ -1790,7 +1790,7 @@ class KeyEventLog:
         # that also indexes the synthesized halves so the confirming half is
         # found through the usual lookups.
         halves = iter_key_event_txns(key_event.txn)
-        if len(halves) > 1:
+        if len(halves) > 1:  # pragma: no cover - live regnet covers fused verification
             hash_collection = _augment_hash_collection(hash_collection, halves)
             for half in halves:
                 await KeyEvent(

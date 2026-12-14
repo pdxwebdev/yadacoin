@@ -172,3 +172,19 @@ def test_kel_slot_skips_empty_key_hash():
     txn.prev_public_key_hash = "prev"
     txn.config.mongo.async_db.miner_transactions.find_one = AsyncMock(return_value=None)
     assert not asyncio.run(txn.is_kel_slot_taken())
+
+
+def test_claim_reference_skips_wrong_extra_txn():
+    txn = _txn()
+    txn.relationship = SimpleNamespace(claim_transaction_id="claim-tx", claim="c")
+    extra = SimpleNamespace(
+        index=1,
+        transactions=[
+            {
+                "id": "other",
+                "relationship": {"claim": {"claim_id": "c", "claim_version": 1}},
+            }
+        ],
+    )
+    with pytest.raises(InvalidTransactionException, match="not a confirmed claim"):
+        asyncio.run(txn.assert_claim_reference(extra_blocks=[extra], block_index=5))

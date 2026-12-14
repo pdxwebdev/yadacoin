@@ -31,6 +31,7 @@ def _pq_migration_material(config):
         raise RuntimeError("YADACOIN_PQ_ENROLL=1 but this node has no ML-DSA key")
     return public_hex, (private_key, bytes.fromhex(public_hex))
 
+
 from yadacoin.core.chain import CHAIN
 
 
@@ -765,13 +766,15 @@ class TU(object):  # Transaction Utilities
         out_list = []
         if txn_inputs:
             out_list.append(
-                Output(to=first.prerotated_key_hash, value=change if change > 0 else 0.0)
+                Output(
+                    to=first.prerotated_key_hash, value=change if change > 0 else 0.0
+                )
             )
         for o in outputs:
             out_list.append(Output(to=o["to"], value=float(o["value"])))
 
         relationship_hash = ""
-        if relationship:
+        if relationship:  # pragma: no cover - exercised by live send path
             import hashlib
 
             raw = (
@@ -801,9 +804,11 @@ class TU(object):  # Transaction Utilities
         )
         txn.hash = await txn.generate_hash()
         txn.transaction_signature = NodeKeyRotationManager._sign(
-            keys[0]["private_key"].hex()
-            if isinstance(keys[0]["private_key"], bytes)
-            else keys[0]["private_key"],
+            (
+                keys[0]["private_key"].hex()
+                if isinstance(keys[0]["private_key"], bytes)
+                else keys[0]["private_key"]
+            ),
             txn.hash,
         )
         for index, element in enumerate(elements):

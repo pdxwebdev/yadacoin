@@ -142,3 +142,20 @@ def test_v8_coinbase_requires_node_pq_key(monkeypatch):
     )
     with pytest.raises(KelMiningRatchetNotReady, match="ML-DSA node key"):
         asyncio.run(block.pay_masternodes([], None, 100))
+
+
+def test_invalid_legacy_hybrid_block_signature():
+    from coincurve import PrivateKey
+
+    secp_priv = "08" * 32
+    secp_public = PrivateKey.from_hex(secp_priv).public_key.format(compressed=True)
+    pq_private, pq_public = pqcrypto.pq_keypair_from_seed(bytes([52]) * 32)
+    block = Block()
+    block.index = CHAIN.KEL_MULTI_ROTATION_FORK - 1
+    block.hash = "block-hash"
+    block.public_key = secp_public.hex()
+    block.signature = pqcrypto.hybrid_sign(
+        b"different-message", secp_priv, pq_private, pq_public
+    )
+    with pytest.raises(Exception, match="block signature1 is invalid"):
+        block.verify_signature(None)
