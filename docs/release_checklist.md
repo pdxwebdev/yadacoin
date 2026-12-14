@@ -17,7 +17,9 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] In-process integration scenarios: **29 passed, 4 skipped**.
 - [x] Live regnet `h-1 / h / h+1` rehearsal: v7 coinbase at `h-1`, PQ block key
   and v8 coinbase at `h` and `h+1`: **1 passed**.
-- [ ] Full 4-node v8 regnet soak (block propagation plus token activity).
+- [x] Four-node v8 regnet convergence soak over 30 blocks (TCP propagation).
+- [ ] Extended-duration soak (24h) with token activity.
+- [x] Live `h-1 / h / h+1` regnet rehearsal.
 - [ ] Independent security audit.
 - [ ] Public testnet activation rehearsal.
 
