@@ -371,11 +371,12 @@ class Block(object):
 
                 from yadacoin.core.pqaddress import encode_pq_address
 
-                pq_priv, pq_pub = self.config.kel_manager.node_pq_keypair()
-                if not pq_priv or not pq_pub:
+                pair = self.config.kel_manager.node_pq_keypair()
+                if not pair:
                     raise KelMiningRatchetNotReady(
                         "v8 coinbase requires an ML-DSA node key"
                     )
+                pq_priv, pq_pub = pair
                 miner_address = encode_pq_address(pq_pub)
                 triplet = SimpleNamespace(
                     coinbase_prerotated=miner_address,

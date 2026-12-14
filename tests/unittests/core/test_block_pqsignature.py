@@ -1,3 +1,4 @@
+import base64
 import pytest
 
 from yadacoin.core import pqcrypto
@@ -82,3 +83,62 @@ def test_v8_coinbase_is_single_pq_transaction(monkeypatch):
     assert block.public_key == public_key.hex()
     assert Block.is_coinbase(block, coinbase)
     assert Block.coinbase_version_allowed(block.index, coinbase)
+
+
+def test_pq_block_signature_invalid_public_key():
+    block = Block()
+    block.index = CHAIN.KEL_MULTI_ROTATION_FORK
+    block.hash = "block-hash"
+    block.public_key = "zz"
+    block.signature = "sig"
+    assert not block.verify_pq_block_signature()
+
+
+def test_legacy_hybrid_block_signature_before_v8(monkeypatch):
+    from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+    secp_priv = "08" * 32
+    from coincurve import PrivateKey
+
+    secp_public = PrivateKey.from_hex(secp_priv).public_key.format(compressed=True)
+    pq_private, pq_public = pqcrypto.pq_keypair_from_seed(bytes([51]) * 32)
+    block = Block()
+    block.index = CHAIN.KEL_MULTI_ROTATION_FORK - 1
+    block.hash = "block-hash"
+    block.public_key = secp_public.hex()
+    block.signature = pqcrypto.hybrid_sign(
+        b"block-hash", secp_priv, pq_private, pq_public
+    )
+    block.verify_signature(None)
+
+
+def test_non_pq_block_signature_at_pq_gate(monkeypatch):
+    from coincurve import PrivateKey
+
+    monkeypatch.setattr(CHAIN, "KEL_MULTI_ROTATION_FORK", 100)
+    monkeypatch.setattr(CHAIN, "PQ_SIGNATURE_FORK", 50)
+    private_key = PrivateKey.from_hex("08" * 32)
+    block = Block()
+    block.index = 60
+    block.hash = "block-hash"
+    block.public_key = private_key.public_key.format(compressed=True).hex()
+    block.signature = base64.b64encode(private_key.sign(b"block-hash")).decode()
+    with pytest.raises(Exception, match="not post-quantum"):
+        block.verify_signature(None)
+
+
+def test_v8_coinbase_requires_node_pq_key(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from yadacoin.core.keyrotation import KelMiningRatchetNotReady
+    from yadacoin.core.nodestester import NodesTester
+
+    monkeypatch.setattr(NodesTester, "successful_nodes", [], raising=False)
+    block = Block()
+    block.index = CHAIN.KEL_MULTI_ROTATION_FORK
+    block.config = SimpleNamespace(
+        kel_manager=SimpleNamespace(node_pq_keypair=lambda: None)
+    )
+    with pytest.raises(KelMiningRatchetNotReady, match="ML-DSA node key"):
+        asyncio.run(block.pay_masternodes([], None, 100))
