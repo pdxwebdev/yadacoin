@@ -19,7 +19,8 @@ Status as of the `feat/quadruple-implementation` branch.
   and v8 coinbase at `h` and `h+1`: **1 passed**.
 - [x] Four-node v8 regnet convergence soak over 30 blocks (TCP propagation).
 - [x] Extended four-node soak: 80 blocks, converged at 624507 in 190.8s, PQ tip.
-- [ ] 24h soak with token activity.
+- [x] Four-node token activity: signed v8 token create mined and applied on all nodes.
+- [ ] 24h soak with sustained token activity.
 - [x] Live `h-1 / h / h+1` regnet rehearsal.
 - [ ] Independent security audit.
 - [ ] Public testnet activation rehearsal.
