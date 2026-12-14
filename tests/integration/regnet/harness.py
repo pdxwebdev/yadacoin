@@ -97,6 +97,7 @@ class NodeConfig:
         root = BIP32Key.fromEntropy(Mnemonic("english").to_entropy(self.data["seed"]))
         k0 = derive_secure_path(root.PrivateKey(), root.ChainCode(), self.second_factor)
         k0_addr = _addr(k0["private_key"])
+        k0_pub = PrivateKey(k0["private_key"]).public_key.format(compressed=True).hex()
         entries = []
         pipeline = [
             {"$match": {"transactions.inception_public_key_hash": k0_addr}},
@@ -124,6 +125,16 @@ class NodeConfig:
             }
             for d in db.miner_transactions.find(
                 {"inception_public_key_hash": k0_addr},
+                {"public_key_hash": 1, "counter": 1, "_id": 0},
+            )
+        )
+        entries.extend(
+            {
+                "public_key_hash": d["public_key_hash"],
+                "counter": int(d.get("counter") or 0),
+            }
+            for d in db.key_event_log.find(
+                {"anchor_public_key": k0_pub},
                 {"public_key_hash": 1, "counter": 1, "_id": 0},
             )
         )
@@ -404,10 +415,14 @@ class RegnetCluster:
                 body = self._get_json(url, timeout=timeout)
                 if body.get("status"):
                     break
+                message = str(body.get("message", "") or body.get("error", ""))
+                if "not authorized" in message and time.time() < deadline:
+                    key = node.kel_tip_private_key(self.db(index))
+                    url = f"{node.url}/mine-block?private_key={key.hex()}"
+                    time.sleep(1)
+                    continue
                 if (
-                    not str(body.get("message", "")).startswith(
-                        "Mining pool not initialized"
-                    )
+                    not message.startswith("Mining pool not initialized")
                     or time.time() > deadline
                 ):
                     raise AssertionError(f"mine-block failed on node{index}: {body}")
