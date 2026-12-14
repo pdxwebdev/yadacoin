@@ -242,6 +242,32 @@ class TestValidateRotations(unittest.TestCase):
             validate_rotations(rotations, max_rotations=4)
         self.assertIn("not linked", str(ctx.exception))
 
+    def test_non_string_hash_field_rejected(self):
+        rotations = self._linked(2)
+        rotations[0].public_key_hash = 123
+        with self.assertRaises(ValueError) as ctx:
+            validate_rotations(rotations, max_rotations=4)
+        self.assertIn("must be a string", str(ctx.exception))
+
+    def test_same_hash_twice_rejected(self):
+        rotations = self._linked(2)
+        rotations[1].twice_prerotated_key_hash = rotations[1].public_key_hash
+        with self.assertRaises(ValueError) as ctx:
+            validate_rotations(rotations, max_rotations=4)
+        self.assertIn("same key hash twice", str(ctx.exception))
+
+    def test_missing_public_key_reveal_rejected(self):
+        rotations = self._linked(2)
+        rotations[1].public_key = ""
+        with self.assertRaises(ValueError) as ctx:
+            validate_rotations(rotations, max_rotations=4)
+        self.assertIn("must reveal its public_key", str(ctx.exception))
+
+    def test_no_reveal_mode_rejects_revealed_key(self):
+        with self.assertRaises(ValueError) as ctx:
+            validate_rotations(self._linked(2), max_rotations=4, reveals_keys=False)
+        self.assertIn("must not carry public_key", str(ctx.exception))
+
     def test_repeated_key_hash_rejected(self):
         rotations = self._linked(3)
         rotations[2].public_key_hash = rotations[0].public_key_hash

@@ -148,3 +148,49 @@ def test_token_recipient_requires_onchain_kel():
     with patch.object(KeyEventLog, "get_latest", AsyncMock(return_value=None)):
         with pytest.raises(ValueError, match="no on-chain KEL inception"):
             asyncio.run(state._validate_recipients(operation))
+
+
+def test_token_recipient_checks_permit_mint_and_other_ops():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from yadacoin.core.keyeventlog import KeyEventLog
+
+    _, public_key = pqcrypto.pq_keypair_from_seed(bytes([22]) * 32)
+    recipient = encode_pq_address(public_key)
+    state = TokenState(KelFakeDB())
+    operations = [
+        SimpleNamespace(
+            op="transfer_with_permit",
+            permit=SimpleNamespace(owner=recipient),
+            transfers=[{"to": recipient, "amount": "1"}],
+        ),
+        SimpleNamespace(op="mint", to=recipient),
+        SimpleNamespace(op="burn"),
+    ]
+    with patch.object(
+        KeyEventLog, "get_latest", AsyncMock(return_value=object())
+    ) as latest:
+        for operation in operations:
+            asyncio.run(state._validate_recipients(operation))
+    assert latest.await_count == 2
+
+
+def test_token_recipient_lookup_failure_is_missing_kel():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    import pytest
+
+    from yadacoin.core.keyeventlog import KeyEventLog
+
+    state = TokenState(KelFakeDB())
+    operation = SimpleNamespace(
+        op="transfer",
+        transfers=[{"to": "recipient", "amount": "1"}],
+    )
+    with patch.object(
+        KeyEventLog, "get_latest", AsyncMock(side_effect=RuntimeError("db down"))
+    ):
+        with pytest.raises(ValueError, match="no on-chain KEL inception"):
+            asyncio.run(state._validate_recipients(operation))

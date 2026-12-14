@@ -204,7 +204,7 @@ class CHAIN(object):
     # same height; v7 secp transactions remain valid indefinitely.
     PQ_COMMITMENT_FORK = 627000
     PQ_SIGNATURE_FORK = 627000
-    if PQ_SIGNATURE_FORK < PQ_COMMITMENT_FORK:
+    if PQ_SIGNATURE_FORK < PQ_COMMITMENT_FORK:  # pragma: no cover - constant guard
         raise ValueError("PQ_SIGNATURE_FORK must be at or after PQ_COMMITMENT_FORK")
 
     FORK_OVERRIDE_ENV = "YADA_REGNET_FORK_OVERRIDES"
