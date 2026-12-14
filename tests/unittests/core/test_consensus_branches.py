@@ -2113,3 +2113,16 @@ class TestBuildRemoteChainMalformedConsensus(ConsensusBase):
         )
         result = await self.consensus.build_remote_chain(block)
         assert result.init_blocks == [block]
+
+
+class TestEmptyHashGuards(ConsensusBase):
+    async def test_consensus_insert_rejects_empty_hash(self):
+        block = _mk_block(index=10)
+        block.hash = ""
+        assert not await self.consensus.insert_consensus_block(block, MagicMock())
+
+    async def test_insert_block_rejects_empty_hash(self):
+        block = _mk_block(index=10)
+        block.hash = ""
+        self.consensus.config.mp = None
+        assert not await self.consensus.insert_block(block, MagicMock())

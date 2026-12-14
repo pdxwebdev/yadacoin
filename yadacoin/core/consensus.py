@@ -235,6 +235,12 @@ class Consensus(object):
         )
 
     async def insert_consensus_block(self, block, peer):
+        if not getattr(block, "hash", ""):
+            self.app_log.warning(
+                "Refusing consensus block at index %s with an empty hash",
+                getattr(block, "index", "?"),
+            )
+            return False
         existing = await self.mongo.async_db.consensus.find_one(
             {
                 "index": block.index,
@@ -832,6 +838,12 @@ class Consensus(object):
                 )
                 raise
 
+            if not getattr(block, "hash", ""):
+                self.app_log.warning(
+                    "Refusing to persist block at index %s with an empty hash",
+                    getattr(block, "index", "?"),
+                )
+                return False
             db_block = block.to_dict()
 
             db_block["updated_at"] = time()
