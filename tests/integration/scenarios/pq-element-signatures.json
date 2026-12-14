@@ -1,17 +1,91 @@
 {
   "id": "pq-element-signatures",
-  "title": "Hybrid signatures on rotation elements",
-  "description": "At/after PQ_SIGNATURE_FORK every confirming rotation element must present a hybrid ML-DSA envelope, not just the transaction signature.",
-  "features": ["multi_rotation", "pq"],
-  "tags": ["pending"],
-  "blocked_by": "I4 (hybrid element signatures)",
+  "title": "v8 fused KEL rotations carry PQ element signatures",
+  "description": "A v8 fused rotation transaction reveals the next ML-DSA keys and each confirming element signs the transaction hash. Missing, corrupt, or substituted element signatures must be rejected.",
+  "features": ["pq", "multi_rotation"],
   "requires_mldsa": true,
+  "tags": ["pq", "v8", "rotation", "signatures"],
   "config": {
-    "height": 650001,
-    "PQ_COMMITMENT_FORK": 650000,
-    "PQ_SIGNATURE_FORK": 650001
+    "height": 627000,
+    "KEL_MULTI_ROTATION_FORK": 627000,
+    "PQ_COMMITMENT_FORK": 627000,
+    "PQ_SIGNATURE_FORK": 627000
   },
   "steps": [
-    {"action": "identity.create", "id": "alice"}
+    {
+      "action": "pq.keygen",
+      "id": "recipient",
+      "seed": "pq-rotation-recipient"
+    },
+    {
+      "action": "pq.build_rotation_txn",
+      "seed": "pq-rotation-seed",
+      "second_factor": "pq-rotation-pin",
+      "start_index": 10,
+      "rotations": 2,
+      "outputs": [{"to": "${recipient.address}", "value": 1}],
+      "save_as": "rotation_txn"
+    },
+    {
+      "action": "assert.equal",
+      "actual": "${rotation_txn.version}",
+      "expected": 8
+    },
+    {
+      "action": "pq.verify_rotation_txn",
+      "txn": "$rotation_txn"
+    },
+    {
+      "action": "pq.tamper_rotation",
+      "txn": "$rotation_txn",
+      "index": 1,
+      "mode": "signature"
+    },
+    {
+      "action": "pq.verify_rotation_txn",
+      "txn": "$rotation_txn",
+      "expect_error": "ML-DSA signature did not verify"
+    },
+    {
+      "action": "pq.build_rotation_txn",
+      "seed": "pq-rotation-seed",
+      "second_factor": "pq-rotation-pin",
+      "start_index": 10,
+      "rotations": 2,
+      "outputs": [{"to": "${recipient.address}", "value": 1}],
+      "save_as": "missing_element_sig"
+    },
+    {
+      "action": "pq.tamper_rotation",
+      "txn": "$missing_element_sig",
+      "index": 1,
+      "mode": "remove_signature"
+    },
+    {
+      "action": "pq.verify_rotation_txn",
+      "txn": "$missing_element_sig",
+      "expect_error": "must carry a signature"
+    },
+    {
+      "action": "pq.build_rotation_txn",
+      "seed": "pq-rotation-seed",
+      "second_factor": "pq-rotation-pin",
+      "start_index": 10,
+      "rotations": 2,
+      "outputs": [{"to": "${recipient.address}", "value": 1}],
+      "save_as": "wrong_element_key"
+    },
+    {
+      "action": "pq.tamper_rotation",
+      "txn": "$wrong_element_key",
+      "index": 1,
+      "mode": "public_key",
+      "pq": "recipient"
+    },
+    {
+      "action": "pq.verify_rotation_txn",
+      "txn": "$wrong_element_key",
+      "expect_error": "ML-DSA signature did not verify"
+    }
   ]
 }

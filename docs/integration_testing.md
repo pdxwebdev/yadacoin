@@ -141,6 +141,13 @@ Step values starting with `$` resolve against the run context:
 | `revocation.index` / `revocation.assert` | build a verified revocation index and assert issuer/claim decisions |
 | `announcement.verify` | call `Transaction.verify` on a claim or revocation announcement, including the fork gate |
 | `pq.keygen` / `pq.sign` / `pq.verify` | deterministic ML-DSA keys and hybrid envelope checks |
+| `pq.build_txn` / `pq.verify_txn` | build and verify a PQ-only v8 transaction with input witnesses |
+| `pq.parent` / `pq.attach_parent` | synthesize a spent output and attach it to a v8 input |
+| `pq.tamper_txn` | corrupt a witness, transaction signature or hash before a negative check |
+| `pq.verify_consensus` | run the full `Transaction.verify` consensus path on a v8 transaction |
+| `pq.build_coinbase` | build the single ML-DSA signed v8 coinbase |
+| `pq.build_rotation_txn` / `pq.verify_rotation_txn` | build and verify a fused PQ KEL rotation transaction |
+| `pq.tamper_rotation` | corrupt an element signature or revealed key before a negative check |
 | `pq.available` | assert ML-DSA availability |
 | `fork.assert_order` / `fork.gate` | schedule invariant and per-feature height gates |
 | `assert.equal` / `assert.not_equal` / `assert.var` | generic value assertions |
@@ -153,11 +160,18 @@ Active (must pass where available):
 - `kel-v8-rotation-links` — links, reveal signatures, deterministic preimage, cap.
 - `kel-v8-preimage` — v7 vs v8 divergence, rotation and PQ commitment binding.
 - `kel-v8-fork-boundaries` — acceptance only at/after the fork, explicit flag.
-- `tokens-ledger-lifecycle` — create/mint/transfer/approve/transfer_from/burn/pause.
+- `tokens-ledger-lifecycle` — create/mint/transfer/permit/burn/pause.
 - `tokens-reorg-rollback` — reorg reverses events exactly, replay at a new height.
 - `tokens-invalid-ops` — overspend, allowance, cap, over-burn, non-canonical, unknown.
 - `pq-hybrid-envelope` — committed, mismatched, tampered, unbound verification.
 - `pq-commitment-binding` — envelope binds to the identity's committed key.
+- `pq-v8-witness-consensus` — full `Transaction.verify` rejects missing, invalid,
+  or unbound ML-DSA input witnesses.
+- `pq-v8-witness-binding` — witnesses bind to the spent output address, not the
+  transaction signer.
+- `pq-v8-coinbase-signature` — v8 coinbase is a single ML-DSA signed transaction.
+- `pq-element-signatures` — fused PQ KEL rotations carry per-element ML-DSA
+  signatures over the transaction hash.
 - `triple-v8-token-pq` — token op in a PQ-committed v8 carrier, end to end.
 - `credentials-claim-announcement` — claim announcements validate structure,
   round-trip, and are fork-gated; the carrying transaction is the signature.
@@ -172,9 +186,9 @@ Active (must pass where available):
 - `fork-schedule-invalid` — broken override is rejected.
 
 Pending (blocked, reported as skipped with the blocking task from the quadruple
-plan): `token-pair-driver` (I2), `pq-element-signatures` (I4),
-`coinbase-v8-collapse` (I3). Feature scenarios are additionally skipped, with
-an availability reason, on branches that do not contain their modules.
+plan): `token-pair-driver` (I2), `coinbase-v8-collapse` (I3). Feature scenarios
+are additionally skipped, with an availability reason, on branches that do not
+contain their modules.
 
 ## Runner contract
 

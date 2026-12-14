@@ -922,6 +922,204 @@ def pq_verify(ctx, step):
     return {"verified": actual}
 
 
+@action("pq.parent")
+def pq_parent(ctx, step):
+    _ensure_config()
+    step = ctx.resolve(step)
+    from yadacoin.core.transaction import Output
+
+    txn = Transaction(
+        txn_time=int(step.get("time", 0)),
+        public_key=step["public_key"],
+        outputs=[Output(step["to"], step.get("value", 0))],
+        version=int(step.get("version", 7)),
+    )
+    txn.transaction_signature = step.get("id") or ctx.next_txn_id("pq-parent")
+    name = step.get("save_as", "parent")
+    ctx.vars[name] = {"id": txn.transaction_signature, "txn": txn}
+    return {"id": txn.transaction_signature}
+
+
+@action("pq.build_txn")
+async def pq_build_txn(ctx, step):
+    if not mldsa_available():
+        raise ScenarioSkipped("ML-DSA-65 is not available in this environment")
+    _ensure_config()
+    step = ctx.resolve(step)
+    try:
+        from yadacoin.core.pqv8 import build_pq_v8_transaction
+    except Exception:
+        raise ScenarioSkipped("PQ v8 builder is not present on this branch")
+
+    signer = ctx.pq[step["pq"]]
+    inputs = []
+    for item in step.get("inputs") or []:
+        item = dict(item)
+        pq_name = item.pop("pq", None)
+        if pq_name:
+            item["private_key"] = ctx.pq[pq_name]["private_key"]
+        inputs.append(item)
+    txn = await build_pq_v8_transaction(
+        inputs=inputs,
+        outputs=step.get("outputs") or [],
+        private_key=signer["private_key"],
+        public_key=signer["public"],
+        fee=step.get("fee", 0),
+        txn_time=int(step.get("time", 0)),
+        prev_public_key_hash=step.get("prev_public_key_hash", ""),
+    )
+    name = step.get("save_as", "pq_txn")
+    ctx.vars[name] = txn
+    return {"hash": txn.hash, "inputs": len(txn.inputs)}
+
+
+@action("pq.build_rotation_txn")
+async def pq_build_rotation_txn(ctx, step):
+    if not mldsa_available():
+        raise ScenarioSkipped("ML-DSA-65 is not available in this environment")
+    _ensure_config()
+    step = ctx.resolve(step)
+    try:
+        from yadacoin.core.pqkeychain import pq_kel_key
+        from yadacoin.core.pqv8 import build_pq_multi_rotation_txn
+    except Exception:
+        raise ScenarioSkipped("PQ rotation builder is not present on this branch")
+
+    seed = str(step["seed"])
+    second_factor = str(step.get("second_factor", ""))
+    start_index = int(step.get("start_index", 0))
+    tip_address = pq_kel_key(seed, second_factor, start_index)[2]
+    tip = SimpleNamespace(
+        public_key_hash=tip_address,
+        counter=step.get("counter"),
+        inception_public_key_hash=step.get("inception") or tip_address,
+    )
+    txn = await build_pq_multi_rotation_txn(
+        tip=tip,
+        seed_material=seed,
+        second_factor=second_factor,
+        outputs=step.get("outputs") or [],
+        rotations=int(step.get("rotations", 2)),
+        fee=step.get("fee", 0),
+        masternode_fee=step.get("masternode_fee", 0),
+        txn_time=int(step.get("time", 0)),
+        start_index=start_index,
+    )
+    name = step.get("save_as", "pq_rotation_txn")
+    ctx.vars[name] = txn
+    return {"hash": txn.hash, "rotations": len(txn.rotations)}
+
+
+@action("pq.verify_rotation_txn")
+def pq_verify_rotation_txn(ctx, step):
+    step = ctx.resolve(step)
+    txn = ctx.deref(step["txn"])
+    txn.validate_rotations_structure()
+    if not txn.verify_rotation_signatures():
+        raise AssertionError("rotation signatures did not verify")
+    if not txn.verify_pq_transaction_signature(txn.hash):
+        raise AssertionError("PQ transaction signature did not verify")
+    return {"rotations": len(txn.rotations)}
+
+
+@action("pq.tamper_rotation")
+def pq_tamper_rotation(ctx, step):
+    step = ctx.resolve(step)
+    txn = ctx.deref(step["txn"])
+    index = int(step.get("index", 1))
+    mode = step["mode"]
+    if mode == "signature":
+        txn.rotations[index].signature = "AAAA"
+    elif mode == "public_key":
+        txn.rotations[index].public_key = ctx.pq[step["pq"]]["public_hex"]
+    elif mode == "remove_signature":
+        txn.rotations[index].signature = ""
+    else:
+        raise ScenarioError(f"unknown tamper mode: {mode!r}")
+    return {"mode": mode, "index": index}
+
+
+@action("pq.build_coinbase")
+async def pq_build_coinbase(ctx, step):
+    if not mldsa_available():
+        raise ScenarioSkipped("ML-DSA-65 is not available in this environment")
+    _ensure_config()
+    step = ctx.resolve(step)
+    try:
+        from yadacoin.core.pqv8 import build_pq_v8_coinbase
+    except Exception:
+        raise ScenarioSkipped("PQ v8 coinbase builder is not present on this branch")
+
+    signer = ctx.pq[step["pq"]]
+    txn = await build_pq_v8_coinbase(
+        outputs=step.get("outputs") or [],
+        private_key=signer["private_key"],
+        public_key=signer["public"],
+        txn_time=int(step.get("time", 0)),
+        fee=step.get("fee", 0),
+    )
+    name = step.get("save_as", "pq_coinbase")
+    ctx.vars[name] = txn
+    return {"hash": txn.hash, "outputs": len(txn.outputs)}
+
+
+@action("pq.attach_parent")
+def pq_attach_parent(ctx, step):
+    step = ctx.resolve(step)
+    child = ctx.deref(step["txn"])
+    parent = ctx.deref(step["parent"])
+    if isinstance(parent, dict):
+        parent = parent["txn"]
+    index = int(step.get("index", 0))
+    child.inputs[index].input_txn = parent
+    return {"input": child.inputs[index].id}
+
+
+@action("pq.tamper_txn")
+def pq_tamper_txn(ctx, step):
+    step = ctx.resolve(step)
+    txn = ctx.deref(step["txn"])
+    mode = step["mode"]
+    index = int(step.get("index", 0))
+    if mode == "remove_witness":
+        txn.inputs[index].witness = None
+    elif mode == "witness_public_key":
+        txn.inputs[index].witness["public_key"] = ctx.pq[step["pq"]]["public_hex"]
+    elif mode == "witness_signature":
+        txn.inputs[index].witness["signature"] = "AAAA"
+    elif mode == "txn_signature":
+        txn.transaction_signature = "AAAA"
+    elif mode == "hash":
+        txn.hash = "00" * 32
+    else:
+        raise ScenarioError(f"unknown tamper mode: {mode!r}")
+    return {"mode": mode}
+
+
+@action("pq.verify_txn")
+async def pq_verify_txn(ctx, step):
+    step = ctx.resolve(step)
+    txn = ctx.deref(step["txn"])
+    try:
+        from yadacoin.core.pqv8 import verify_pq_v8_transaction
+    except Exception:
+        raise ScenarioSkipped("PQ v8 verifier is not present on this branch")
+    raw_addresses = step.get("input_addresses") or {}
+    addresses = {ctx.deref(key): value for key, value in raw_addresses.items()}
+    await verify_pq_v8_transaction(txn, addresses)
+    return {"verified": True}
+
+
+@action("pq.verify_consensus")
+async def pq_verify_consensus(ctx, step):
+    step = ctx.resolve(step)
+    txn = ctx.deref(step["txn"])
+    height = int(step.get("height", ctx.height))
+    block = SimpleNamespace(index=height, public_key="")
+    await txn.verify(block=block)
+    return {"verified": True, "height": height}
+
+
 @action("pq.available")
 def pq_available(ctx, step):
     expected = bool(step.get("expected", True))

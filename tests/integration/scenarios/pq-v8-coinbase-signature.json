@@ -1,0 +1,53 @@
+{
+  "id": "pq-v8-coinbase-signature",
+  "title": "v8 coinbase is a single ML-DSA signed transaction",
+  "description": "The coinbase builder produces a version 8 transaction with no inputs and a valid ML-DSA transaction signature. Corrupting that signature must fail verification.",
+  "features": ["pq"],
+  "requires_mldsa": true,
+  "tags": ["pq", "v8", "coinbase"],
+  "config": {
+    "height": 627000,
+    "KEL_MULTI_ROTATION_FORK": 627000,
+    "PQ_COMMITMENT_FORK": 627000,
+    "PQ_SIGNATURE_FORK": 627000
+  },
+  "steps": [
+    {
+      "action": "pq.keygen",
+      "id": "miner",
+      "seed": "pq-coinbase-miner"
+    },
+    {
+      "action": "pq.build_coinbase",
+      "pq": "miner",
+      "outputs": [{"to": "${miner.address}", "value": 1}],
+      "save_as": "coinbase"
+    },
+    {
+      "action": "assert.equal",
+      "actual": "${coinbase.version}",
+      "expected": 8
+    },
+    {
+      "action": "assert.equal",
+      "actual": "${coinbase.inputs}",
+      "expected": []
+    },
+    {
+      "action": "pq.verify_txn",
+      "txn": "$coinbase",
+      "input_addresses": {}
+    },
+    {
+      "action": "pq.tamper_txn",
+      "txn": "$coinbase",
+      "mode": "txn_signature"
+    },
+    {
+      "action": "pq.verify_txn",
+      "txn": "$coinbase",
+      "input_addresses": {},
+      "expect_error": "invalid v8 transaction signature"
+    }
+  ]
+}

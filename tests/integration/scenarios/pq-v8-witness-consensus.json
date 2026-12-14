@@ -1,0 +1,130 @@
+{
+  "id": "pq-v8-witness-consensus",
+  "title": "v8 consensus verification requires valid ML-DSA input witnesses",
+  "description": "Transaction.verify must reject v8 inputs whose ML-DSA witness is missing, malformed, or not bound to the spent output address. Valid witnesses must pass the full consensus path, not only the pqv8 helper.",
+  "features": ["pq", "multi_rotation"],
+  "requires_mldsa": true,
+  "tags": ["pq", "v8", "witness", "consensus"],
+  "config": {
+    "height": 627000,
+    "KEL_MULTI_ROTATION_FORK": 627000,
+    "PQ_COMMITMENT_FORK": 627000,
+    "PQ_SIGNATURE_FORK": 627000
+  },
+  "steps": [
+    {
+      "action": "pq.keygen",
+      "id": "sender",
+      "seed": "pq-witness-sender"
+    },
+    {
+      "action": "pq.keygen",
+      "id": "other",
+      "seed": "pq-witness-other"
+    },
+    {
+      "action": "pq.keygen",
+      "id": "recipient",
+      "seed": "pq-witness-recipient"
+    },
+    {
+      "action": "pq.parent",
+      "public_key": "${sender.public_hex}",
+      "to": "${sender.address}",
+      "value": 2,
+      "save_as": "parent"
+    },
+    {
+      "action": "pq.build_txn",
+      "pq": "sender",
+      "inputs": [{"id": "${parent.id}", "pq": "sender"}],
+      "outputs": [{"to": "${recipient.address}", "value": 2}],
+      "save_as": "valid"
+    },
+    {
+      "action": "pq.attach_parent",
+      "txn": "$valid",
+      "parent": "$parent"
+    },
+    {
+      "action": "pq.verify_txn",
+      "txn": "$valid",
+      "input_addresses": {"${parent.id}": "${sender.address}"}
+    },
+    {
+      "action": "pq.verify_consensus",
+      "txn": "$valid",
+      "height": 627000
+    },
+    {
+      "action": "pq.build_txn",
+      "pq": "sender",
+      "inputs": [{"id": "${parent.id}", "pq": "sender"}],
+      "outputs": [{"to": "${recipient.address}", "value": 2}],
+      "save_as": "bad_witness_key"
+    },
+    {
+      "action": "pq.attach_parent",
+      "txn": "$bad_witness_key",
+      "parent": "$parent"
+    },
+    {
+      "action": "pq.tamper_txn",
+      "txn": "$bad_witness_key",
+      "mode": "witness_public_key",
+      "pq": "other"
+    },
+    {
+      "action": "pq.verify_consensus",
+      "txn": "$bad_witness_key",
+      "height": 627000,
+      "expect_error": "invalid PQ witness"
+    },
+    {
+      "action": "pq.build_txn",
+      "pq": "sender",
+      "inputs": [{"id": "${parent.id}", "pq": "sender"}],
+      "outputs": [{"to": "${recipient.address}", "value": 2}],
+      "save_as": "missing_witness"
+    },
+    {
+      "action": "pq.attach_parent",
+      "txn": "$missing_witness",
+      "parent": "$parent"
+    },
+    {
+      "action": "pq.tamper_txn",
+      "txn": "$missing_witness",
+      "mode": "remove_witness"
+    },
+    {
+      "action": "pq.verify_consensus",
+      "txn": "$missing_witness",
+      "height": 627000,
+      "expect_error": "has no PQ witness"
+    },
+    {
+      "action": "pq.build_txn",
+      "pq": "sender",
+      "inputs": [{"id": "${parent.id}", "pq": "sender"}],
+      "outputs": [{"to": "${recipient.address}", "value": 2}],
+      "save_as": "bad_txn_signature"
+    },
+    {
+      "action": "pq.attach_parent",
+      "txn": "$bad_txn_signature",
+      "parent": "$parent"
+    },
+    {
+      "action": "pq.tamper_txn",
+      "txn": "$bad_txn_signature",
+      "mode": "txn_signature"
+    },
+    {
+      "action": "pq.verify_txn",
+      "txn": "$bad_txn_signature",
+      "input_addresses": {"${parent.id}": "${sender.address}"},
+      "expect_error": "invalid v8 transaction signature"
+    }
+  ]
+}
