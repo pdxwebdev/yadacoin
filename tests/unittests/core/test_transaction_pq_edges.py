@@ -320,3 +320,125 @@ def test_pq_commitments_allowed_gate():
     txn._require_pq_commitments_allowed(CHAIN.PQ_COMMITMENT_FORK)
     with pytest.raises(InvalidTransactionException, match="not activated"):
         txn._require_pq_commitments_allowed(CHAIN.PQ_COMMITMENT_FORK - 1)
+
+
+def test_pq_commitment_batch_block_and_db_branches():
+    import asyncio
+    from types import SimpleNamespace
+
+    _, public_key = pqcrypto.pq_keypair_from_seed(bytes([71]) * 32)
+    _, other_public = pqcrypto.pq_keypair_from_seed(bytes([72]) * 32)
+
+    own = _txn()
+    own.inception_public_key_hash = "inc"
+    own.public_key_hash = "pkh"
+    own.transaction_signature = "self"
+    own.pq_public_key = public_key.hex()
+    own.config = _pq_committed_config()
+    own.app_log = __import__("unittest.mock").mock.MagicMock()
+
+    self_tx = _txn()
+    self_tx.inception_public_key_hash = "inc"
+    self_tx.public_key_hash = "pkh"
+    self_tx.transaction_signature = "self"
+    self_tx.pq_public_key = other_public.hex()
+    assert asyncio.run(own.pq_committed_public_key(batch_txns=[own])) == public_key
+
+    nonmatching = _txn()
+    nonmatching.inception_public_key_hash = "other"
+    nonmatching.pq_public_key = other_public.hex()
+    assert (
+        asyncio.run(own.pq_committed_public_key(batch_txns=[nonmatching])) == public_key
+    )
+
+    bad_block = SimpleNamespace(index="bad", transactions=[])
+    assert asyncio.run(own.pq_committed_public_key(block=bad_block)) == public_key
+
+    prior_dict = {
+        "id": "prior",
+        "inception_public_key_hash": "inc",
+        "pq_public_key": other_public.hex(),
+    }
+    with pytest.raises(
+        InvalidTransactionSignatureException, match="multiple conflicting"
+    ):
+        asyncio.run(
+            own.pq_committed_public_key(
+                block=SimpleNamespace(index=5, transactions=[prior_dict]),
+                extra_blocks=[SimpleNamespace(index=4, transactions=[])],
+            )
+        )
+
+    empty_db = _pq_committed_config(blocks=_Collection([]))
+    own.config = empty_db
+    assert (
+        asyncio.run(
+            own.pq_committed_public_key(
+                extra_blocks=[SimpleNamespace(index=3, transactions=[])]
+            )
+        )
+        == public_key
+    )
+
+    own.config = _pq_committed_config(
+        blocks=_Collection([{"transactions": [nonmatching]}])
+    )
+    assert asyncio.run(own.pq_committed_public_key()) == public_key
+
+
+def test_verify_signature_hybrid_paths():
+    import asyncio
+    import base64
+
+    from coincurve import PrivateKey
+
+    secp_priv = "08" * 32
+    secp_public = PrivateKey.from_hex(secp_priv).public_key.format(compressed=True)
+    pq_private, pq_public = pqcrypto.pq_keypair_from_seed(bytes([73]) * 32)
+    hybrid = pqcrypto.hybrid_sign(
+        ("ab" * 32).encode(), secp_priv, pq_private, pq_public
+    )
+    txn = _txn(version=7)
+    txn.public_key = secp_public.hex()
+    txn.transaction_signature = hybrid
+    txn.verify_signature(None, "ab" * 32, require_pq=False)
+
+    txn.public_key = "zz"
+    with pytest.raises(
+        InvalidTransactionSignatureException, match="signature did not verify"
+    ):
+        txn.verify_signature(None, "ab" * 32, require_pq=False)
+
+    txn = _txn(version=7)
+    txn.transaction_signature = base64.b64encode(b"legacy").decode()
+    with pytest.raises(InvalidTransactionSignatureException, match="not post-quantum"):
+        txn.verify_signature(
+            None, "ab" * 32, require_pq=True, expected_pq_public=pq_public
+        )
+
+
+def test_issuer_identity_tag_and_verify_time():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from coincurve import PrivateKey
+
+    txn = _txn()
+    public_key = PrivateKey(bytes([74]) * 32).public_key.format(compressed=True)
+    with patch(
+        "yadacoin.core.keyeventlog.KeyEventLog.get_inception",
+        new=__import__("unittest.mock").mock.AsyncMock(return_value=SimpleNamespace()),
+    ), patch(
+        "yadacoin.core.keyeventlog.KeyEventLog._inception_tag",
+        return_value="tag",
+    ):
+        assert asyncio.run(txn._issuer_identity_tag(public_key.hex())) == "tag"
+    with patch(
+        "yadacoin.core.keyeventlog.KeyEventLog.get_inception",
+        new=__import__("unittest.mock").mock.AsyncMock(side_effect=RuntimeError("no")),
+    ):
+        assert asyncio.run(txn._issuer_identity_tag(public_key.hex()))
+        assert asyncio.run(txn._issuer_identity_tag("zz")) == "zz"
+    assert Transaction._verify_time(None) > 0
+    assert Transaction._verify_time(SimpleNamespace(time="bad")) > 0
