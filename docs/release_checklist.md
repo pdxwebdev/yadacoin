@@ -9,6 +9,7 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] PQ-only v8: ML-DSA transaction signatures, per-input witnesses, PQ KEL
   keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
 - [x] v7 secp transactions remain valid and includable as non-coinbase.
+- [x] `/transaction` rejects PQ before activation and accepts PQ token and fused multi-rotation payloads after activation.
 - [x] KEL one-way secp-to-PQ upgrade; PQ inception allowed.
 - [x] Tokens are permits-only with one-time nonces, expiry, ML-DSA owner proof,
   issuer/minter pause, recipient KEL inception, caps, and takedown exemption.
