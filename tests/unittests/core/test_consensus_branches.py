@@ -2086,3 +2086,18 @@ class TestInsertBlockTokenState(ConsensusBase):
         await self.consensus.insert_block(block, MagicMock())
         self.consensus.token_state.validate_block.assert_not_called()
         self.consensus.token_state.reverse_from.assert_awaited_once()
+
+
+class TestInsertBlockLatestHeight(ConsensusBase):
+    async def test_invalid_latest_height_falls_back_to_zero(self):
+        block = _mk_block(index=CHAIN.TOKEN_OPERATIONS_FORK)
+        block.transactions = []
+        self.consensus.config.mp = None
+        self.consensus.config.LatestBlock.block.index = "bad"
+        self.consensus.token_state = MagicMock(
+            validate_block=AsyncMock(),
+            reverse_from=AsyncMock(),
+            apply_block=AsyncMock(),
+        )
+        await self.consensus.insert_block(block, MagicMock())
+        self.consensus.token_state.validate_block.assert_awaited_once_with(block)

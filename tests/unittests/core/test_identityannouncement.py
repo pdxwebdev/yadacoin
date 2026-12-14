@@ -1265,3 +1265,20 @@ class TestIdentityVerifyMigrationHeight(AsyncTestCase):
             "yadacoin.core.config.Config", return_value=cfg
         ):
             await ann.verify(_PUB_HEX)
+
+
+class TestExistsPublicKeyDefaultConfig(AsyncTestCase):
+    async def test_config_defaults_to_config_singleton(self):
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        cfg = MagicMock()
+
+        async def _find(*args, **kwargs):
+            if False:
+                yield None
+
+        cfg.mongo.async_db.blocks.find = MagicMock(side_effect=_find)
+        cfg.mongo.async_db.miner_transactions.find_one = AsyncMock(return_value=None)
+        with patch("yadacoin.core.config.Config", return_value=cfg) as config_cls:
+            self.assertFalse(await IdentityAnnouncement.exists_public_key("pkh"))
+        config_cls.assert_called()
