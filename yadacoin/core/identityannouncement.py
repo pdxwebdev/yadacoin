@@ -95,7 +95,9 @@ class IdentityAnnouncement:
             except ValueError as exc:
                 raise ValueError("pq_public_key must be hex encoded") from exc
             if len(pq_bytes) != 1952:
-                raise ValueError("pq_public_key must be a 1952-byte ML-DSA-65 public key")
+                raise ValueError(
+                    "pq_public_key must be a 1952-byte ML-DSA-65 public key"
+                )
 
         self.username = username.strip()
         self.username_signature = username_signature
@@ -253,7 +255,9 @@ class IdentityAnnouncement:
                 if below_index is not None:
                     effective_height = int(below_index)
                 else:
-                    latest = getattr(getattr(Config(), "LatestBlock", None), "block", None)
+                    latest = getattr(
+                        getattr(Config(), "LatestBlock", None), "block", None
+                    )
                     try:
                         effective_height = int(getattr(latest, "index", 0) or 0) + 1
                     except (TypeError, ValueError):
@@ -503,17 +507,22 @@ class IdentityAnnouncement:
             if _matches_tx(tx):
                 return True
 
-        fork_indices = {
-            int(getattr(block, "index"))
-            for block in extra_blocks
-            if getattr(block, "index", None) is not None
-        }
+        fork_indices = set()
+        for block in extra_blocks:
+            try:
+                fork_indices.add(int(getattr(block, "index", None)))
+            except (TypeError, ValueError):
+                continue
         for block in extra_blocks:
             try:
                 height = int(getattr(block, "index", None))
             except (TypeError, ValueError):
                 height = None
-            if below_index is not None and height is not None and height >= int(below_index):
+            if (
+                below_index is not None
+                and height is not None
+                and height >= int(below_index)
+            ):
                 continue
             for tx in getattr(block, "transactions", []) or []:
                 if _matches_tx(tx):

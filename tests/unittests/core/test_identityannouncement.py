@@ -14,6 +14,7 @@ Full license terms: see LICENSE.txt in this repository.
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from types import SimpleNamespace
 from ..test_setup import AsyncTestCase
 
 _PRIV_HEX = "511d55726e3e3bf1c10b2a7202136eeaa1a17746c91a82305d6da89c8257f694"
@@ -1108,3 +1109,159 @@ class TestIdentityVerifyPQ(AsyncTestCase):
             IdentityAnnouncement, "exists_username", AsyncMock(return_value=False)
         ):
             await ann.verify(_PUB_HEX, below_index=CHAIN.PQ_SIGNATURE_FORK - 1)
+
+
+class TestExistsPublicKeyEdges(AsyncTestCase):
+    async def test_non_identity_batch_relationship(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        tx = SimpleNamespace(
+            relationship=SimpleNamespace(pq_public_key="aa"),
+            public_key_hash="pkh",
+            transaction_signature="tx",
+        )
+        cfg = MagicMock()
+
+        async def _find(*args, **kwargs):
+            if False:
+                yield None
+
+        cfg.mongo.async_db.blocks.find = MagicMock(side_effect=_find)
+        cfg.mongo.async_db.miner_transactions.find_one = AsyncMock(return_value=None)
+        self.assertFalse(
+            await IdentityAnnouncement.exists_public_key(
+                "pkh", require_pq=True, batch_txns=[tx], config=cfg
+            )
+        )
+
+    async def test_public_key_hash_mismatch_and_no_pq(self):
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        cfg = MagicMock()
+
+        async def _find(*args, **kwargs):
+            if False:
+                yield None
+
+        cfg.mongo.async_db.blocks.find = MagicMock(side_effect=_find)
+        cfg.mongo.async_db.miner_transactions.find_one = AsyncMock(return_value=None)
+        doc = {
+            "id": "tx",
+            "public_key_hash": "other",
+            "relationship": {"identity": {"pq_public_key": ""}},
+        }
+        self.assertFalse(
+            await IdentityAnnouncement.exists_public_key(
+                "pkh", require_pq=False, batch_txns=[doc], config=cfg
+            )
+        )
+        doc["public_key_hash"] = "pkh"
+        self.assertTrue(
+            await IdentityAnnouncement.exists_public_key(
+                "pkh", require_pq=False, batch_txns=[doc], config=cfg
+            )
+        )
+
+    async def test_invalid_extra_block_height(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        cfg = MagicMock()
+
+        async def _find(*args, **kwargs):
+            if False:
+                yield None
+
+        cfg.mongo.async_db.blocks.find = MagicMock(side_effect=_find)
+        cfg.mongo.async_db.miner_transactions.find_one = AsyncMock(return_value=None)
+        self.assertFalse(
+            await IdentityAnnouncement.exists_public_key(
+                "pkh",
+                extra_blocks=[SimpleNamespace(index="bad", transactions=[])],
+                config=cfg,
+            )
+        )
+
+    async def test_db_doc_in_fork_index_is_skipped(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        cfg = MagicMock()
+
+        async def _find(*args, **kwargs):
+            yield {
+                "index": 5,
+                "transactions": [
+                    {
+                        "id": "tx",
+                        "public_key_hash": "pkh",
+                        "relationship": {"identity": {"pq_public_key": "aa"}},
+                    }
+                ],
+            }
+
+        cfg.mongo.async_db.blocks.find = MagicMock(side_effect=_find)
+        cfg.mongo.async_db.miner_transactions.find_one = AsyncMock(return_value=None)
+        self.assertFalse(
+            await IdentityAnnouncement.exists_public_key(
+                "pkh",
+                require_pq=True,
+                extra_blocks=[SimpleNamespace(index=5, transactions=[])],
+                config=cfg,
+            )
+        )
+
+
+class TestIdentityVerifyMigrationHeight(AsyncTestCase):
+    def _ann(self):
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        return IdentityAnnouncement(
+            username="example.com",
+            username_signature=_make_valid_sig("example.com", _PRIV_HEX),
+            identity_type="dns",
+            pq_public_key="aa" * 1952,
+        )
+
+    async def test_migration_closed_from_latest_block(self):
+        from yadacoin.core.chain import CHAIN
+        from yadacoin.core.config import Config
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+        from yadacoin.core.transaction import InvalidTransactionException
+
+        ann = self._ann()
+        cfg = SimpleNamespace(
+            LatestBlock=SimpleNamespace(
+                block=SimpleNamespace(index=CHAIN.PQ_SIGNATURE_FORK)
+            )
+        )
+        with patch.object(
+            IdentityAnnouncement,
+            "exists_public_key",
+            AsyncMock(side_effect=[False, True]),
+        ), patch("yadacoin.core.config.Config", return_value=cfg):
+            with self.assertRaises(InvalidTransactionException) as ctx:
+                await ann.verify(_PUB_HEX)
+        self.assertIn("migration closed", str(ctx.exception))
+
+    async def test_migration_height_invalid_defaults_zero(self):
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+
+        ann = self._ann()
+        cfg = SimpleNamespace(
+            LatestBlock=SimpleNamespace(block=SimpleNamespace(index="bad"))
+        )
+        with patch.object(
+            IdentityAnnouncement,
+            "exists_public_key",
+            AsyncMock(side_effect=[False, True]),
+        ), patch.object(
+            IdentityAnnouncement, "exists_username", AsyncMock(return_value=False)
+        ), patch(
+            "yadacoin.core.config.Config", return_value=cfg
+        ):
+            await ann.verify(_PUB_HEX)
