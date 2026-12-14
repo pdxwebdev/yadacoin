@@ -1203,9 +1203,9 @@ class NodeRPC(BaseRPC):
 
             if not service_provider:
                 return
-            payload[
-                service_provider.peer.source_property
-            ] = service_provider.peer.to_dict()
+            payload[service_provider.peer.source_property] = (
+                service_provider.peer.to_dict()
+            )
             scheme = "wss" if service_provider.peer.http_protocol == "https" else "ws"
             payload[service_provider.peer.source_property][
                 "websocket_host"
@@ -2065,9 +2065,9 @@ class NodeRPC(BaseRPC):
         payload = {"payload": {"block": block.to_dict()}}
         await self.write_params(peer_stream, "newblock", payload)
         if peer_stream.peer.protocol_version > 1:
-            self.retry_messages[
-                (peer_stream.peer.rid, "newblock", block.hash)
-            ] = payload
+            self.retry_messages[(peer_stream.peer.rid, "newblock", block.hash)] = (
+                payload
+            )
 
     async def get_next_block(self, block, peer_stream):
         """We should get another block, but only from a specific peer"""
@@ -2153,7 +2153,18 @@ class NodeRPC(BaseRPC):
             return
 
         self.config.consensus.syncing = True
-        blocks = [await Block.from_dict(x) for x in blocks]
+        blocks = [
+            await Block.from_dict(x)
+            for x in blocks
+            if isinstance(x, dict) and x.get("hash")
+        ]
+        if not blocks:
+            self.config.app_log.warning(
+                "blocksresponse contained no valid block hashes from %s",
+                stream.peer.host,
+            )
+            self.config.consensus.syncing = False
+            return
         first_inbound_block = blocks[0]
         stream.peer.block = blocks[-1]
         stream.synced = False
@@ -2227,17 +2238,19 @@ class NodeRPC(BaseRPC):
                 stream, "blockresponse_confirmed", body.get("result", {}), body["id"]
             )
 
-        if not result.get("block"):
+        raw_block = result.get("block")
+        if not isinstance(raw_block, dict) or not raw_block.get("hash"):
             self.config.app_log.info(f"blockresponse, no block, {stream.peer.host}")
             return
 
         self.config.processing_queues.block_queue.add(
-            BlockProcessingQueueItem(Blockchain(result.get("block")), stream, body)
+            BlockProcessingQueueItem(Blockchain(raw_block), stream, body)
         )
 
     async def blockresponse_confirmed(self, body, stream):
         result = body.get("result")
-        if not result.get("block"):
+        raw_block = result.get("block")
+        if not isinstance(raw_block, dict) or not raw_block.get("hash"):
             if (
                 stream.peer.rid,
                 "blockresponse",
@@ -2728,13 +2741,17 @@ class NodeRPC(BaseRPC):
 
         if pkh:
             try:
-                cursor = self.config.mongo.async_db.blocks.find(
-                    {
-                        "transactions.inception_public_key_hash": pkh,
-                        "transactions.pq_public_key": {"$ne": ""},
-                    },
-                    {"index": 1, "transactions": 1},
-                ).sort("index", 1).limit(8)
+                cursor = (
+                    self.config.mongo.async_db.blocks.find(
+                        {
+                            "transactions.inception_public_key_hash": pkh,
+                            "transactions.pq_public_key": {"$ne": ""},
+                        },
+                        {"index": 1, "transactions": 1},
+                    )
+                    .sort("index", 1)
+                    .limit(8)
+                )
                 async for block_doc in cursor:
                     for txn in block_doc.get("transactions") or []:
                         if txn.get("inception_public_key_hash") != pkh:
@@ -2800,7 +2817,9 @@ class NodeRPC(BaseRPC):
         announcement = None
         for raw in kel_chain or []:
             try:
-                txn = raw if isinstance(raw, Transaction) else Transaction.from_dict(raw)
+                txn = (
+                    raw if isinstance(raw, Transaction) else Transaction.from_dict(raw)
+                )
             except Exception:
                 continue
             if not _is_branch_ann(txn):
@@ -2817,9 +2836,7 @@ class NodeRPC(BaseRPC):
         if cached_branch_pq:
             return cached_branch_pq
         if announcement is None and branch_inception_pkh:
-            announcement = await self._find_pq_branch_announcement(
-                branch_inception_pkh
-            )
+            announcement = await self._find_pq_branch_announcement(branch_inception_pkh)
 
         if announcement is not None:
             rel = getattr(announcement, "relationship", None)
@@ -2876,7 +2893,13 @@ class NodeRPC(BaseRPC):
         from yadacoin.core.keyeventlog import is_branch_announcement as _is_branch_ann
 
         try:
-            _pq_live = int(getattr(getattr(self.config.LatestBlock, "block", None), "index", 0) or 0) >= CHAIN.PQ_COMMITMENT_FORK
+            _pq_live = (
+                int(
+                    getattr(getattr(self.config.LatestBlock, "block", None), "index", 0)
+                    or 0
+                )
+                >= CHAIN.PQ_COMMITMENT_FORK
+            )
         except Exception:
             _pq_live = False
         if not _pq_live:
@@ -2923,9 +2946,7 @@ class NodeRPC(BaseRPC):
                 break
 
         if not branch_pq_hex and branch_inception_pkh:
-            cached_branch_pq = await self._verified_branch_pq_key(
-                branch_inception_pkh
-            )
+            cached_branch_pq = await self._verified_branch_pq_key(branch_inception_pkh)
             if cached_branch_pq:
                 branch_pq_hex = cached_branch_pq.hex()
                 branch_commitment_verified = True
@@ -2933,8 +2954,12 @@ class NodeRPC(BaseRPC):
             try:
                 root_doc = await self.config.mongo.async_db.key_event_log.find_one(
                     {"branch_inception_public_key_hash": branch_inception_pkh},
-                    {"pq_public_key": 1, "pq_commitment_verified": 1,
-                     "txn": 1, "announcement_txn": 1},
+                    {
+                        "pq_public_key": 1,
+                        "pq_commitment_verified": 1,
+                        "txn": 1,
+                        "announcement_txn": 1,
+                    },
                     sort=[("counter", 1), ("timestamp", 1)],
                 )
             except Exception:
@@ -3054,7 +3079,9 @@ class NodeRPC(BaseRPC):
             try:
                 secp_pub = bytes.fromhex(txn.public_key)
             except Exception:
-                await self.remove_peer(stream, reason="ratchet: invalid signer public key")
+                await self.remove_peer(
+                    stream, reason="ratchet: invalid signer public key"
+                )
                 return False
             if not _pqc.verify_hybrid(
                 txn.transaction_signature,
@@ -3395,9 +3422,7 @@ class NodeRPC(BaseRPC):
                         "public_key_hash": txn.public_key_hash,
                         "prerotated_key_hash": txn.prerotated_key_hash,
                         "txn": txn.to_dict(),
-                        "pq_public_key": getattr(
-                            stream, "_pq_expected_branch_key", ""
-                        ),
+                        "pq_public_key": getattr(stream, "_pq_expected_branch_key", ""),
                         "pq_commitment_verified": bool(
                             getattr(stream, "_pq_expected_branch_key", "")
                         ),
@@ -3950,7 +3975,13 @@ class NodeRPC(BaseRPC):
         )
 
         try:
-            _pq_live = int(getattr(getattr(self.config.LatestBlock, "block", None), "index", 0) or 0) >= CHAIN.PQ_COMMITMENT_FORK
+            _pq_live = (
+                int(
+                    getattr(getattr(self.config.LatestBlock, "block", None), "index", 0)
+                    or 0
+                )
+                >= CHAIN.PQ_COMMITMENT_FORK
+            )
         except Exception:
             _pq_live = False
         _identity_doc = await self._peer_identity_doc(stream)
@@ -4197,7 +4228,13 @@ class NodeRPC(BaseRPC):
         )
 
         try:
-            _pq_live = int(getattr(getattr(self.config.LatestBlock, "block", None), "index", 0) or 0) >= CHAIN.PQ_COMMITMENT_FORK
+            _pq_live = (
+                int(
+                    getattr(getattr(self.config.LatestBlock, "block", None), "index", 0)
+                    or 0
+                )
+                >= CHAIN.PQ_COMMITMENT_FORK
+            )
         except Exception:
             _pq_live = False
         _identity_doc = await self._peer_identity_doc(stream)

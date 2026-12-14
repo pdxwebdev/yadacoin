@@ -261,9 +261,7 @@ class Blockchain(object):
             check_credential_announcement = (
                 block.index >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
             )
-            check_multi_rotation = (
-                block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
-            )
+            check_multi_rotation = block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
             try:
                 await transaction.verify(
                     check_max_inputs=check_max_inputs,
@@ -466,9 +464,7 @@ class Blockchain(object):
             check_credential_announcement = (
                 block.index >= CHAIN.CREDENTIAL_ANNOUNCEMENT_FORK
             )
-            check_multi_rotation = (
-                block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
-            )
+            check_multi_rotation = block.index >= CHAIN.KEL_MULTI_ROTATION_FORK
             for txn in block.transactions:
                 await txn.verify(
                     check_max_inputs=check_max_inputs,
@@ -491,6 +487,8 @@ class Blockchain(object):
         async for block in self.blocks:
             if not isinstance(block, Block):
                 block = await Block.from_dict(block)
+            if not block.hash:
+                continue
             if block.index >= CHAIN.LITTLE_HASH_DIFF_FIX:
                 hash = Blockchain.little_hash(block.hash)
             else:

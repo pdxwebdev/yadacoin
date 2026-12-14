@@ -296,3 +296,14 @@ class TestVerify(AsyncTestCase):
 
 if __name__ == "__main__":
     unittest.main(argv=["first-arg-is-ignored"], exit=False)
+
+
+class TestGetDifficultySkipsEmptyHash(AsyncTestCase):
+    async def test_empty_hash_block_is_ignored(self):
+        from yadacoin.core.chain import CHAIN
+
+        block = Block()
+        block.index = CHAIN.LITTLE_HASH_DIFF_FIX
+        block.hash = ""
+        blockchain = Blockchain([block])
+        assert await blockchain.get_difficulty() == 0

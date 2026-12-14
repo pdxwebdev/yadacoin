@@ -456,6 +456,8 @@ class Consensus(object):
                 consensus_block = await self.config.mongo.async_db.consensus.find_one(
                     {"block.prevHash": block.hash}, {"_id": 0}
                 )
+                if consensus_block and not consensus_block["block"].get("hash"):
+                    break
                 if consensus_block:
                     try:
                         consensus_block = await Block.from_dict(

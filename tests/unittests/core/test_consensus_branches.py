@@ -2101,3 +2101,15 @@ class TestInsertBlockLatestHeight(ConsensusBase):
         )
         await self.consensus.insert_block(block, MagicMock())
         self.consensus.token_state.validate_block.assert_awaited_once_with(block)
+
+
+class TestBuildRemoteChainMalformedConsensus(ConsensusBase):
+    async def test_malformed_consensus_block_is_skipped(self):
+        block = _mk_block(index=10)
+        block.hash = "hash10"
+        self.consensus.mongo.async_db.blocks.find_one = AsyncMock(return_value=None)
+        self.consensus.mongo.async_db.consensus.find_one = AsyncMock(
+            return_value={"block": {"index": 11}}
+        )
+        result = await self.consensus.build_remote_chain(block)
+        assert result.init_blocks == [block]
