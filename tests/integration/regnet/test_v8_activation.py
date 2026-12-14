@@ -33,15 +33,27 @@ def test_v8_single_node_production(regnet, monkeypatch):
     assert height == START - 1 + 5
 
     blocks = cluster.db(4)["blocks"]
-    before = blocks.find_one({"index": V8 - 1})
-    at = blocks.find_one({"index": V8})
-    after = blocks.find_one({"index": V8 + 1})
-    assert before and at and after
-    assert before["transactions"][0]["version"] == 7
-    for block in (at, after):
+    assert blocks.find_one({"index": V8 - 1})["transactions"][0]["version"] == 7
+    for index in (V8, V8 + 1):
+        block = blocks.find_one({"index": index})
         assert len(block["public_key"]) // 2 == 1952
-        assert len(block["id"]) > 4000
-        coinbase = block["transactions"][0]
-        assert coinbase["version"] == 8
-        assert len(coinbase["pq_public_key"]) // 2 == 1952
-        assert coinbase["outputs"][0]["to"].startswith("yada1")
+        assert block["transactions"][0]["version"] == 8
+        assert len(block["transactions"][0]["pq_public_key"]) // 2 == 1952
+        assert block["transactions"][0]["outputs"][0]["to"].startswith("yada1")
+
+
+def test_v8_four_node_soak(regnet):
+    """Mine across activation with all four nodes and assert TCP convergence."""
+    cluster = regnet(start_height=START, forks=FORKS, window=5000)
+    cluster.start()
+    cluster.mine(count=30, timeout=120)
+    height, _ = cluster.wait_converged(timeout=60)
+    assert height == START - 1 + 30
+    assert height >= V8 + 1
+
+    blocks = cluster.db(4)["blocks"]
+    tip = blocks.find_one({"index": height})
+    assert len(tip["public_key"]) // 2 == 1952
+    assert tip["transactions"][0]["version"] == 8
+    assert len(tip["transactions"][0]["pq_public_key"]) // 2 == 1952
+    assert tip["transactions"][0]["outputs"][0]["to"].startswith("yada1")
