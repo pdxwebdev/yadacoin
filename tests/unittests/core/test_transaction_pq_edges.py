@@ -442,3 +442,35 @@ def test_issuer_identity_tag_and_verify_time():
         assert asyncio.run(txn._issuer_identity_tag("zz")) == "zz"
     assert Transaction._verify_time(None) > 0
     assert Transaction._verify_time(SimpleNamespace(time="bad")) > 0
+
+
+def test_pq_commitment_nonmatching_block_and_bad_latest():
+    import asyncio
+    from types import SimpleNamespace
+
+    _, public_key = pqcrypto.pq_keypair_from_seed(bytes([82]) * 32)
+    _, other_public = pqcrypto.pq_keypair_from_seed(bytes([83]) * 32)
+    own = _txn()
+    own.inception_public_key_hash = "inc"
+    own.public_key_hash = "pkh"
+    own.transaction_signature = "self"
+    own.pq_public_key = public_key.hex()
+    own.config = _pq_committed_config()
+    own.app_log = __import__("unittest.mock").mock.MagicMock()
+
+    nonmatching = {
+        "id": "other",
+        "inception_public_key_hash": "other",
+        "pq_public_key": other_public.hex(),
+    }
+    assert (
+        asyncio.run(
+            own.pq_committed_public_key(
+                block=SimpleNamespace(index=5, transactions=[nonmatching])
+            )
+        )
+        == public_key
+    )
+
+    own.config.LatestBlock = SimpleNamespace(block=SimpleNamespace(index="bad"))
+    assert asyncio.run(own.pq_committed_public_key()) == public_key

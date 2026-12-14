@@ -143,3 +143,32 @@ def test_claim_id_helpers():
     }
     assert Transaction._claim_id_of({"relationship": {"claim": {}}}) is None
     assert Transaction._claim_announcement_of({"relationship": {}}) is None
+
+
+def test_claim_lookup_reaches_extra_blocks():
+    txn = _txn()
+    claim = {
+        "id": "claim-tx",
+        "relationship": {"claim": {"claim_id": "c", "claim_version": 1}},
+    }
+    extra = SimpleNamespace(index=1, transactions=[claim])
+    assert asyncio.run(
+        txn._references_claim("claim-tx", extra_blocks=[extra], block_index=None)
+    )
+    credential = {
+        "id": "cred-tx",
+        "relationship": {"credential": {"claim": "c"}},
+    }
+    extra.transactions = [credential]
+    assert asyncio.run(
+        txn._find_grant("cred-tx", extra_blocks=[extra], block_index=None)
+    )
+
+
+def test_kel_slot_skips_empty_key_hash():
+    txn = _txn()
+    txn.rotations = [KELRotationElement("a", "", "c")]
+    txn.public_key_hash = "a"
+    txn.prev_public_key_hash = "prev"
+    txn.config.mongo.async_db.miner_transactions.find_one = AsyncMock(return_value=None)
+    assert not asyncio.run(txn.is_kel_slot_taken())
