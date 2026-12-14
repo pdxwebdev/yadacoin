@@ -1,6 +1,6 @@
 import base64
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from coincurve import PrivateKey, verify_signature
@@ -109,3 +109,22 @@ def test_sign_secp_and_hybrid_paths():
     assert pqcrypto.verify_hybrid(
         hybrid, b"message", bytes.fromhex(_PUB), expected_pq_public=public_key
     )
+
+
+def test_node_pq_keypair_none_and_signing_failure():
+    manager = _manager()
+    assert manager.node_pq_keypair() is None
+
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([81]) * 32)
+    from types import SimpleNamespace
+
+    with patch(
+        "yadacoin.core.pqcrypto.hybrid_sign", side_effect=RuntimeError("sign fail")
+    ), patch(
+        "yadacoin.core.keyrotation.Config",
+        return_value=SimpleNamespace(app_log=MagicMock()),
+    ):
+        with pytest.raises(RuntimeError, match="sign fail"):
+            NodeKeyRotationManager._sign(
+                _PRIV, "message", pq_keypair=(private_key, public_key)
+            )
