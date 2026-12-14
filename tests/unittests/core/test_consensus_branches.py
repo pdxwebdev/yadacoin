@@ -2055,3 +2055,34 @@ class TestTokenTakedownExemption(ConsensusBase):
 
         db.blocks.update_many.assert_not_called()
         db.content_takedown_archive.insert_one.assert_not_called()
+
+
+class TestInsertBlockTokenState(ConsensusBase):
+    async def test_insert_applies_and_reverses_token_state(self):
+        block = _mk_block(index=CHAIN.TOKEN_OPERATIONS_FORK)
+        block.transactions = []
+        self.consensus.config.mp = None
+        self.consensus.config.LatestBlock.block.index = CHAIN.TOKEN_OPERATIONS_FORK - 1
+        self.consensus.token_state = MagicMock(
+            validate_block=AsyncMock(),
+            reverse_from=AsyncMock(),
+            apply_block=AsyncMock(),
+        )
+        await self.consensus.insert_block(block, MagicMock())
+        self.consensus.token_state.validate_block.assert_awaited_once_with(block)
+        self.consensus.token_state.reverse_from.assert_awaited_once_with(block.index)
+        self.consensus.token_state.apply_block.assert_awaited_once_with(block)
+
+    async def test_insert_skips_validate_for_older_token_block(self):
+        block = _mk_block(index=CHAIN.TOKEN_OPERATIONS_FORK)
+        block.transactions = []
+        self.consensus.config.mp = None
+        self.consensus.config.LatestBlock.block.index = CHAIN.TOKEN_OPERATIONS_FORK + 5
+        self.consensus.token_state = MagicMock(
+            validate_block=AsyncMock(),
+            reverse_from=AsyncMock(),
+            apply_block=AsyncMock(),
+        )
+        await self.consensus.insert_block(block, MagicMock())
+        self.consensus.token_state.validate_block.assert_not_called()
+        self.consensus.token_state.reverse_from.assert_awaited_once()
