@@ -46,6 +46,34 @@ class TokenState:
             raise ValueError("token transactions require an ML-DSA public key")
         return encode_pq_address(public)
 
+    async def _validate_recipients(self, operation):
+        """Require every value recipient to have an on-chain KEL inception."""
+        if not hasattr(self.db, "blocks"):
+            return
+        from yadacoin.core.keyeventlog import KeyEventLog
+
+        addresses = set()
+        if operation.op == "transfer":
+            addresses = {item["to"] for item in operation.transfers}
+        elif operation.op == "transfer_with_permit":
+            addresses = {operation.permit.owner}
+            addresses.update(item["to"] for item in operation.transfers)
+        elif operation.op == "mint":
+            addresses = {operation.to}
+        else:
+            return
+        for address in addresses:
+            try:
+                latest = await KeyEventLog.get_latest(
+                    address=address, onchain_only=True
+                )
+            except Exception:
+                latest = None
+            if latest is None:
+                raise ValueError(
+                    f"token recipient {address} has no on-chain KEL inception"
+                )
+
     async def apply_operation(self, operation, actor, block_index, txn_id):
         await self.load()
         events = self.ledger.apply(
@@ -69,6 +97,7 @@ class TokenState:
             ):
                 raise ValueError("token operations require a version 8 transaction")
             actor = self._actor(transaction)
+            await self._validate_recipients(relationship)
             candidate.apply(
                 relationship,
                 actor,
@@ -93,6 +122,7 @@ class TokenState:
             ):
                 raise ValueError("token operations require a version 8 transaction")
             actor = self._actor(transaction)
+            await self._validate_recipients(relationship)
             events = await self.apply_operation(
                 relationship,
                 actor,

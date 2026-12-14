@@ -118,3 +118,33 @@ def test_token_state_validate_block_rejects_invalid_state():
 
     with pytest.raises(Exception):
         asyncio.run(state.validate_block(invalid))
+
+
+class KelFakeDB(FakeDB):
+    def __init__(self):
+        super().__init__()
+        self.blocks = FakeCollection()
+
+
+def test_token_recipient_requires_onchain_kel():
+    from unittest.mock import AsyncMock, patch
+
+    import pytest
+
+    from yadacoin.core.keyeventlog import KeyEventLog
+
+    _, public_key = pqcrypto.pq_keypair_from_seed(bytes([21]) * 32)
+    recipient = encode_pq_address(public_key)
+    state = TokenState(KelFakeDB())
+    operation = TokenOperation(
+        "transfer",
+        token_id="aa" * 32,
+        transfers=[{"to": recipient, "amount": "1"}],
+    )
+
+    with patch.object(KeyEventLog, "get_latest", AsyncMock(return_value=object())):
+        asyncio.run(state._validate_recipients(operation))
+
+    with patch.object(KeyEventLog, "get_latest", AsyncMock(return_value=None)):
+        with pytest.raises(ValueError, match="no on-chain KEL inception"):
+            asyncio.run(state._validate_recipients(operation))
