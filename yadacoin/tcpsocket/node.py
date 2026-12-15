@@ -2870,6 +2870,21 @@ class NodeRPC(BaseRPC):
         stream._pq_commitment_cache = result
         return result
 
+    def _verify_announcement_signature(self, txn) -> bool:
+        """Verify a KEL announcement as v7-secp or v8-ML-DSA only."""
+        from yadacoin.core import pqcrypto as _pqc
+
+        try:
+            message = txn.hash.encode("utf-8")
+            public = bytes.fromhex(txn.public_key)
+        except (AttributeError, TypeError, ValueError):
+            return False
+        if getattr(txn, "version", None) == 8:
+            return _pqc.mldsa_verify(txn.transaction_signature, message, public)
+        return _pqc.verify_any(
+            txn.transaction_signature, message, public, allow_hybrid=False
+        )
+
     async def _handshake_pq_expected(
         self,
         stream,
@@ -2936,19 +2951,10 @@ class NodeRPC(BaseRPC):
         if announcement is not None:
             rel = getattr(announcement, "relationship", None)
             branch_pq = _pq_bytes(getattr(rel, "pq_public_key", ""))
-            try:
-                announcement_pub = bytes.fromhex(announcement.public_key)
-            except Exception:
-                announcement_pub = b""
-            if not announcement_pub or not _pqc.verify_hybrid(
-                announcement.transaction_signature,
-                announcement.hash.encode("utf-8"),
-                announcement_pub,
-                expected_pq_public=identity_pq,
-            ):
+            if not self._verify_announcement_signature(announcement):
                 await self.remove_peer(
                     stream,
-                    reason="handshake: branch PQ commitment failed identity check",
+                    reason="handshake: branch PQ commitment failed signature check",
                 )
                 return False
             return branch_pq
@@ -3130,19 +3136,10 @@ class NodeRPC(BaseRPC):
         # transaction that authorizes that branch key.  Verify that linkage
         # before trusting the branch key for the off-chain chain.
         if branch_pq and identity_pq and branch_announcement is not None:
-            try:
-                bridge_pub = bytes.fromhex(branch_announcement.public_key)
-            except Exception:
-                bridge_pub = b""
-            if not bridge_pub or not _pqc.verify_hybrid(
-                branch_announcement.transaction_signature,
-                branch_announcement.hash.encode("utf-8"),
-                bridge_pub,
-                expected_pq_public=identity_pq,
-            ):
+            if not self._verify_announcement_signature(branch_announcement):
                 await self.remove_peer(
                     stream,
-                    reason="ratchet: branch announcement not authorized by ML-DSA identity",
+                    reason="ratchet: branch announcement signature invalid",
                 )
                 return False
             branch_commitment_verified = True
@@ -3165,19 +3162,7 @@ class NodeRPC(BaseRPC):
                     reason="ratchet: no ML-DSA commitment for chain entry",
                 )
                 return False
-            try:
-                secp_pub = bytes.fromhex(txn.public_key)
-            except Exception:
-                await self.remove_peer(
-                    stream, reason="ratchet: invalid signer public key"
-                )
-                return False
-            if not _pqc.verify_hybrid(
-                txn.transaction_signature,
-                txn.hash.encode("utf-8"),
-                secp_pub,
-                expected_pq_public=expected,
-            ):
+            if not self._verify_announcement_signature(txn):
                 await self.remove_peer(
                     stream,
                     reason="ratchet: ML-DSA commitment/signature mismatch",
