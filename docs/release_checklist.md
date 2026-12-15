@@ -9,6 +9,7 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] PQ-only v8: ML-DSA transaction signatures, per-input witnesses, PQ KEL
   keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
 - [x] v7 secp transactions remain valid and includable as non-coinbase.
+- [x] P2P sessions negotiate hybrid X25519 + ML-KEM-768 and legacy sessions are dropped at `ML_KEM_FORK`.
 - [x] `/transaction` rejects PQ before activation and accepts PQ token and fused multi-rotation payloads after activation.
 - [x] KEL one-way secp-to-PQ upgrade; PQ inception allowed.
 - [x] Tokens are permits-only with one-time nonces, expiry, ML-DSA owner proof,
@@ -23,6 +24,7 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] Four-node token activity: signed v8 token create mined and applied on all nodes.
 - [ ] 24h soak with sustained token activity.
 - [x] Live `h-1 / h / h+1` regnet rehearsal.
+- [x] Live post-fork four-node handshake confirms every peer uses X25519+ML-KEM-768.
 - [ ] Independent security audit.
 - [ ] Public testnet activation rehearsal.
 

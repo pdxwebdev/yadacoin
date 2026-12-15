@@ -18,6 +18,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from ..test_setup import AsyncTestCase
 
+from yadacoin.core.chain import CHAIN
+
+_ORIGINAL_ML_KEM_FORK = CHAIN.ML_KEM_FORK
+
+
+def setUpModule():
+    # These legacy handshake tests assert X25519-only behavior.
+    CHAIN.ML_KEM_FORK = 10**9
+
+
+def tearDownModule():
+    CHAIN.ML_KEM_FORK = _ORIGINAL_ML_KEM_FORK
+
+
 # ─── helpers ──────────────────────────────────────────────────────────────────
 
 

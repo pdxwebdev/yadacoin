@@ -1816,6 +1816,25 @@ class NodeRPC(BaseRPC):
                 f"[NEW_TXN_CONFIRM] Transaction {txn_id} confirmed by peer {stream.peer.rid}. Peer added to confirmed list."
             )
 
+    async def enforce_p2p_kem(self, height):
+        """Drop legacy X25519 sessions once ML-KEM is mandatory."""
+        try:
+            if not CHAIN.ml_kem_fork_active(height):
+                return
+        except (TypeError, ValueError):
+            return
+        streams = list(getattr(self, "inbound_streams", {}).values())
+        streams += list(getattr(self, "outbound_streams", {}).values())
+        seen = set()
+        for item in streams:
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            cipher = getattr(item, "session_cipher", None)
+            if cipher is None or getattr(cipher, "hybrid", False):
+                continue
+            await self.remove_peer(item, reason="ML-KEM required at fork; reconnecting")
+
     async def newblock(self, body, stream):
         """
         Handles the reception of a new block from a peer node.
@@ -1839,6 +1858,7 @@ class NodeRPC(BaseRPC):
 
         block_index = payload["block"].get("index")
         block_hash = payload["block"].get("hash")
+        await self.enforce_p2p_kem(block_index)
 
         try:
             if block_index is not None:
@@ -2242,6 +2262,7 @@ class NodeRPC(BaseRPC):
         if not isinstance(raw_block, dict) or not raw_block.get("hash"):
             self.config.app_log.info(f"blockresponse, no block, {stream.peer.host}")
             return
+        await self.enforce_p2p_kem(raw_block.get("index"))
 
         self.config.processing_queues.block_queue.add(
             BlockProcessingQueueItem(Blockchain(raw_block), stream, body)
@@ -2596,6 +2617,8 @@ class NodeRPC(BaseRPC):
         client_kel_tip_pkh: str,
         server_kel_tip_pkh: str,
         challenge: str,
+        client_kem_pub: str = "",
+        server_kem_ct: str = "",
     ) -> str:
         """Deterministic mutual-auth preimage signed by both peers.
 
@@ -2604,15 +2627,18 @@ class NodeRPC(BaseRPC):
         across connections (even if ECDH material were reused).
         Field order is fixed; empty strings are allowed for missing tips.
         """
-        return "|".join(
-            [
-                client_ecdh_pub or "",
-                server_ecdh_pub or "",
-                client_kel_tip_pkh or "",
-                server_kel_tip_pkh or "",
-                challenge or "",
-            ]
-        )
+        client_kem_pub = client_kem_pub if isinstance(client_kem_pub, str) else ""
+        server_kem_ct = server_kem_ct if isinstance(server_kem_ct, str) else ""
+        fields = [
+            client_ecdh_pub or "",
+            server_ecdh_pub or "",
+            client_kel_tip_pkh or "",
+            server_kel_tip_pkh or "",
+            challenge or "",
+        ]
+        if client_kem_pub or server_kem_ct:
+            fields.extend([client_kem_pub, server_kem_ct])
+        return "|".join(fields)
 
     async def _verified_branch_pq_key(self, branch_inception_pkh):
         if not branch_inception_pkh:
@@ -3671,6 +3697,7 @@ class NodeRPC(BaseRPC):
         )
 
         peer_ecdh_pub = params.get("ecdh_public_key", "")
+        peer_kem_pub = params.get("kem_public_key", "")
         ratchet_chain = params.get("ratchet_chain") or []
         latest_ratchet_pkh = params.get("latest_ratchet_pkh", "")
 
@@ -3678,6 +3705,28 @@ class NodeRPC(BaseRPC):
             return await self.remove_peer(
                 stream, reason="connect: missing ecdh_public_key"
             )
+        _kem_required = CHAIN.ml_kem_fork_active(
+            getattr(getattr(self.config.LatestBlock, "block", None), "index", 0) or 0
+        )
+        if _kem_required and not peer_kem_pub:
+            return await self.remove_peer(
+                stream, reason="connect: ML-KEM required at this height"
+            )
+        _kem_shared = None
+        _server_kem_ct = ""
+        if peer_kem_pub:
+            if not SessionCipher.kem_available():
+                return await self.remove_peer(
+                    stream, reason="connect: ML-KEM unavailable on this node"
+                )
+            try:
+                _server_kem_ct, _kem_shared = SessionCipher.encapsulate(peer_kem_pub)
+            except Exception as exc:
+                return await self.remove_peer(
+                    stream, reason=f"connect: invalid ML-KEM public key — {exc}"
+                )
+        stream._client_kem_pub = peer_kem_pub
+        stream._server_kem_ct = _server_kem_ct
 
         # Store ratchet chain into key_event_log (no signature verification yet —
         # we haven't exchanged nonces, so there's nothing meaningful to sign yet).
@@ -3726,7 +3775,7 @@ class NodeRPC(BaseRPC):
 
         # Derive session cipher — hold it, activate AFTER sending 'connected'
         _session_cipher = (
-            SessionCipher.derive(_ecdh_priv, peer_ecdh_pub, "")
+            SessionCipher.derive(_ecdh_priv, peer_ecdh_pub, "", kem_shared=_kem_shared)
             if peer_ecdh_pub
             else None
         )
@@ -3738,6 +3787,10 @@ class NodeRPC(BaseRPC):
             {
                 "peer": self.config.peer.to_dict(),
                 "ecdh_public_key": _ecdh_pub,
+                "kem_ciphertext": _server_kem_ct,
+                "kem_algorithm": (
+                    SessionCipher.KEM_ALGORITHM if _server_kem_ct else ""
+                ),
                 "identity_announcement": self.config.inception.to_dict(),
             },
         )
@@ -3745,6 +3798,10 @@ class NodeRPC(BaseRPC):
         # Activate session cipher — all subsequent messages are encrypted
         if _session_cipher:
             stream.session_cipher = _session_cipher
+            self.config.app_log.info(
+                "  [OK]   P2P session cipher: %s",
+                "X25519+ML-KEM-768" if _kem_shared is not None else "X25519",
+            )
 
         # Build server's auth material for the encrypted request_sig.
         # Advances *this peer's own branch* of our off-chain ratchet — not
@@ -3795,6 +3852,8 @@ class NodeRPC(BaseRPC):
             _client_kel_tip_pkh,
             _server_kel_tip_pkh,
             _auth_challenge,
+            client_kem_pub=peer_kem_pub,
+            server_kem_ct=_server_kem_ct,
         )
         _server_pq_pair = self.config.kel_manager._branch_pq_keypair_for_signing(
             _peer_branch_key
@@ -3896,12 +3955,38 @@ class NodeRPC(BaseRPC):
             return await self.remove_peer(
                 stream, reason="connected: missing ecdh_public_key"
             )
+        server_kem_ct = params.get("kem_ciphertext", "")
+        _kem_required = CHAIN.ml_kem_fork_active(
+            getattr(getattr(self.config.LatestBlock, "block", None), "index", 0) or 0
+        )
+        if _kem_required and not server_kem_ct:
+            return await self.remove_peer(
+                stream, reason="connected: ML-KEM required at this height"
+            )
+        _kem_shared = None
+        if server_kem_ct:
+            _kem_priv = getattr(stream, "_kem_priv", None)
+            if _kem_priv is None:
+                return await self.remove_peer(
+                    stream, reason="connected: unexpected ML-KEM ciphertext"
+                )
+            try:
+                _kem_shared = SessionCipher.decapsulate(_kem_priv, server_kem_ct)
+            except Exception as exc:
+                return await self.remove_peer(
+                    stream, reason=f"connected: invalid ML-KEM ciphertext — {exc}"
+                )
+        stream._server_kem_ct = server_kem_ct
 
         # Derive session cipher — all subsequent traffic (including request_sig) will be encrypted
         _ecdh_priv = getattr(stream, "_ecdh_priv", None)
         if _ecdh_priv:
             stream.session_cipher = SessionCipher.derive(
-                _ecdh_priv, server_ecdh_pub, ""
+                _ecdh_priv, server_ecdh_pub, "", kem_shared=_kem_shared
+            )
+            self.config.app_log.info(
+                "  [>]   P2P session cipher: %s",
+                "X25519+ML-KEM-768" if _kem_shared is not None else "X25519",
             )
         from yadacoin.core.identity import Identity
 
@@ -3968,6 +4053,8 @@ class NodeRPC(BaseRPC):
             client_kel_tip_pkh,
             server_kel_tip_pkh,
             auth_challenge,
+            client_kem_pub=getattr(stream, "_kem_pub_sent", "") or "",
+            server_kem_ct=getattr(stream, "_server_kem_ct", "") or "",
         )
         from yadacoin.core.pqcrypto import (
             verify_any as _pq_verify_any,
@@ -4216,6 +4303,8 @@ class NodeRPC(BaseRPC):
                 getattr(stream, "_client_kel_tip_pkh_expected", "") or "",
                 getattr(stream, "_server_kel_tip_pkh", "") or "",
                 getattr(stream, "_auth_challenge", "") or "",
+                client_kem_pub=getattr(stream, "_client_kem_pub", "") or "",
+                server_kem_ct=getattr(stream, "_server_kem_ct", "") or "",
             )
         if not getattr(stream, "_auth_challenge", ""):
             return await self.remove_peer(
@@ -4710,9 +4799,15 @@ class NodeSocketClient(RPCSocketClient, NodeRPC):
                 )
                 return
 
-            # Generate ephemeral ECDH keypair
+            # Generate ephemeral ECDH + ML-KEM keypairs
             _ecdh_priv, _ecdh_pub = SessionCipher.generate_keypair()
             stream._ecdh_priv = _ecdh_priv
+            _kem_priv = None
+            _kem_pub = ""
+            if SessionCipher.kem_available():
+                _kem_priv, _kem_pub = SessionCipher.generate_kem_keypair()
+            stream._kem_priv = _kem_priv
+            stream._kem_pub_sent = _kem_pub
 
             # Auth keys are used in request_sig/sig_response (encrypted), not here
 
@@ -4722,6 +4817,8 @@ class NodeSocketClient(RPCSocketClient, NodeRPC):
             connect_payload = {
                 "peer": self.config.peer.to_dict(),
                 "ecdh_public_key": _ecdh_pub,
+                "kem_public_key": _kem_pub,
+                "kem_algorithm": SessionCipher.KEM_ALGORITHM if _kem_pub else "",
                 # No signatures in phase 1 — auth happens in encrypted request_sig/sig_response
             }
 

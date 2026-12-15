@@ -35,6 +35,7 @@ FORK_KEYS = (
     "TOKEN_OPERATIONS_FORK",
     "PQ_COMMITMENT_FORK",
     "PQ_SIGNATURE_FORK",
+    "ML_KEM_FORK",
     "CREDENTIAL_CLAIMS_FORK",
 )
 SCENARIO_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
@@ -1180,6 +1181,8 @@ def fork_gate(ctx, step):
         actual = height >= _fork_value("PQ_COMMITMENT_FORK")
     elif kind == "pq_signature":
         actual = height >= _fork_value("PQ_SIGNATURE_FORK")
+    elif kind == "ml_kem":
+        actual = bool(getattr(CHAIN, "ml_kem_fork_active", lambda h: False)(height))
     elif kind == "credential_announcement":
         actual = height >= _fork_value("CREDENTIAL_ANNOUNCEMENT_FORK")
     elif kind == "credential_claims":

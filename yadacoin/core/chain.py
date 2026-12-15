@@ -188,6 +188,13 @@ class CHAIN(object):
             return False
 
     @classmethod
+    def ml_kem_fork_active(cls, height) -> bool:
+        try:
+            return int(height) >= cls.ML_KEM_FORK
+        except (TypeError, ValueError):
+            return False
+
+    @classmethod
     def rotation_pair_removal_active(cls, height) -> bool:
         try:
             return int(height) >= cls.KEL_ROTATION_PAIR_REMOVAL_FORK
@@ -204,6 +211,10 @@ class CHAIN(object):
     # same height; v7 secp transactions remain valid indefinitely.
     PQ_COMMITMENT_FORK = 627000
     PQ_SIGNATURE_FORK = 627000
+    # Hybrid X25519 + ML-KEM-768 P2P session negotiation is mandatory at/after
+    # this height. Pre-fork legacy X25519 sessions remain valid on existing
+    # connections; new handshakes negotiate KEM whenever both peers support it.
+    ML_KEM_FORK = 627000
     if PQ_SIGNATURE_FORK < PQ_COMMITMENT_FORK:  # pragma: no cover - constant guard
         raise ValueError("PQ_SIGNATURE_FORK must be at or after PQ_COMMITMENT_FORK")
 

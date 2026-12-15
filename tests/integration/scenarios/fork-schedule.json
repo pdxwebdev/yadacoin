@@ -18,6 +18,8 @@
     {"action": "fork.gate", "kind": "pq_commitment", "height": 626999, "expected": false},
     {"action": "fork.gate", "kind": "pq_commitment", "height": 627000, "expected": true},
     {"action": "fork.gate", "kind": "pq_signature", "height": 626999, "expected": false},
-    {"action": "fork.gate", "kind": "pq_signature", "height": 627000, "expected": true}
+    {"action": "fork.gate", "kind": "pq_signature", "height": 627000, "expected": true},
+    {"action": "fork.gate", "kind": "ml_kem", "height": 626999, "expected": false},
+    {"action": "fork.gate", "kind": "ml_kem", "height": 627000, "expected": true}
   ]
 }

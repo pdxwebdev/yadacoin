@@ -25,6 +25,7 @@ from uuid import uuid4
 
 from coincurve import verify_signature
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import mlkem as _mlkem
 from cryptography.hazmat.primitives.asymmetric.x25519 import (
     X25519PrivateKey,
     X25519PublicKey,
@@ -131,11 +132,38 @@ class SessionCipher:
 
     NONCE_SIZE = 12  # 96-bit nonce required by AES-GCM
     _HKDF_INFO = b"yadacoin-p2p-session-v5"
+    _HKDF_INFO_HYBRID = b"yadacoin-p2p-session-v6"
+    KEM_ALGORITHM = "ML-KEM-768"
 
-    def __init__(self, session_key: bytes):
+    @staticmethod
+    def kem_available() -> bool:
+        return _mlkem is not None
+
+    @staticmethod
+    def generate_kem_keypair():
+        """Return ``(MLKEM768PrivateKey, b64_public_key_str)``."""
+        priv = _mlkem.MLKEM768PrivateKey.generate()
+        pub_b64 = base64.b64encode(priv.public_key().public_bytes_raw()).decode()
+        return priv, pub_b64
+
+    @staticmethod
+    def encapsulate(peer_kem_pub_b64: str):
+        """Return ``(b64_ciphertext, shared_secret)`` for a peer KEM key."""
+        public_key = _mlkem.MLKEM768PublicKey.from_public_bytes(
+            base64.b64decode(peer_kem_pub_b64)
+        )
+        shared_secret, ciphertext = public_key.encapsulate()
+        return base64.b64encode(ciphertext).decode(), shared_secret
+
+    @staticmethod
+    def decapsulate(kem_priv, kem_ciphertext_b64: str) -> bytes:
+        return kem_priv.decapsulate(base64.b64decode(kem_ciphertext_b64))
+
+    def __init__(self, session_key: bytes, hybrid: bool = False):
         self._aes = AESGCM(session_key)
         self._send_counter = 0
         self._recv_counter = 0
+        self.hybrid = hybrid
 
     def encrypt(self, plaintext: bytes) -> bytes:
         nonce = self._send_counter.to_bytes(self.NONCE_SIZE, "big")
@@ -164,22 +192,30 @@ class SessionCipher:
         my_priv: X25519PrivateKey,
         peer_pub_b64: str,
         token: str,
+        kem_shared: bytes | None = None,
     ) -> "SessionCipher":
-        """Perform ECDH and derive the AES session key.
+        """Perform ECDH (optionally hybrid with ML-KEM) and derive the key.
 
         ``token`` (the challenge token) is used as the HKDF salt so the
-        session key is bound to a specific authenticated exchange.
+        session key is bound to a specific authenticated exchange.  When
+        ``kem_shared`` is supplied the IKM is ``X25519 || ML-KEM`` and a
+        distinct HKDF info label prevents cross-protocol key reuse.
         """
         peer_pub_bytes = base64.b64decode(peer_pub_b64)
         peer_pub = X25519PublicKey.from_public_bytes(peer_pub_bytes)
         shared = my_priv.exchange(peer_pub)
+        if kem_shared is not None:
+            shared = shared + kem_shared
+            info = SessionCipher._HKDF_INFO_HYBRID
+        else:
+            info = SessionCipher._HKDF_INFO
         session_key = HKDF(
             algorithm=hashes.SHA256(),
             length=32,
             salt=token.encode("utf-8"),
-            info=SessionCipher._HKDF_INFO,
+            info=info,
         ).derive(shared)
-        return SessionCipher(session_key)
+        return SessionCipher(session_key, hybrid=kem_shared is not None)
 
 
 REQUEST_RESPONSE_MAP = {

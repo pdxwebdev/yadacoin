@@ -62,6 +62,13 @@ def test_env_loader(monkeypatch):
         CHAIN.load_env_fork_overrides("mainnet")
 
 
+def test_ml_kem_fork_gate():
+    assert CHAIN.ml_kem_fork_active(CHAIN.ML_KEM_FORK)
+    assert not CHAIN.ml_kem_fork_active(CHAIN.ML_KEM_FORK - 1)
+    assert not CHAIN.ml_kem_fork_active(None)
+    assert not CHAIN.ml_kem_fork_active("bad")
+
+
 def test_all_fork_constants_are_listed():
     names = CHAIN.fork_constant_names()
     for expected in (
@@ -72,5 +79,6 @@ def test_all_fork_constants_are_listed():
         "TOKEN_OPERATIONS_FORK",
         "PQ_COMMITMENT_FORK",
         "PQ_SIGNATURE_FORK",
+        "ML_KEM_FORK",
     ):
         assert expected in names
