@@ -1816,6 +1816,76 @@ class NodeRPC(BaseRPC):
                 f"[NEW_TXN_CONFIRM] Transaction {txn_id} confirmed by peer {stream.peer.rid}. Peer added to confirmed list."
             )
 
+    PQ_AUTH_SCHEME = "mldsa65"
+
+    def _pq_only_auth_active(self) -> bool:
+        try:
+            return (
+                int(
+                    getattr(getattr(self.config.LatestBlock, "block", None), "index", 0)
+                    or 0
+                )
+                >= CHAIN.PQ_SIGNATURE_FORK
+            )
+        except (TypeError, ValueError):
+            return False
+
+    def _sign_auth(self, private_hex, transcript, pq_pair, pq_only):
+        from yadacoin.core import pqcrypto as _pqc
+
+        if pq_only:
+            if not pq_pair:
+                raise ValueError("ML-DSA handshake key is unavailable")
+            return _pqc.mldsa_sign(transcript.encode("utf-8"), pq_pair[0])
+        return NodeKeyRotationManager._sign(
+            private_hex, transcript, pq_keypair=pq_pair or False
+        )
+
+    def _verify_auth(self, signature, transcript, secp_public, expected_pq, pq_only):
+        from yadacoin.core import pqcrypto as _pqc
+
+        if pq_only:
+            if expected_pq is None:
+                return False
+            return _pqc.mldsa_verify(
+                signature, transcript.encode("utf-8"), bytes(expected_pq)
+            )
+        if expected_pq is not None:
+            return _pqc.verify_hybrid(
+                signature,
+                transcript.encode("utf-8"),
+                bytes(secp_public),
+                expected_pq_public=bytes(expected_pq),
+            )
+        return _pqc.verify_any(
+            signature,
+            transcript.encode("utf-8"),
+            bytes(secp_public),
+            allow_hybrid=True,
+        )
+
+    async def enforce_p2p_pq_auth(self, height):
+        """Drop non-ML-DSA sessions once PQ handshake auth is mandatory."""
+        try:
+            if int(height) < CHAIN.PQ_SIGNATURE_FORK:
+                return
+        except (TypeError, ValueError):
+            return
+        streams = list(getattr(self, "inbound_streams", {}).values())
+        streams += list(getattr(self, "outbound_streams", {}).values())
+        seen = set()
+        for item in streams:
+            if isinstance(item, dict):
+                continue
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            if getattr(item, "auth_pq_only", False):
+                continue
+            await self.remove_peer(
+                item, reason="ML-DSA handshake required at fork; reconnecting"
+            )
+
     async def enforce_p2p_kem(self, height):
         """Drop legacy X25519 sessions once ML-KEM is mandatory."""
         try:
@@ -1827,6 +1897,8 @@ class NodeRPC(BaseRPC):
         streams += list(getattr(self, "outbound_streams", {}).values())
         seen = set()
         for item in streams:
+            if isinstance(item, dict):
+                continue
             if id(item) in seen:
                 continue
             seen.add(id(item))
@@ -1859,6 +1931,7 @@ class NodeRPC(BaseRPC):
         block_index = payload["block"].get("index")
         block_hash = payload["block"].get("hash")
         await self.enforce_p2p_kem(block_index)
+        await self.enforce_p2p_pq_auth(block_index)
 
         try:
             if block_index is not None:
@@ -2263,6 +2336,7 @@ class NodeRPC(BaseRPC):
             self.config.app_log.info(f"blockresponse, no block, {stream.peer.host}")
             return
         await self.enforce_p2p_kem(raw_block.get("index"))
+        await self.enforce_p2p_pq_auth(raw_block.get("index"))
 
         self.config.processing_queues.block_queue.add(
             BlockProcessingQueueItem(Blockchain(raw_block), stream, body)
@@ -2619,6 +2693,7 @@ class NodeRPC(BaseRPC):
         challenge: str,
         client_kem_pub: str = "",
         server_kem_ct: str = "",
+        auth_scheme: str = "",
     ) -> str:
         """Deterministic mutual-auth preimage signed by both peers.
 
@@ -2638,6 +2713,9 @@ class NodeRPC(BaseRPC):
         ]
         if client_kem_pub or server_kem_ct:
             fields.extend([client_kem_pub, server_kem_ct])
+        auth_scheme = auth_scheme if isinstance(auth_scheme, str) else ""
+        if auth_scheme:
+            fields.append(auth_scheme)
         return "|".join(fields)
 
     async def _verified_branch_pq_key(self, branch_inception_pkh):
@@ -2867,12 +2945,6 @@ class NodeRPC(BaseRPC):
         if announcement is not None:
             rel = getattr(announcement, "relationship", None)
             branch_pq = _pq_bytes(getattr(rel, "pq_public_key", ""))
-            if not identity_pq:
-                await self.remove_peer(
-                    stream,
-                    reason="handshake: branch PQ commitment lacks identity commitment",
-                )
-                return False
             try:
                 announcement_pub = bytes.fromhex(announcement.public_key)
             except Exception:
@@ -3846,6 +3918,17 @@ class NodeRPC(BaseRPC):
         )
 
         _auth_challenge = secrets.token_hex(16)
+        _pq_only = self._pq_only_auth_active()
+        _server_auth_scheme = self.PQ_AUTH_SCHEME if _pq_only else ""
+        _server_pq_pair = self.config.kel_manager._branch_pq_keypair_for_signing(
+            _peer_branch_key
+        )
+        if _pq_only and not _server_pq_pair:
+            return await self.remove_peer(
+                stream, reason="request_sig: ML-DSA branch key unavailable"
+            )
+        stream._server_auth_scheme = _server_auth_scheme
+        stream._auth_pq_only = _pq_only
         _auth_transcript = self._auth_transcript(
             peer_ecdh_pub,
             _ecdh_pub,
@@ -3854,17 +3937,13 @@ class NodeRPC(BaseRPC):
             _auth_challenge,
             client_kem_pub=peer_kem_pub,
             server_kem_ct=_server_kem_ct,
+            auth_scheme=_server_auth_scheme,
         )
-        _server_pq_pair = self.config.kel_manager._branch_pq_keypair_for_signing(
-            _peer_branch_key
-        )
-        _server_signed = NodeKeyRotationManager._sign(
-            _auth_priv, _auth_transcript, pq_keypair=_server_pq_pair
+        _server_signed = self._sign_auth(
+            _auth_priv, _auth_transcript, _server_pq_pair, _pq_only
         )
         _server_conf_signed = (
-            NodeKeyRotationManager._sign(
-                _conf_priv, _auth_transcript, pq_keypair=_server_pq_pair
-            )
+            self._sign_auth(_conf_priv, _auth_transcript, _server_pq_pair, _pq_only)
             if _conf_priv
             else None
         )
@@ -3916,6 +3995,10 @@ class NodeRPC(BaseRPC):
             "server_ecdh_pub": _ecdh_pub,
             "client_kel_tip_pkh": _client_kel_tip_pkh,
             "auth_challenge": _auth_challenge,
+            "server_auth_scheme": _server_auth_scheme,
+            "server_pq_public_key": (
+                _server_pq_pair[1].hex() if _server_pq_pair else ""
+            ),
             # What we now have of client's off-chain branch (tip hint)
             "latest_ratchet_pkh": _client_kel_tip_pkh,
             # What we have of client's *main* KEL so they send only the delta
@@ -4047,6 +4130,13 @@ class NodeRPC(BaseRPC):
 
         # Rebuild and verify mutual transcript
         _client_ecdh_pub = getattr(stream, "_ecdh_pub_sent", "") or ""
+        server_auth_scheme = params.get("server_auth_scheme", "")
+        _pq_only = self._pq_only_auth_active()
+        if _pq_only and server_auth_scheme != self.PQ_AUTH_SCHEME:
+            return await self.remove_peer(
+                stream, reason="request_sig: ML-DSA handshake required at fork"
+            )
+        stream._server_auth_scheme = server_auth_scheme
         _auth_transcript = self._auth_transcript(
             _client_ecdh_pub,
             server_ecdh_pub,
@@ -4055,10 +4145,7 @@ class NodeRPC(BaseRPC):
             auth_challenge,
             client_kem_pub=getattr(stream, "_kem_pub_sent", "") or "",
             server_kem_ct=getattr(stream, "_server_kem_ct", "") or "",
-        )
-        from yadacoin.core.pqcrypto import (
-            verify_any as _pq_verify_any,
-            verify_hybrid as _pq_verify_hybrid,
+            auth_scheme=server_auth_scheme,
         )
 
         try:
@@ -4072,7 +4159,7 @@ class NodeRPC(BaseRPC):
         except Exception:
             _pq_live = False
         _identity_doc = await self._peer_identity_doc(stream)
-        if _pq_live:
+        if _pq_live or _pq_only:
             _expected_pq = await self._handshake_pq_expected(
                 stream,
                 _identity_doc,
@@ -4084,20 +4171,23 @@ class NodeRPC(BaseRPC):
                 return
         else:
             _expected_pq = None
-        _server_sig_ok = (
-            _pq_verify_hybrid(
-                server_signed,
-                _auth_transcript.encode(),
-                bytes.fromhex(ratchet_public_key),
-                expected_pq_public=_expected_pq,
-            )
-            if _expected_pq is not None
-            else _pq_verify_any(
-                server_signed,
-                _auth_transcript.encode(),
-                bytes.fromhex(ratchet_public_key),
-                allow_hybrid=_pq_live,
-            )
+        if _pq_only and _expected_pq is None:
+            _fallback = params.get("server_pq_public_key") or ""
+            try:
+                _raw = bytes.fromhex(_fallback)
+            except (TypeError, ValueError):
+                _raw = b""
+            if len(_raw) == 1952:
+                _expected_pq = _raw
+                self.config.app_log.warning(
+                    "request_sig: using uncommitted server ML-DSA handshake key"
+                )
+        _server_sig_ok = self._verify_auth(
+            server_signed,
+            _auth_transcript,
+            bytes.fromhex(ratchet_public_key),
+            _expected_pq,
+            _pq_only,
         )
         if not _server_sig_ok:
             return await self.remove_peer(
@@ -4108,20 +4198,12 @@ class NodeRPC(BaseRPC):
         )
 
         if server_conf_signed and confirming_public_key:
-            _server_conf_ok = (
-                _pq_verify_hybrid(
-                    server_conf_signed,
-                    _auth_transcript.encode(),
-                    bytes.fromhex(confirming_public_key),
-                    expected_pq_public=_expected_pq,
-                )
-                if _expected_pq is not None
-                else _pq_verify_any(
-                    server_conf_signed,
-                    _auth_transcript.encode(),
-                    bytes.fromhex(confirming_public_key),
-                    allow_hybrid=_pq_live,
-                )
+            _server_conf_ok = self._verify_auth(
+                server_conf_signed,
+                _auth_transcript,
+                bytes.fromhex(confirming_public_key),
+                _expected_pq,
+                _pq_only,
             )
             if not _server_conf_ok:
                 return await self.remove_peer(
@@ -4196,15 +4278,20 @@ class NodeRPC(BaseRPC):
             return await self.remove_peer(
                 stream, reason=f"request_sig: peer-branch rate/size limit — {exc}"
             )
+        _client_pq_only = self._pq_only_auth_active()
         _client_pq_pair = self.config.kel_manager._branch_pq_keypair_for_signing(
             _peer_branch_key
         )
-        _client_signed = NodeKeyRotationManager._sign(
-            _auth_priv, _auth_transcript, pq_keypair=_client_pq_pair
+        if _client_pq_only and not _client_pq_pair:
+            return await self.remove_peer(
+                stream, reason="request_sig: ML-DSA client key unavailable"
+            )
+        _client_signed = self._sign_auth(
+            _auth_priv, _auth_transcript, _client_pq_pair, _client_pq_only
         )
         _client_conf_signed = (
-            NodeKeyRotationManager._sign(
-                _conf_priv, _auth_transcript, pq_keypair=_client_pq_pair
+            self._sign_auth(
+                _conf_priv, _auth_transcript, _client_pq_pair, _client_pq_only
             )
             if _conf_priv
             else None
@@ -4239,7 +4326,12 @@ class NodeRPC(BaseRPC):
             "supersedes_branch_inception_pkh": _hs["supersedes_branch_inception_pkh"],
             "branch_sync_needed": _hs["branch_sync_needed"],
             "my_tip_pkh": _client_sign_pkh,
+            "client_auth_scheme": (self.PQ_AUTH_SCHEME if _client_pq_only else ""),
+            "client_pq_public_key": (
+                _client_pq_pair[1].hex() if _client_pq_pair else ""
+            ),
         }
+        stream._auth_pq_only = _client_pq_only
         if _hs.get("kel_chain"):
             sig_response_payload["kel_chain"] = _hs["kel_chain"]
 
@@ -4305,17 +4397,18 @@ class NodeRPC(BaseRPC):
                 getattr(stream, "_auth_challenge", "") or "",
                 client_kem_pub=getattr(stream, "_client_kem_pub", "") or "",
                 server_kem_ct=getattr(stream, "_server_kem_ct", "") or "",
+                auth_scheme=getattr(stream, "_server_auth_scheme", "") or "",
             )
         if not getattr(stream, "_auth_challenge", ""):
             return await self.remove_peer(
                 stream, reason="sig_response: missing auth challenge on stream"
             )
 
-        from yadacoin.core.pqcrypto import (
-            verify_any as _pq_verify_any,
-            verify_hybrid as _pq_verify_hybrid,
-        )
-
+        _pq_only = self._pq_only_auth_active()
+        if _pq_only and params.get("client_auth_scheme") != self.PQ_AUTH_SCHEME:
+            return await self.remove_peer(
+                stream, reason="sig_response: ML-DSA handshake required at fork"
+            )
         try:
             _pq_live = (
                 int(
@@ -4327,7 +4420,7 @@ class NodeRPC(BaseRPC):
         except Exception:
             _pq_live = False
         _identity_doc = await self._peer_identity_doc(stream)
-        if _pq_live:
+        if _pq_live or _pq_only:
             _expected_pq = await self._handshake_pq_expected(
                 stream,
                 _identity_doc,
@@ -4339,44 +4432,42 @@ class NodeRPC(BaseRPC):
                 return
         else:
             _expected_pq = None
-        _client_sig_ok = (
-            _pq_verify_hybrid(
-                client_signed,
-                _auth_transcript.encode(),
-                bytes.fromhex(ratchet_public_key),
-                expected_pq_public=_expected_pq,
-            )
-            if _expected_pq is not None
-            else _pq_verify_any(
-                client_signed,
-                _auth_transcript.encode(),
-                bytes.fromhex(ratchet_public_key),
-                allow_hybrid=_pq_live,
-            )
+        if _pq_only and _expected_pq is None:
+            _fallback = params.get("client_pq_public_key") or ""
+            try:
+                _raw = bytes.fromhex(_fallback)
+            except (TypeError, ValueError):
+                _raw = b""
+            if len(_raw) == 1952:
+                _expected_pq = _raw
+                self.config.app_log.warning(
+                    "sig_response: using uncommitted client ML-DSA handshake key"
+                )
+        _client_sig_ok = self._verify_auth(
+            client_signed,
+            _auth_transcript,
+            bytes.fromhex(ratchet_public_key),
+            _expected_pq,
+            _pq_only,
         )
         if not _client_sig_ok:
             return await self.remove_peer(
                 stream, reason="sig_response: client signature invalid"
             )
+        stream.auth_pq_only = _pq_only
         self.config.app_log.info(
-            "  [OK]   Client cross-signature verified  (%s)", peer_username
+            "  [OK]   Client cross-signature verified  (%s, auth=%s)",
+            peer_username,
+            "ML-DSA-65" if _pq_only else "legacy/hybrid",
         )
 
         if client_conf_signed and confirming_public_key:
-            _client_conf_ok = (
-                _pq_verify_hybrid(
-                    client_conf_signed,
-                    _auth_transcript.encode(),
-                    bytes.fromhex(confirming_public_key),
-                    expected_pq_public=_expected_pq,
-                )
-                if _expected_pq is not None
-                else _pq_verify_any(
-                    client_conf_signed,
-                    _auth_transcript.encode(),
-                    bytes.fromhex(confirming_public_key),
-                    allow_hybrid=_pq_live,
-                )
+            _client_conf_ok = self._verify_auth(
+                client_conf_signed,
+                _auth_transcript,
+                bytes.fromhex(confirming_public_key),
+                _expected_pq,
+                _pq_only,
             )
             if not _client_conf_ok:
                 return await self.remove_peer(

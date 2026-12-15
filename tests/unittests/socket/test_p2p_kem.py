@@ -77,3 +77,53 @@ def test_legacy_session_is_dropped_when_kem_becomes_mandatory():
     rpc.remove_peer.reset_mock()
     asyncio.run(rpc.enforce_p2p_kem(CHAIN.ML_KEM_FORK - 1))
     rpc.remove_peer.assert_not_awaited()
+
+
+def test_hybrid_auth_session_is_dropped_when_pq_auth_is_mandatory():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from yadacoin.core.chain import CHAIN
+
+    rpc = object.__new__(NodeRPC)
+    rpc.remove_peer = AsyncMock()
+    legacy = SimpleNamespace(auth_pq_only=False)
+    pq = SimpleNamespace(auth_pq_only=True)
+    rpc.inbound_streams = {"legacy": legacy, "pq": pq}
+    rpc.outbound_streams = {}
+
+    asyncio.run(rpc.enforce_p2p_pq_auth(CHAIN.PQ_SIGNATURE_FORK))
+    assert rpc.remove_peer.await_count == 1
+    assert rpc.remove_peer.await_args.args[0] is legacy
+
+    rpc.remove_peer.reset_mock()
+    asyncio.run(rpc.enforce_p2p_pq_auth(CHAIN.PQ_SIGNATURE_FORK - 1))
+    rpc.remove_peer.assert_not_awaited()
+
+
+def test_ml_dsa_only_handshake_signature_helpers():
+    from types import SimpleNamespace
+
+    from yadacoin.core import pqcrypto
+    from yadacoin.core.chain import CHAIN
+
+    rpc = object.__new__(NodeRPC)
+    rpc.config = SimpleNamespace(
+        LatestBlock=SimpleNamespace(
+            block=SimpleNamespace(index=CHAIN.PQ_SIGNATURE_FORK)
+        )
+    )
+    assert rpc._pq_only_auth_active()
+    rpc.config.LatestBlock.block.index = CHAIN.PQ_SIGNATURE_FORK - 1
+    assert not rpc._pq_only_auth_active()
+
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([77]) * 32)
+    pair = (private_key, public_key)
+    transcript = "client|server|tips|challenge|kem|mldsa65"
+    signature = rpc._sign_auth("", transcript, pair, True)
+    assert pqcrypto.mldsa_verify(signature, transcript.encode("utf-8"), public_key)
+    assert rpc._verify_auth(signature, transcript, b"", public_key, True)
+    _, other = pqcrypto.pq_keypair_from_seed(bytes([78]) * 32)
+    assert not rpc._verify_auth(signature, transcript, b"", other, True)
+    assert not rpc._verify_auth(signature, transcript + "x", b"", public_key, True)

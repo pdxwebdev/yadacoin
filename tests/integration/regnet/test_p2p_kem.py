@@ -10,8 +10,8 @@ pytestmark = pytest.mark.skipif(
     reason="set YADA_REGNET=1 to run live regnet scenarios",
 )
 
-START = 624431
-KEM_FORK = 624430
+START = 624419
+KEM_FORK = 624420
 FORKS = {
     "KEL_MULTI_ROTATION_FORK": KEM_FORK,
     "KEL_ROTATION_PAIR_REMOVAL_FORK": 10**9,
@@ -25,6 +25,10 @@ FORKS = {
 
 def test_p2p_sessions_use_mlkem_after_fork(regnet):
     cluster = regnet(start_height=START, forks=FORKS, window=2000)
+    cluster.start()
+    cluster.mine(count=8, timeout=120)
+    cluster.wait_converged(timeout=60)
+    cluster.stop()
     cluster.start()
     deadline = time.time() + 45
     modes = {}
