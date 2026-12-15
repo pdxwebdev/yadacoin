@@ -68,6 +68,22 @@ reward and payout accounting will show zero/partial rewards on v8 blocks.
 Needs PQ coinbase matching via the block public key/`pq_public_key` and a PQ
 pool address.
 
+### 9. `plugins/yadacoinwallet/wallet_api.py` + Yada Scroller — High
+
+The scroller purchase button calls `POST /send-transaction` in
+`plugins/fileannouncement/demos/yadascrollerdemo/app.js:2250`. That route is
+implemented by `SendTransactionView` in
+`plugins/yadacoinwallet/wallet_api.py:79-137`, which calls `TU.send` /
+`TU.send_batched`.
+
+`TU.send` with an active KEL goes through `_send_with_kel`, which constructs
+v7 unconfirmed/confirming pairs in
+`yadacoin/core/transactionutils.py:562-597` and signs with
+`NodeKeyRotationManager._sign` (optional hybrid). It is not a v8/PQ spend path.
+Legacy secp purchases remain valid indefinitely, but a PQ wallet cannot use the
+scroller until `TU.send` gains a v8 branch and the wallet route handles
+ML-DSA witnesses, PQ change outputs, and `yada1` recipients.
+
 ## Read-only consumers that need PQ address support
 
 ### 6. `plugins/explorerapi/explorer.py` — Medium
