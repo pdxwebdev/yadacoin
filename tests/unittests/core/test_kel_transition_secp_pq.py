@@ -125,3 +125,101 @@ def test_parallel_rotation_counter_transition_uses_shared_index():
     )
     KeyEvent(successor).verify_fields()
     KeyEvent(successor).enforce_key_type_transition()
+
+
+def test_height_aware_v8_kel_builder_and_branch_parallel_keys():
+    from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+    current = _secp(11)
+    k0 = _secp(1)
+    k1 = _secp(2)
+    manager = object.__new__(NodeKeyRotationManager)
+    manager._pq_seed = bytes([0x6B]) * 32
+    manager._second_factor = "sf"
+    manager.config = SimpleNamespace(
+        LatestBlock=SimpleNamespace(
+            block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK)
+        )
+    )
+
+    built = asyncio.run(
+        manager.build_v8_kel_rotation(
+            secp_private_hex=current[0].to_hex(),
+            secp_public_hex=current[1],
+            secp_address=current[2],
+            prev_public_key_hash=k1[2],
+            inception_public_key_hash=k0[2],
+            rotation_index=5,
+        )
+    )
+    assert built["rotation_index"] == 5
+    assert built["transition"].version == 7
+    assert built["successor"].version == 8
+    assert built["transition"].prerotated_key_hash == built["pq_keys"][0][2]
+    assert built["successor"].public_key_hash == built["pq_keys"][0][2]
+    KeyEvent(built["transition"]).verify_fields()
+    KeyEvent(built["successor"]).verify_fields()
+    assert pqcrypto.mldsa_verify(
+        built["successor"].transaction_signature,
+        built["successor"].hash.encode("utf-8"),
+        built["pq_keys"][0][1],
+    )
+
+    branch = asyncio.run(
+        manager.build_v8_kel_rotation(
+            secp_private_hex=current[0].to_hex(),
+            secp_public_hex=current[1],
+            secp_address=current[2],
+            prev_public_key_hash=k1[2],
+            inception_public_key_hash=k0[2],
+            rotation_index=5,
+            branch_peer="peer-branch",
+        )
+    )
+    assert branch["pq_keys"][0][2] != built["pq_keys"][0][2]
+
+    manager.config.LatestBlock.block.index = CHAIN.KEL_MULTI_ROTATION_FORK - 1
+    with pytest.raises(RuntimeError, match="activation fork"):
+        asyncio.run(
+            manager.build_v8_kel_rotation(
+                secp_private_hex=current[0].to_hex(),
+                secp_public_hex=current[1],
+                secp_address=current[2],
+                prev_public_key_hash=k1[2],
+                inception_public_key_hash=k0[2],
+                rotation_index=5,
+            )
+        )
+
+
+def test_v8_builder_guard_paths():
+    from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+    manager = object.__new__(NodeKeyRotationManager)
+    manager._pq_seed = None
+    manager._second_factor = "sf"
+    manager.config = SimpleNamespace(
+        LatestBlock=SimpleNamespace(
+            block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK)
+        )
+    )
+    assert manager.pq_kel_keys_at(0) == []
+    assert manager.pq_kel_keys_at(-1) == []
+    assert manager.pq_kel_keys_for_branch("", 0) == []
+    assert manager.pq_kel_keys_for_branch("peer", 0) == []
+
+    current = _secp(12)
+    with pytest.raises(RuntimeError, match="derivation is unavailable"):
+        asyncio.run(
+            manager.build_v8_kel_rotation(
+                secp_private_hex=current[0].to_hex(),
+                secp_public_hex=current[1],
+                secp_address=current[2],
+                prev_public_key_hash="",
+                inception_public_key_hash="",
+                rotation_index=0,
+            )
+        )
+
+    manager.config.LatestBlock.block.index = "bad"
+    assert not manager._v8_kel_height_active()

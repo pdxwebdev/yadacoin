@@ -1041,6 +1041,108 @@ class NodeKeyRotationManager:
             for offset in range(count)
         ]
 
+    def _v8_kel_height_active(self) -> bool:
+        try:
+            index = int(
+                getattr(getattr(self.config.LatestBlock, "block", None), "index", 0)
+                or 0
+            )
+        except (TypeError, ValueError):
+            return False
+        return CHAIN.multi_rotation_fork_active(index)
+
+    def pq_kel_keys_for_branch(
+        self, peer_username_signature: str, rotation_index: int, count: int = 3
+    ):
+        """Branch-scoped parallel PQ keys at the shared rotation counter."""
+        if not self._pq_seed or not peer_username_signature:
+            return []
+        from yadacoin.core.pqkeychain import pq_kel_key
+
+        seed_material = (
+            bytes(self._pq_seed) + b":branch:" + peer_username_signature.encode("utf-8")
+        )
+        return [
+            pq_kel_key(
+                seed_material,
+                self._second_factor or "",
+                rotation_index + offset,
+            )
+            for offset in range(count)
+        ]
+
+    async def build_v8_kel_rotation(
+        self,
+        *,
+        secp_private_hex,
+        secp_public_hex,
+        secp_address,
+        prev_public_key_hash,
+        inception_public_key_hash,
+        rotation_index,
+        outputs=None,
+        branch_peer="",
+    ):
+        """Build the height-gated secp transition plus its v8 PQ successor.
+
+        The transition is a v7 secp transaction committing PQ(N)/PQ(N+1).
+        The successor is v8 ML-DSA signed by PQ(N) and commits PQ(N+1)/PQ(N+2).
+        No earlier PQ rotations are required.
+        """
+        if not self._v8_kel_height_active():
+            raise RuntimeError("v8 KEL rotations require the activation fork")
+        from yadacoin.core import pqcrypto as _pqc
+        from yadacoin.core.transaction import Output, Transaction
+
+        pq_keys = (
+            self.pq_kel_keys_for_branch(branch_peer, rotation_index, 3)
+            if branch_peer
+            else self.pq_kel_keys_at(rotation_index, 3)
+        )
+        if len(pq_keys) < 3:
+            raise RuntimeError("PQ KEL key derivation is unavailable")
+        p0, p1, p2 = pq_keys
+        outs = list(outputs or [{"to": p1[2], "value": 0.0}])
+        transition = Transaction(
+            txn_time=int(time.time()),
+            version=7,
+            public_key=secp_public_hex,
+            public_key_hash=secp_address,
+            prerotated_key_hash=p0[2],
+            twice_prerotated_key_hash=p1[2],
+            prev_public_key_hash=prev_public_key_hash,
+            inception_public_key_hash=inception_public_key_hash,
+            inputs=[],
+            outputs=[Output(p0[2], 0.0)],
+        )
+        transition.hash = await transition.generate_hash()
+        transition.transaction_signature = self._sign(secp_private_hex, transition.hash)
+        successor = Transaction(
+            txn_time=int(time.time()),
+            version=CHAIN.MULTI_ROTATION_TXN_VERSION,
+            public_key=p0[1].hex(),
+            pq_public_key=p0[1].hex(),
+            public_key_hash=p0[2],
+            prerotated_key_hash=p1[2],
+            twice_prerotated_key_hash=p2[2],
+            prev_public_key_hash=secp_address,
+            inception_public_key_hash=inception_public_key_hash,
+            inputs=[],
+            outputs=[Output(p1[2], 0.0)],
+        )
+        successor.hash = await successor.generate_hash()
+        successor.transaction_signature = _pqc.mldsa_sign(
+            successor.hash.encode("utf-8"), p0[0]
+        )
+        return {
+            "scheme": "mldsa65",
+            "rotation_index": int(rotation_index),
+            "pq_keys": pq_keys,
+            "transition": transition,
+            "successor": successor,
+            "outputs": outs,
+        }
+
     def _branch_pq_keypair(self, peer_username_signature: str):
         """Return the stable, per-peer ML-DSA keypair for this branch.
 
@@ -1655,7 +1757,6 @@ class NodeKeyRotationManager:
             branch_rel_str = branch_rel.to_string()
 
             # Main unconfirmed (BranchAnnouncement) signed by K_n
-            migration_pq_key = self._pq_migration_key()
             unconfirmed_txn = Transaction(
                 txn_time=int(time.time()),
                 public_key=kn_pub_hex,
@@ -3041,7 +3142,6 @@ class NodeKeyRotationManager:
                     exc,
                 )
 
-        migration_pq_key = self._pq_migration_key()
         txn = Transaction(
             txn_time=int(time.time()),
             public_key=k0_pub_hex,
