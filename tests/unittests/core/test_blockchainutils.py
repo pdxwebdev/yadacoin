@@ -14,6 +14,8 @@ Full license terms: see LICENSE.txt in this repository.
 import hashlib
 import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from unittest import mock
 from unittest.mock import patch
 
@@ -1747,3 +1749,127 @@ class TestBlockchainUtilsCoverage(AsyncTestCase):
 if __name__ == "__main__":
     unittest.main(argv=["first-arg-is-ignored"], exit=False)
     unittest.main(argv=["first-arg-is-ignored"], exit=False)
+
+
+class TestV8WalletUtxos(AsyncTestCase):
+    async def test_selects_all_kel_addresses(self):
+        NodeApplication(test=True)
+        config = Config()
+        config.BU.get_reverse_public_key = AsyncMock(return_value="pk")
+        config.BU.is_input_spent = AsyncMock(return_value=False)
+
+        async def _gen(*args, **kwargs):
+            yield {
+                "id": "utxo1",
+                "outputs": [
+                    {"to": "secp-old", "value": 1.0},
+                    {"to": "unrelated", "value": 1.0},
+                ],
+            }
+
+        config.BU.get_unspent_txns = AsyncMock(return_value=_gen())
+        with patch(
+            "yadacoin.core.keyeventlog.KeyEventLog.get_kel_addresses",
+            AsyncMock(return_value=frozenset({"secp-old", "pq-new"})),
+        ):
+            rows = [
+                row
+                async for row in config.BU.get_wallet_unspent_transactions_for_spending_v8(
+                    "pq-new", inc_mempool=False
+                )
+            ]
+        self.assertEqual([r["id"] for r in rows], ["utxo1"])
+
+
+class TestV8WalletUtxoBranches(AsyncTestCase):
+    async def test_spent_unowned_mempool_and_kel_error(self):
+        NodeApplication(test=True)
+        config = Config()
+        config.BU.get_reverse_public_key = AsyncMock(return_value="pk")
+        config.BU.is_input_spent = AsyncMock(side_effect=[True, False, False])
+
+        async def _gen(*args, **kwargs):
+            yield {"id": "spent", "outputs": [{"to": "addr", "value": 1.0}]}
+            yield {"id": "unowned", "outputs": [{"to": "other", "value": 1.0}]}
+            yield {"id": "owned", "outputs": [{"to": "addr", "value": 1.0}]}
+
+        async def _mempool(*args, **kwargs):
+            yield {
+                "id": "m1",
+                "inputs": [{"id": "old"}],
+                "outputs": [{"to": "addr", "value": 2.0}],
+            }
+            yield {"id": "m1", "inputs": [], "outputs": [{"to": "addr", "value": 2.0}]}
+
+        config.BU.get_unspent_txns = AsyncMock(return_value=_gen())
+        config.mongo = SimpleNamespace(
+            async_db=SimpleNamespace(
+                miner_transactions=SimpleNamespace(find=lambda *a: _mempool())
+            )
+        )
+        with patch(
+            "yadacoin.core.keyeventlog.KeyEventLog.get_kel_addresses",
+            AsyncMock(side_effect=RuntimeError("no kel")),
+        ):
+            rows = [
+                row
+                async for row in config.BU.get_wallet_unspent_transactions_for_spending_v8(
+                    "addr", amount_needed=0.5, inc_mempool=True
+                )
+            ]
+        self.assertEqual([r["id"] for r in rows], ["owned", "m1"])
+
+    async def test_limit_exceeded(self):
+        from yadacoin.core.blockchainutils import TooManyUTXOsException
+
+        NodeApplication(test=True)
+        config = Config()
+        config.BU.get_reverse_public_key = AsyncMock(return_value="pk")
+        config.BU.is_input_spent = AsyncMock(return_value=False)
+
+        async def _gen(*args, **kwargs):
+            yield {"id": "a", "outputs": [{"to": "addr", "value": 1.0}]}
+            yield {"id": "b", "outputs": [{"to": "addr", "value": 1.0}]}
+
+        config.BU.get_unspent_txns = AsyncMock(return_value=_gen())
+        with patch(
+            "yadacoin.core.keyeventlog.KeyEventLog.get_kel_addresses",
+            AsyncMock(return_value=frozenset({"addr"})),
+        ):
+            with self.assertRaises(TooManyUTXOsException):
+                [
+                    row
+                    async for row in config.BU.get_wallet_unspent_transactions_for_spending_v8(
+                        "addr", inc_mempool=False, limit=1
+                    )
+                ]
+
+
+class TestV8GenerateInputsSource(AsyncTestCase):
+    async def test_generate_inputs_uses_v8_selector(self):
+        from yadacoin.core.transaction import (
+            NotEnoughMoneyException,
+            Transaction,
+        )
+
+        async def _empty(*args, **kwargs):
+            if False:
+                yield None
+
+        called = []
+
+        def _selector(address, inc_mempool=False):
+            called.append((address, inc_mempool))
+            return _empty()
+
+        txn = object.__new__(Transaction)
+        txn.version = 8
+        txn.inputs = []
+        txn.config = SimpleNamespace(
+            BU=SimpleNamespace(
+                get_wallet_unspent_transactions_for_spending_v8=_selector
+            )
+        )
+        with self.assertRaises(NotEnoughMoneyException):
+            await txn.generate_inputs(0, "addr", [], 1)
+        self.assertEqual(called, [("addr", True)])

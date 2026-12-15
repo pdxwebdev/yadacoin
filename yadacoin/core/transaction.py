@@ -571,11 +571,15 @@ class Transaction(object):
     async def generate_inputs(
         self, input_sum, my_address, inputs, outputs_and_fee_total
     ):
-        async for (
-            input_txn
-        ) in self.config.BU.get_wallet_unspent_transactions_for_spending(
-            my_address, inc_mempool=True
-        ):
+        if getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION:
+            source = self.config.BU.get_wallet_unspent_transactions_for_spending_v8(
+                my_address, inc_mempool=True
+            )
+        else:
+            source = self.config.BU.get_wallet_unspent_transactions_for_spending(
+                my_address, inc_mempool=True
+            )
+        async for input_txn in source:
             txn = await self.config.BU.get_transaction_by_id(
                 input_txn["id"], instance=True
             )
@@ -607,9 +611,15 @@ class Transaction(object):
         address = my_address
         # Prior-KEL-address value only when this txn is a key-log entry
         # (one-time keys: plain tip spends are not authorized).
-        kel_log_spend = False
+        kel_log_spend = (
+            getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
+        )
         try:
-            if self.are_kel_fields_populated() and self.public_key:
+            if (
+                not kel_log_spend
+                and self.are_kel_fields_populated()
+                and self.public_key
+            ):
                 kel_log_spend = await self.get_kel_cross_key_auth(
                     address,
                     mempool=True,
@@ -1619,18 +1629,18 @@ class Transaction(object):
         # populated). Keys are one-time-use: a plain tip transfer cannot pull
         # value from older KEL outs. Double-spend detection still uses
         # is_same_kel inside is_input_spent.
-        kel_log_spend = (
-            self.are_kel_fields_populated()
-            and await self.get_kel_cross_key_auth(
-                address,
-                block=block,
-                mempool=mempool,
-                batch_txns=batch_txns,
-                extra_blocks=extra_blocks or getattr(self, "extra_blocks", None),
-            )
-            if self.inputs
-            else False
-        )
+        kel_log_spend = False
+        if self.inputs:
+            if getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION:
+                kel_log_spend = True
+            elif self.are_kel_fields_populated():
+                kel_log_spend = await self.get_kel_cross_key_auth(
+                    address,
+                    block=block,
+                    mempool=mempool,
+                    batch_txns=batch_txns,
+                    extra_blocks=extra_blocks or getattr(self, "extra_blocks", None),
+                )
 
         async for txn in self.get_inputs(self.inputs):
             txn_input = None

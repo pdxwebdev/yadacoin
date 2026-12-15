@@ -1465,6 +1465,100 @@ class BlockChainUtils(object):
             limit=limit,
         )
 
+    async def get_wallet_unspent_transactions_for_spending_v8(
+        self, address, amount_needed=None, inc_mempool=False, limit=None
+    ):
+        """v8 UTXO selection across every address in the signer's KEL."""
+        from yadacoin.core.keyeventlog import KeyEventLog
+
+        if limit is None or limit > CHAIN.MAX_INPUTS:
+            limit = CHAIN.MAX_INPUTS
+        try:
+            addresses = set(await KeyEventLog.get_kel_addresses(address=address))
+        except Exception:
+            addresses = set()
+        addresses.add(address)
+        addr_list = sorted(a for a in addresses if a)
+        query = [
+            {
+                "$match": {
+                    "transactions.outputs.to": {"$in": addr_list},
+                    "transactions.outputs.value": {
+                        "$gte": self.config.balance_min_utxo
+                    },
+                },
+            },
+            {"$unwind": "$transactions"},
+            {"$unwind": "$transactions.outputs"},
+            {
+                "$match": {
+                    "transactions.outputs.to": {"$in": addr_list},
+                    "transactions.outputs.value": {
+                        "$gte": self.config.balance_min_utxo
+                    },
+                },
+            },
+            {
+                "$group": {
+                    "_id": {
+                        "transactionId": "$transactions.id",
+                        "to": "$transactions.outputs.to",
+                    },
+                    "totalValue": {"$sum": "$transactions.outputs.value"},
+                }
+            },
+            {
+                "$group": {
+                    "_id": "$_id.transactionId",
+                    "id": {"$first": "$_id.transactionId"},
+                    "outputs": {"$push": {"to": "$_id.to", "value": "$totalValue"}},
+                }
+            },
+            {"$sort": {"outputs.value": -1}},
+        ]
+        public_key = await self.get_reverse_public_key(address)
+        utxos = await self.get_unspent_txns(query)
+        total = 0
+        count = 0
+        async for utxo in utxos:
+            if await self.config.BU.is_input_spent(
+                utxo["id"], public_key, inc_mempool=inc_mempool
+            ):
+                continue
+            owned = [x for x in utxo["outputs"] if x["to"] in addresses]
+            if not owned:
+                continue
+            count += 1
+            if limit and count > limit:
+                raise TooManyUTXOsException(
+                    f"The UTXO limit of {limit} has been exceeded"
+                )
+            total += sum(x["value"] for x in owned)
+            yield utxo
+            if amount_needed is not None and total >= amount_needed:
+                break
+        if not inc_mempool:
+            return
+        pending_used = set()
+        seen_mempool = set()
+        mempool = self.config.mongo.async_db.miner_transactions.find(
+            {"outputs.to": {"$in": addr_list}}
+        )
+        async for mempool_txn in mempool:
+            if mempool_txn.get("id") not in seen_mempool:
+                seen_mempool.add(mempool_txn.get("id"))
+                for x in mempool_txn.get("inputs") or []:
+                    pending_used.add(x["id"])
+                owned = [
+                    x for x in mempool_txn.get("outputs") or [] if x["to"] in addresses
+                ]
+                if owned:
+                    yield {
+                        "_id": mempool_txn["id"],
+                        "id": mempool_txn["id"],
+                        "outputs": owned,
+                    }
+
     async def get_wallet_unspent_transactions(
         self,
         unspent_txns_query,
