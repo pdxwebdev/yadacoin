@@ -5,7 +5,7 @@ A PQ address is a typed, checksummed hash of an ML-DSA-65 public key:
     yada1<bech32m(version || sha256(domain || 0x00 || public_key))>
 
 The address does not embed the public key. The spender reveals the public key
-in its witness; the verifier hashes it and compares it to the address. The
+in the transaction public_key; the verifier hashes it and compares it to the address. The
 ``version`` byte leaves room for future address/hash algorithms.
 """
 
@@ -174,9 +174,7 @@ def validate_upgrade_sequence(addresses):
     for address in addresses:
         kind = address_key_type(address)
         if kind == "secp" and upgraded:
-            raise PQAddressError(
-                "secp precommitment after PQ upgrade is not allowed"
-            )
+            raise PQAddressError("secp precommitment after PQ upgrade is not allowed")
         if kind == "pq":
             upgraded = True
     return upgraded

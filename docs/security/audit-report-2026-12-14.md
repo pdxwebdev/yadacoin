@@ -97,8 +97,8 @@ tcpsocket code. Not directly exploitable, but they reduce review signal.
 
 ## Verified properties
 
-- v8 input witnesses bind to the spent PQ output address.
-- Missing/invalid witnesses and substituted rotation keys are rejected.
+- v8 transaction signatures authorize all inputs; no per-input signatures exist.
+- Foreign signers and substituted rotation keys are rejected.
 - Parent PQ tips reject secp KEL entries and secp precommitments.
 - Empty-hash blocks are rejected before consensus/chain persistence.
 - Token permits are one-time, nonce-scoped, expiry-bounded, and ML-DSA signed.

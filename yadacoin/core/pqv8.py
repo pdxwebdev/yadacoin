@@ -22,17 +22,14 @@ async def build_pq_v8_transaction(
     txn_time=0,
     prev_public_key_hash="",
 ):
-    """Build and sign a v8 transaction with ML-DSA input witnesses."""
+    """Build and sign a v8 transaction with one ML-DSA transaction signature."""
     input_items = []
-    input_keys = {}
     for item in inputs:
         txn_id = item["id"] if isinstance(item, dict) else item
         input_item = Input(txn_id)
         if isinstance(item, dict) and item.get("input_txn") is not None:
             input_item.input_txn = item["input_txn"]
         input_items.append(input_item)
-        if isinstance(item, dict):
-            input_keys[txn_id] = item["private_key"]
     output_items = [
         Output(
             to=item["to"] if isinstance(item, dict) else item.to,
@@ -64,19 +61,22 @@ async def build_pq_v8_transaction(
     )
     hash_value = await txn.generate_hash()
     txn.sign_pq_transaction(hash_value, private_key, public_key)
-    txn.sign_pq_input_witnesses(hash_value, input_keys)
     txn.hash = hash_value
     return txn
 
 
-async def verify_pq_v8_transaction(txn, input_output_addresses):
-    """Verify the transaction signature and every input witness."""
+async def verify_pq_v8_transaction(txn, input_output_addresses=None):
+    """Verify the v8 transaction signature over the whole transaction.
+
+    Inputs are authorized by the transaction signer; there are no per-input
+    signatures. ``input_output_addresses`` is accepted for compatibility and
+    is not used.
+    """
     hash_value = await txn.generate_hash()
     if txn.hash and txn.hash != hash_value:
         raise ValueError("transaction hash does not match its payload")
     if not txn.verify_pq_transaction_signature(hash_value):
         raise ValueError("invalid v8 transaction signature")
-    txn.verify_pq_input_witnesses(hash_value, input_output_addresses)
     return True
 
 

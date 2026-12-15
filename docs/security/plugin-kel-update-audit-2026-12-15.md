@@ -82,7 +82,7 @@ v7 unconfirmed/confirming pairs in
 `NodeKeyRotationManager._sign` (optional hybrid). It is not a v8/PQ spend path.
 Legacy secp purchases remain valid indefinitely, but a PQ wallet cannot use the
 scroller until `TU.send` gains a v8 branch and the wallet route handles
-ML-DSA witnesses, PQ change outputs, and `yada1` recipients.
+an ML-DSA transaction signature, PQ change outputs, and `yada1` recipients.
 
 ## Read-only consumers that need PQ address support
 

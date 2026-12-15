@@ -956,9 +956,8 @@ async def pq_build_txn(ctx, step):
     inputs = []
     for item in step.get("inputs") or []:
         item = dict(item)
-        pq_name = item.pop("pq", None)
-        if pq_name:
-            item["private_key"] = ctx.pq[pq_name]["private_key"]
+        item.pop("pq", None)
+        item.pop("private_key", None)
         inputs.append(item)
     txn = await build_pq_v8_transaction(
         inputs=inputs,
@@ -1082,16 +1081,12 @@ def pq_tamper_txn(ctx, step):
     txn = ctx.deref(step["txn"])
     mode = step["mode"]
     index = int(step.get("index", 0))
-    if mode == "remove_witness":
-        txn.inputs[index].witness = None
-    elif mode == "witness_public_key":
-        txn.inputs[index].witness["public_key"] = ctx.pq[step["pq"]]["public_hex"]
-    elif mode == "witness_signature":
-        txn.inputs[index].witness["signature"] = "AAAA"
-    elif mode == "txn_signature":
+    if mode == "txn_signature":
         txn.transaction_signature = "AAAA"
     elif mode == "hash":
         txn.hash = "00" * 32
+    elif mode == "input_id":
+        txn.inputs[index].id = "00" * 32
     else:
         raise ScenarioError(f"unknown tamper mode: {mode!r}")
     return {"mode": mode}

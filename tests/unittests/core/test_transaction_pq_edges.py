@@ -4,7 +4,6 @@ from yadacoin.core import pqcrypto
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.pqaddress import encode_pq_address
 from yadacoin.core.transaction import (
-    Input,
     InvalidTransactionException,
     InvalidTransactionSignatureException,
     Transaction,
@@ -55,44 +54,6 @@ def test_sign_and_verify_pq_transaction_signature():
         _txn(version=7).sign_pq_transaction("ab" * 32, private_key)
     with pytest.raises(InvalidTransactionException, match="version 8"):
         _txn(version=7).verify_pq_transaction_signature("ab" * 32)
-
-
-def test_sign_pq_input_witnesses_requires_keys():
-    private_key, _ = pqcrypto.pq_keypair_from_seed(bytes([3]) * 32)
-    txn = _txn()
-    txn.inputs = [Input("a" * 64)]
-    with pytest.raises(InvalidTransactionException, match="version 8"):
-        _txn(version=7).sign_pq_input_witnesses("ab" * 32, {})
-    with pytest.raises(InvalidTransactionException, match="missing PQ private key"):
-        txn.sign_pq_input_witnesses("ab" * 32, {})
-    txn.sign_pq_input_witnesses("ab" * 32, {"a" * 64: private_key})
-    assert txn.inputs[0].witness["public_key"]
-
-
-def test_verify_pq_input_witnesses_rejects_invalid_cases():
-    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([4]) * 32)
-    other_key, other_public = pqcrypto.pq_keypair_from_seed(bytes([5]) * 32)
-    address = encode_pq_address(public_key)
-    input_id = "b" * 64
-    txn = _txn()
-    txn.inputs = [Input(input_id)]
-    txn.sign_pq_input_witnesses("ab" * 32, {input_id: private_key})
-
-    assert txn.verify_pq_input_witnesses("ab" * 32, {input_id: address})
-    with pytest.raises(InvalidTransactionException, match="version 8"):
-        _txn(version=7).verify_pq_input_witnesses("ab" * 32, {})
-    with pytest.raises(InvalidTransactionException, match="missing output address"):
-        txn.verify_pq_input_witnesses("ab" * 32, {})
-    with pytest.raises(InvalidTransactionException, match="does not spend a PQ output"):
-        txn.verify_pq_input_witnesses(
-            "ab" * 32, {input_id: "1BoatSLRHtKNngkdXEeobR76b53LETtpyT"}
-        )
-    with pytest.raises(InvalidTransactionException, match="no PQ witness"):
-        txn.inputs[0].witness = None
-        txn.verify_pq_input_witnesses("ab" * 32, {input_id: address})
-    txn.sign_pq_input_witnesses("ab" * 32, {input_id: other_key})
-    with pytest.raises(InvalidTransactionException, match="invalid PQ witness"):
-        txn.verify_pq_input_witnesses("ab" * 32, {input_id: address})
 
 
 def test_pq_key_from_bytes_and_commitment_helpers():

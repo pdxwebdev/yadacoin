@@ -1,0 +1,65 @@
+{
+  "id": "pq-v8-signature-authorization",
+  "title": "v8 inputs are authorized by the transaction signer",
+  "description": "The signer owns the KEL identity; the single transaction signature authorizes all inputs. Changing the signer or payload fails without any per-input signature concepts.",
+  "features": ["pq"],
+  "requires_mldsa": true,
+  "tags": ["pq", "v8", "authorization"],
+  "config": {
+    "height": 627000,
+    "KEL_MULTI_ROTATION_FORK": 627000,
+    "ML_KEM_FORK": 627000,
+    "PQ_COMMITMENT_FORK": 627000,
+    "PQ_SIGNATURE_FORK": 627000
+  },
+  "steps": [
+    {"action": "pq.keygen", "id": "owner", "seed": "pq-auth-owner"},
+    {"action": "pq.keygen", "id": "intruder", "seed": "pq-auth-intruder"},
+    {"action": "pq.keygen", "id": "recipient", "seed": "pq-auth-recipient"},
+    {
+      "action": "pq.parent",
+      "public_key": "${owner.public_hex}",
+      "to": "${owner.address}",
+      "value": 1,
+      "save_as": "owner_out"
+    },
+    {
+      "action": "pq.build_txn",
+      "pq": "owner",
+      "inputs": [{"id": "${owner_out.id}"}],
+      "outputs": [{"to": "${recipient.address}", "value": 1}],
+      "save_as": "owner_spend"
+    },
+    {"action": "pq.attach_parent", "txn": "$owner_spend", "parent": "$owner_out"},
+    {"action": "pq.verify_txn", "txn": "$owner_spend"},
+    {"action": "pq.verify_consensus", "txn": "$owner_spend", "height": 627000},
+    {
+      "action": "pq.build_txn",
+      "pq": "intruder",
+      "inputs": [{"id": "${owner_out.id}"}],
+      "outputs": [{"to": "${recipient.address}", "value": 1}],
+      "save_as": "intruder_spend"
+    },
+    {"action": "pq.attach_parent", "txn": "$intruder_spend", "parent": "$owner_out"},
+    {
+      "action": "pq.verify_consensus",
+      "txn": "$intruder_spend",
+      "height": 627000,
+      "expect_error": "not one of the recipients"
+    },
+    {
+      "action": "pq.build_txn",
+      "pq": "owner",
+      "inputs": [{"id": "${owner_out.id}"}],
+      "outputs": [{"to": "${recipient.address}", "value": 1}],
+      "save_as": "tampered_hash"
+    },
+    {"action": "pq.attach_parent", "txn": "$tampered_hash", "parent": "$owner_out"},
+    {"action": "pq.tamper_txn", "txn": "$tampered_hash", "mode": "hash"},
+    {
+      "action": "pq.verify_txn",
+      "txn": "$tampered_hash",
+      "expect_error": "transaction hash does not match its payload"
+    }
+  ]
+}

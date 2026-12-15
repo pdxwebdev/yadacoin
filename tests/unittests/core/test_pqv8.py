@@ -9,16 +9,13 @@ from yadacoin.core.pqv8 import build_pq_v8_transaction, verify_pq_v8_transaction
 
 def test_pq_v8_transaction_build_and_verify():
     sender_private, sender_public = pqcrypto.pq_keypair_from_seed(bytes([1]) * 32)
-    input_private, input_public = pqcrypto.pq_keypair_from_seed(bytes([2]) * 32)
-    sender_address = encode_pq_address(sender_public)
-    input_address = encode_pq_address(input_public)
     recipient_address = encode_pq_address(
         pqcrypto.pq_keypair_from_seed(bytes([3]) * 32)[1]
     )
 
     txn = asyncio.run(
         build_pq_v8_transaction(
-            inputs=[{"id": "aa" * 32, "private_key": input_private}],
+            inputs=[{"id": "aa" * 32}],
             outputs=[{"to": recipient_address, "value": 1}],
             private_key=sender_private,
             public_key=sender_public,
@@ -26,12 +23,11 @@ def test_pq_v8_transaction_build_and_verify():
     )
     assert txn.hash
     assert txn.public_key == sender_public.hex()
-    assert asyncio.run(verify_pq_v8_transaction(txn, {"aa" * 32: input_address}))
-    with pytest.raises(Exception):
-        asyncio.run(verify_pq_v8_transaction(txn, {"aa" * 32: sender_address}))
+    assert txn.inputs[0].to_dict() == {"id": "aa" * 32}
+    assert asyncio.run(verify_pq_v8_transaction(txn))
     txn.hash = "00" * 32
     with pytest.raises(ValueError):
-        asyncio.run(verify_pq_v8_transaction(txn, {"aa" * 32: input_address}))
+        asyncio.run(verify_pq_v8_transaction(txn))
 
 
 def test_pq_v8_coinbase_matches_block():
@@ -192,49 +188,94 @@ def test_pq_v8_simple_builder_with_input_txn_and_relationship():
     assert txn.relationship_hash
 
 
-def test_v8_verify_rejects_missing_or_invalid_input_witness():
+def test_v8_signature_authorizes_every_input():
     from types import SimpleNamespace
 
     from yadacoin.core.transaction import Output, Transaction
 
     block = SimpleNamespace(index=627000, public_key="")
-
     private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([9]) * 32)
     address = encode_pq_address(public_key)
     recipient = encode_pq_address(pqcrypto.pq_keypair_from_seed(bytes([10]) * 32)[1])
+
+    parents = []
+    for index in range(2):
+        parent = Transaction(
+            txn_time=1,
+            public_key=public_key.hex(),
+            outputs=[Output(address, 1)],
+            version=7,
+        )
+        parent.transaction_signature = f"{index}" * 64
+        parents.append(parent)
+
+    child = asyncio.run(
+        build_pq_v8_transaction(
+            inputs=[{"id": parent.transaction_signature} for parent in parents],
+            outputs=[{"to": recipient, "value": 2}],
+            private_key=private_key,
+            public_key=public_key,
+        )
+    )
+    for input_item, parent in zip(child.inputs, parents):
+        input_item.input_txn = parent
+    assert all(set(item.to_dict()) == {"id"} for item in child.inputs)
+
+    asyncio.run(child.verify(block=block))
+
+    child.transaction_signature = "AAAA"
+    with pytest.raises(Exception):
+        asyncio.run(child.verify(block=block))
+
+
+def test_v8_can_spend_v7_secp_output_without_input_signature():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from coincurve import PrivateKey
+
+    from bitcoin.wallet import P2PKHBitcoinAddress
+
+    from yadacoin.core.transaction import Input, Output, Transaction
+
+    secp_priv = PrivateKey(bytes([31]) * 32)
+    secp_pub = secp_priv.public_key.format(compressed=True)
+    secp_addr = str(P2PKHBitcoinAddress.from_pubkey(secp_pub))
     parent = Transaction(
         txn_time=1,
-        public_key=public_key.hex(),
-        outputs=[Output(address, 2)],
         version=7,
+        public_key=secp_pub.hex(),
+        outputs=[Output(secp_addr, 2)],
     )
     parent.transaction_signature = "11" * 32
 
-    def build_child():
-        child = asyncio.run(
-            build_pq_v8_transaction(
-                inputs=[
-                    {"id": parent.transaction_signature, "private_key": private_key}
-                ],
-                outputs=[{"to": recipient, "value": 2}],
-                private_key=private_key,
-                public_key=public_key,
-            )
-        )
-        child.inputs[0].input_txn = parent
-        return child
+    pq_priv, pq_pub = pqcrypto.pq_keypair_from_seed(bytes([32]) * 32)
+    recipient = encode_pq_address(pq_pub)
+    child = Transaction(
+        txn_time=2,
+        version=8,
+        public_key=pq_pub.hex(),
+        pq_public_key=pq_pub.hex(),
+        inputs=[Input(parent.transaction_signature, input_txn=parent)],
+        outputs=[Output(recipient, 2)],
+    )
+    child.hash = asyncio.run(child.generate_hash())
+    child.transaction_signature = pqcrypto.mldsa_sign(
+        child.hash.encode("utf-8"), pq_priv
+    )
+    block = SimpleNamespace(index=627000, public_key="")
+    with patch.object(
+        Transaction,
+        "_output_owned_by_kel_spender",
+        AsyncMock(return_value=True),
+    ):
+        asyncio.run(child.verify(block=block))
 
-    child = build_child()
-    asyncio.run(child.verify(block=block))
-
-    missing = build_child()
-    missing.inputs[0].witness = None
+    child.transaction_signature = "AAAA"
     with pytest.raises(Exception):
-        asyncio.run(missing.verify(block=block))
-
-    invalid = build_child()
-    invalid.inputs[0].witness["public_key"] = pqcrypto.pq_keypair_from_seed(
-        bytes([11]) * 32
-    )[1].hex()
-    with pytest.raises(Exception):
-        asyncio.run(invalid.verify(block=block))
+        with patch.object(
+            Transaction,
+            "_output_owned_by_kel_spender",
+            AsyncMock(return_value=True),
+        ):
+            asyncio.run(child.verify(block=block))

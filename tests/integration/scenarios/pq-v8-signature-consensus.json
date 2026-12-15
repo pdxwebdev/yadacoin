@@ -1,0 +1,73 @@
+{
+  "id": "pq-v8-signature-consensus",
+  "title": "v8 transaction signature authorizes every input",
+  "description": "A v8 transaction is signed once by its KEL signer. The transaction signature authorizes all inputs; there are no per-input signatures or input witness objects.",
+  "features": ["pq", "multi_rotation"],
+  "requires_mldsa": true,
+  "tags": ["pq", "v8", "signature", "consensus"],
+  "config": {
+    "height": 627000,
+    "KEL_MULTI_ROTATION_FORK": 627000,
+    "ML_KEM_FORK": 627000,
+    "PQ_COMMITMENT_FORK": 627000,
+    "PQ_SIGNATURE_FORK": 627000
+  },
+  "steps": [
+    {"action": "pq.keygen", "id": "sender", "seed": "pq-signature-sender"},
+    {"action": "pq.keygen", "id": "other", "seed": "pq-signature-other"},
+    {"action": "pq.keygen", "id": "recipient", "seed": "pq-signature-recipient"},
+    {
+      "action": "pq.parent",
+      "public_key": "${sender.public_hex}",
+      "to": "${sender.address}",
+      "value": 1,
+      "save_as": "parent_one"
+    },
+    {
+      "action": "pq.parent",
+      "public_key": "${sender.public_hex}",
+      "to": "${sender.address}",
+      "value": 1,
+      "save_as": "parent_two"
+    },
+    {
+      "action": "pq.build_txn",
+      "pq": "sender",
+      "inputs": [{"id": "${parent_one.id}"}, {"id": "${parent_two.id}"}],
+      "outputs": [{"to": "${recipient.address}", "value": 2}],
+      "save_as": "valid"
+    },
+    {"action": "pq.attach_parent", "txn": "$valid", "parent": "$parent_one", "index": 0},
+    {"action": "pq.attach_parent", "txn": "$valid", "parent": "$parent_two", "index": 1},
+    {"action": "pq.verify_txn", "txn": "$valid"},
+    {"action": "pq.verify_consensus", "txn": "$valid", "height": 627000},
+    {
+      "action": "pq.build_txn",
+      "pq": "sender",
+      "inputs": [{"id": "${parent_one.id}"}],
+      "outputs": [{"to": "${recipient.address}", "value": 1}],
+      "save_as": "tampered"
+    },
+    {"action": "pq.attach_parent", "txn": "$tampered", "parent": "$parent_one"},
+    {"action": "pq.tamper_txn", "txn": "$tampered", "mode": "txn_signature"},
+    {
+      "action": "pq.verify_txn",
+      "txn": "$tampered",
+      "expect_error": "invalid v8 transaction signature"
+    },
+    {
+      "action": "pq.build_txn",
+      "pq": "other",
+      "inputs": [{"id": "${parent_one.id}"}],
+      "outputs": [{"to": "${recipient.address}", "value": 1}],
+      "save_as": "wrong_signer"
+    },
+    {"action": "pq.attach_parent", "txn": "$wrong_signer", "parent": "$parent_one"},
+    {
+      "action": "pq.verify_consensus",
+      "txn": "$wrong_signer",
+      "height": 627000,
+      "expect_error": "not one of the recipients"
+    }
+  ]
+}

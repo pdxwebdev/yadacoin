@@ -509,9 +509,9 @@ class Transaction(object):
         if outputs_and_fee_total == 0:
             return
 
-        my_address = str(
-            P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(self.public_key))
-        )
+        from yadacoin.core.keyeventlog import public_key_address
+
+        my_address = public_key_address(self.public_key)
 
         input_sum = 0
         inputs = []
@@ -804,55 +804,6 @@ class Transaction(object):
             hash_value.encode("utf-8"),
             public,
         )
-
-    def sign_pq_input_witnesses(self, hash_value, private_keys):
-        """Sign every v8 input with its ML-DSA key over the transaction hash."""
-        if getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION:
-            raise InvalidTransactionException(
-                "PQ input witnesses require a version 8 transaction"
-            )
-        from yadacoin.core.pqsignature import PQSignatureProof
-
-        for input_item in self.inputs:
-            private_key = private_keys.get(input_item.id)
-            if private_key is None:
-                raise InvalidTransactionException(
-                    f"missing PQ private key for input {input_item.id}"
-                )
-            input_item.witness = PQSignatureProof.sign(
-                hash_value.encode("utf-8"), private_key
-            ).to_dict()
-        return self
-
-    def verify_pq_input_witnesses(self, hash_value, output_addresses):
-        """Verify v8 input witnesses against their referenced output addresses."""
-        if getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION:
-            raise InvalidTransactionException(
-                "PQ input witnesses require a version 8 transaction"
-            )
-        from yadacoin.core.pqaddress import is_pq_address
-        from yadacoin.core.pqsignature import PQSignatureProof
-
-        for input_item in self.inputs:
-            address = output_addresses.get(input_item.id)
-            if address is None:
-                raise InvalidTransactionException(
-                    f"missing output address for input {input_item.id}"
-                )
-            if not is_pq_address(address):
-                raise InvalidTransactionException(
-                    f"v8 input {input_item.id} does not spend a PQ output"
-                )
-            if not input_item.witness:
-                raise InvalidTransactionException(
-                    f"v8 input {input_item.id} has no PQ witness"
-                )
-            proof = PQSignatureProof.from_dict(input_item.witness)
-            if not proof.verify(hash_value.encode("utf-8"), address):
-                raise InvalidTransactionException(
-                    f"invalid PQ witness for input {input_item.id}"
-                )
-        return True
 
     def _require_supported_version(self):
         """Reject transaction versions newer than the known format.
@@ -1681,10 +1632,8 @@ class Transaction(object):
             else False
         )
 
-        owned_output_addresses = {}
         async for txn in self.get_inputs(self.inputs):
             txn_input = None
-            owned_addresses = []
             if txn.input_txn:
                 input_txn = txn.input_txn
                 txn_input = txn.input_txn
@@ -1751,37 +1700,11 @@ class Transaction(object):
                 if owned:
                     found = True
                     total_input += float(output.value)
-                    if out_to not in owned_addresses:
-                        owned_addresses.append(out_to)
 
             if not found:
                 raise InvalidTransactionException(
                     "using inputs from a transaction where you were not one of the recipients."
                 )
-            owned_output_addresses[txn.id] = owned_addresses
-
-        if (
-            getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
-            and self.inputs
-            and not self.coinbase
-        ):
-            from yadacoin.core.pqsignature import PQSignatureProof
-
-            for input_item in self.inputs:
-                if not input_item.witness:
-                    raise InvalidTransactionException(
-                        f"v8 input {input_item.id} has no PQ witness"
-                    )
-                proof = PQSignatureProof.from_dict(input_item.witness)
-                candidates = owned_output_addresses.get(input_item.id, [])
-                if not any(
-                    proof.verify(verify_hash.encode("utf-8"), candidate)
-                    for candidate in candidates
-                ):
-                    raise InvalidTransactionException(
-                        f"invalid PQ witness for input {input_item.id}"
-                    )
-
         if block is not None and not self.coinbase:
             from yadacoin.core.block import Block
 
@@ -3767,9 +3690,9 @@ class Transaction(object):
         if not self.public_key:
             return False
         try:
-            address = str(
-                P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(self.public_key))
-            )
+            from yadacoin.core.keyeventlog import public_key_address
+
+            address = public_key_address(self.public_key)
         except Exception:
             # Unparseable public key (e.g. a coinbase transaction which has no
             # signing public key) cannot be part of a key event log.
@@ -4016,24 +3939,19 @@ class Transaction(object):
 
 
 class Input(object):
-    def __init__(self, signature, input_txn=None, witness=None):
+    def __init__(self, signature, input_txn=None):
         self.id = signature
         self.input_txn = input_txn
-        self.witness = witness or None
 
     @classmethod
     def from_dict(cls, txn):
         return cls(
             signature=txn.get("id", ""),
             input_txn=txn.get("input_txn", ""),
-            witness=txn.get("witness"),
         )
 
     def to_dict(self):
-        data = {"id": self.id}
-        if self.witness is not None:
-            data["witness"] = self.witness
-        return data
+        return {"id": self.id}
 
 
 class Output(object):

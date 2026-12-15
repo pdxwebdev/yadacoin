@@ -141,9 +141,9 @@ Step values starting with `$` resolve against the run context:
 | `revocation.index` / `revocation.assert` | build a verified revocation index and assert issuer/claim decisions |
 | `announcement.verify` | call `Transaction.verify` on a claim or revocation announcement, including the fork gate |
 | `pq.keygen` / `pq.sign` / `pq.verify` | deterministic ML-DSA keys and hybrid envelope checks |
-| `pq.build_txn` / `pq.verify_txn` | build and verify a PQ-only v8 transaction with input witnesses |
+| `pq.build_txn` / `pq.verify_txn` | build and verify a PQ-only v8 transaction with one ML-DSA signature |
 | `pq.parent` / `pq.attach_parent` | synthesize a spent output and attach it to a v8 input |
-| `pq.tamper_txn` | corrupt a witness, transaction signature or hash before a negative check |
+| `pq.tamper_txn` | corrupt the transaction signature, hash, or an input id before a negative check |
 | `pq.verify_consensus` | run the full `Transaction.verify` consensus path on a v8 transaction |
 | `pq.build_coinbase` | build the single ML-DSA signed v8 coinbase |
 | `pq.build_rotation_txn` / `pq.verify_rotation_txn` | build and verify a fused PQ KEL rotation transaction |
@@ -165,10 +165,10 @@ Active (must pass where available):
 - `tokens-invalid-ops` — overspend, allowance, cap, over-burn, non-canonical, unknown.
 - `pq-hybrid-envelope` — committed, mismatched, tampered, unbound verification.
 - `pq-commitment-binding` — envelope binds to the identity's committed key.
-- `pq-v8-witness-consensus` — full `Transaction.verify` rejects missing, invalid,
-  or unbound ML-DSA input witnesses.
-- `pq-v8-witness-binding` — witnesses bind to the spent output address, not the
-  transaction signer.
+- `pq-v8-signature-consensus` — the single transaction signature authorizes all
+  inputs; tampered signatures and a foreign signer are rejected.
+- `pq-v8-signature-authorization` — the transaction signer is the KEL owner; no
+  per-input signature exists.
 - `pq-v8-coinbase-signature` — v8 coinbase is a single ML-DSA signed transaction.
 - `pq-element-signatures` — fused PQ KEL rotations carry per-element ML-DSA
   signatures over the transaction hash.

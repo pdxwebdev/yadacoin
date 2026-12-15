@@ -6,7 +6,7 @@ Status as of the `feat/quadruple-implementation` branch.
 
 - [x] `VERSION` is `14.0.0`; `MIN_VERSION` remains `11.0.27` until activation.
 - [x] All production activation heights are at or below `627000`.
-- [x] PQ-only v8: ML-DSA transaction signatures, per-input witnesses, PQ KEL
+- [x] PQ-only v8: single ML-DSA transaction signatures (no per-input signatures), PQ KEL
   keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
 - [x] v7 secp transactions remain valid and includable as non-coinbase.
 - [x] P2P sessions negotiate hybrid X25519 + ML-KEM-768 and legacy sessions are dropped at `ML_KEM_FORK`.
@@ -31,7 +31,7 @@ Status as of the `feat/quadruple-implementation` branch.
 ## Independent audit scope
 
 - ML-DSA-65 key derivation, address domain separation, and seed handling.
-- v8 transaction preimage, transaction signature, and per-input witnesses.
+- v8 transaction preimage and single ML-DSA transaction signature over all inputs.
 - KEL v8 fused rotation expansion, hash links, element signatures, and one-way
   secp-to-PQ transition.
 - v8 coinbase construction, block signing, and coinbase matching.

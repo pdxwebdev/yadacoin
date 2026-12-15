@@ -18,17 +18,20 @@ combined branch; the individual docs remain the detail references.
   address, and a v8 transaction may pay a v7 address. This is an ordinary
   payment output, not a conversion transaction. There is no conversion
   concept, conversion fee or conversion rule.
-- **One signature scheme per transaction**: v7 inputs are secp-only; v8
-  inputs are ML-DSA-only. A transaction cannot mix secp and PQ inputs. Outputs
-  may pay either address type. Conversion is one transaction per direction:
-  v7 spends secp and pays PQ, or v8 spends PQ and pays secp.
+- **One signature per transaction; no per-input signatures.** A YadaCoin
+  transaction is signed once by its signer, and that signer is authorized to
+  spend every input in the transaction. v7 is secp-signed; v8 is ML-DSA-signed.
+  There is no input witness, scriptSig, or per-input signature model.
+- **v8 may spend v7 outputs.** Inputs are not typed by scheme; authorization
+  comes from the transaction signer's KEL identity. A v8 transaction may spend
+  v7/secp outputs, PQ outputs, or both, while paying either address type.
 - **PQ addresses are Bech32m hashes of ML-DSA public keys**, prefixed with
   `yada1`. Untyped addresses are secp256k1/Bitcoin-style by default; the
   `yada1` prefix is the only PQ marker. The payload is a version byte plus a
-  32-byte SHA-256 hash of the ML-DSA public key (domain-separated); the spender
-  reveals the public key in its witness, and the verifier hashes it and checks
-  the signature. Rotation addresses remain specific to their key; KEL
-  precommitments store the same typed addresses.
+  32-byte SHA-256 hash of the ML-DSA public key (domain-separated); the signer
+  reveals its public key in the transaction's `public_key`, and the verifier
+  hashes it and checks the transaction signature. Rotation addresses remain
+  specific to their key; KEL precommitments store the same typed addresses.
 - **Hardware wallet** mechanics are unchanged: same seed, rotation flow, data
   structures and QR schema. The interface adds only a wallet-type selector
   (Secp Wallet / PQ Wallet); everything after that is the same. The device
@@ -36,17 +39,17 @@ combined branch; the individual docs remain the detail references.
   because it cannot fit one QR, the same payload is chunked across multiple QR
   frames. The JS wallet signs. Only the YadaCoin JS blockchain module changes;
   BSC/Base remain secp.
-- **Authorization follows the input type**: a secp input needs a secp
-  signature; a PQ input needs ML-DSA. Outputs are independent of the input
-  scheme.
+- **Authorization follows the transaction signer**, not the input or output
+  address type. The KEL proves the signer owns the identity; the transaction
+  signature authorizes all inputs.
 - **PQ can be the KEL inception key**: a new KEL may start with an ML-DSA key
   and a PQ-signed inception. Existing KELs upgrade secp→PQ through a typed
   rotation; after a PQ address is committed, every later precommitment must be
   PQ, and secp precommitments/downgrades are rejected. No separate enrollment
   exemption is needed.
-- **Per-input ML-DSA witnesses**: each v8 input carries its own ML-DSA public
-  key and signature over the transaction hash. Multiple PQ inputs/rotation
-  keys can be spent in one v8 transaction; all witnesses use ML-DSA.
+- **Superseded: per-input ML-DSA witnesses.** YadaCoin never signs inputs
+  individually. All per-input witness language below is historical; v8 uses a
+  single ML-DSA transaction signature.
 - **Tokens and verifier claims are v8-only**; v7 users can still transfer
   legacy value and may receive or pay either address type like any other
   output.
@@ -324,7 +327,7 @@ A KEL may transition key type without creating a new identity. The rule:
   work across the type boundary; each link carries its own type.
 - A PQ address is a branded hash of the ML-DSA public key (32-byte hash plus
   type/version/checksum), not a transaction reference. The precommitment stores
-  that typed address; the spender reveals the public key in the witness.
+  that typed address; the signer reveals the public key in the transaction.
 - Value transfer and key-type transition are separate: v7 UTXOs remain
   spendable, a transaction simply pays the destination address type, and KEL
   transition changes the authorization key for future entries.
@@ -340,33 +343,24 @@ whether transition is a distinct transaction type or just a typed rotation
 entry, legacy KEL indexing, hardware precommitment provisioning and the
 mixed-type test matrix.
 
-### 2.11 One signature scheme per transaction
+### 2.11 One signature per transaction; no per-input authorization
 
-Each transaction uses one signature scheme determined by the keys of its
-inputs:
+YadaCoin signs transactions, not inputs. Each transaction has one signer and one
+signature:
 
-- v7 transactions spend secp inputs and are secp-signed.
-- v8 transactions spend PQ inputs; each input carries its own ML-DSA public key
-  and signature (per-input witness). A transaction-level signature still
-  authorizes the KEL/relationship/coinbase context.
-- A transaction cannot mix secp and PQ inputs.
-- Outputs may pay either a secp or a PQ address, regardless of the transaction
-  version. A secp sender can pay a PQ address; the recipient later spends that
-  PQ output in a v8 transaction.
-- If a user holds both secp and PQ UTXOs, they make separate transactions or
-  send/receive separately. v8 witnesses are all ML-DSA; there is no
-  transaction-level scheme switching.
-- A transaction simply pays the destination address type: a v7 transaction may
-  pay a PQ address; a v8 transaction may pay a secp address. This is not a
-  conversion concept. No forced migration; v7 remains accepted.
-- Block signatures are ML-DSA-only after 627000.
-- Coinbase is v8 PQ-only after 627000; v7 coinbases are rejected.
-- v8 blocks may include v7 non-coinbase transactions; their inputs remain
-  secp-authorized and their fees flow to the v8 coinbase.
+- v7 transactions are secp-signed. v8 transactions are ML-DSA-signed.
+- The transaction signer is authorized by the KEL and may spend every input in
+  the transaction. There is no input witness, scriptSig, or per-input signature.
+- v8 transactions may spend v7/secp outputs, PQ outputs, or a mixture of both.
+  Outputs may pay either a secp or a PQ address.
+- A secp sender can pay a PQ address; the recipient later spends that output in
+  a v8 transaction. No conversion transaction or mixed-scheme rule applies.
+- Block signatures are ML-DSA-only after 627000. Coinbase is v8 PQ-only; v7
+  coinbases are rejected. v8 blocks may include v7 non-coinbase transactions,
+  whose fees flow to the v8 coinbase.
 
-Block and mempool validation reject any input whose witness scheme does not
-match its referenced output type, and reject any v8 transaction that attempts
-to include non-ML-DSA input witnesses.
+Block and mempool validation verify the single transaction signature and the
+KEL ownership of the signer; they never require a signature per input.
 
 ## 3. Merge provenance and conflict resolution
 
@@ -563,8 +557,8 @@ Resolved:
 - Activation is 627000; `MAX_ROTATIONS_PER_TXN=2`.
 - Block signatures are ML-DSA-only after 627000; v8 coinbase only; v8 blocks
   may include v7 non-coinbase transactions.
-- v8 inputs use per-input ML-DSA witnesses; multiple PQ inputs/keys are allowed
-  in one v8 transaction, with no mixed schemes.
+- v8 uses one ML-DSA transaction signature over all inputs; there are no
+  per-input signatures. v8 may spend v7/secp and PQ outputs.
 - PQ may be used for KEL inception; existing KELs upgrade secp→PQ; no
   enrollment exemption.
 - The block structure and coinbase matching rules are unchanged. Only the
