@@ -3829,6 +3829,12 @@ class NodeKeyRotationManager:
         key_event_log) at init time and advancing in memory from there.
         No redundant DB derivation needed here.
         """
+        if self._v8_kel_height_active():
+            from yadacoin.core import pqcrypto as _pqc
+
+            built = await self.advance_auth_ratchet_v8()
+            p0 = built["pq_keys"][0]
+            return p0[1].hex(), _pqc.mldsa_sign(message.encode("utf-8"), p0[0])
         priv, _pub, _conf_priv, _conf_pub, tpkh = await self.advance_auth_ratchet()
         return _pub, self._sign(priv, message, pq_keypair=False)
 

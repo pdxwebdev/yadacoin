@@ -530,3 +530,24 @@ def test_pq_inception_guard_broadcast_and_selector():
     manager._create_pq_inception = AsyncMock(return_value="pq-inception")
     manager.config.kel_anchor_private_key = ""
     assert asyncio.run(manager._create_inception(k0, "sf", "k0pub")) == "pq-inception"
+
+
+def test_generate_signature_uses_mldsa_after_fork():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+    manager = object.__new__(NodeKeyRotationManager)
+    manager.config = SimpleNamespace(
+        LatestBlock=SimpleNamespace(
+            block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK)
+        )
+    )
+    private_key, public_key, _address = pq_kel_key("signature-v8", "sf", 0)
+    manager.advance_auth_ratchet_v8 = AsyncMock(
+        return_value={"pq_keys": [(private_key, public_key, "yada1x")]}
+    )
+    pub_hex, signature = asyncio.run(manager.generate_signature("hello"))
+    assert pub_hex == public_key.hex()
+    assert pqcrypto.mldsa_verify(signature, b"hello", public_key)
