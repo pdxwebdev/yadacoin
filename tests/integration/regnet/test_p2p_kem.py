@@ -41,3 +41,19 @@ def test_p2p_sessions_use_mlkem_after_fork(regnet):
             break
         time.sleep(1)
     assert all(modes.values()), f"not all peers negotiated ML-KEM: {modes}"
+
+
+def test_post_fork_pq_inception_starts(regnet, monkeypatch):
+    monkeypatch.setattr(harness, "NODE_INDICES", (4,))
+    monkeypatch.setattr(harness, "MINING_NODE", 4)
+    forks = dict(FORKS)
+    forks["KEL_MULTI_ROTATION_FORK"] = 624427
+    forks["PQ_COMMITMENT_FORK"] = 624427
+    forks["PQ_SIGNATURE_FORK"] = 624427
+    forks["ML_KEM_FORK"] = 624427
+    cluster = regnet(start_height=624428, forks=forks, window=2000)
+    cluster.start()
+    txn = cluster.db(4)["miner_transactions"].find_one({"version": 8})
+    assert txn is not None
+    assert txn["pq_public_key"]
+    assert len(txn["rotations"]) == 2

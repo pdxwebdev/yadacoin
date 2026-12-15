@@ -412,3 +412,103 @@ def test_v8_ratchet_anchor_fallback_and_peer_height_guard():
     manager.config.LatestBlock.block.index = CHAIN.KEL_MULTI_ROTATION_FORK - 1
     with pytest.raises(RuntimeError, match="peer ratchet requires the activation fork"):
         asyncio.run(manager.advance_peer_auth_ratchet_v8("peer"))
+
+
+def test_create_pq_inception_builds_v8_kel():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+    manager = object.__new__(NodeKeyRotationManager)
+    manager._pq_seed = bytes([0x81]) * 32
+    manager._second_factor = "sf"
+    manager._pq_private_key = None
+    manager.pq_public_key = ""
+    manager._inception_txn_id = ""
+    manager.config = SimpleNamespace(
+        username="",
+        modes=[],
+        peer=None,
+        pq_public_key="",
+        kel_anchor_public_key="",
+        kel_anchor_address="",
+        app_log=MagicMock(),
+        LatestBlock=SimpleNamespace(
+            block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK)
+        ),
+        mongo=SimpleNamespace(
+            async_db=SimpleNamespace(
+                miner_transactions=SimpleNamespace(replace_one=AsyncMock())
+            )
+        ),
+    )
+    from unittest.mock import patch
+
+    k0 = {
+        "private_key": bytes([1]) * 32,
+        "chain_code": bytes([2]) * 32,
+    }
+    with patch("yadacoin.core.transaction.Transaction.verify", AsyncMock()):
+        txn = asyncio.run(manager._create_pq_inception(k0, "sf"))
+    assert txn.version == 8
+    assert len(txn.pq_public_key) // 2 == 1952
+    assert txn.public_key_hash.startswith("yada1")
+    assert len(txn.rotations) == 2
+    assert manager._inception_txn_id == txn.transaction_signature
+    manager.config.mongo.async_db.miner_transactions.replace_one.assert_awaited()
+
+
+def test_pq_inception_guard_broadcast_and_selector():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+    manager = object.__new__(NodeKeyRotationManager)
+    manager._pq_seed = None
+    manager._second_factor = "sf"
+    manager.config = SimpleNamespace(
+        LatestBlock=SimpleNamespace(
+            block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK)
+        ),
+        mongo=SimpleNamespace(
+            async_db=SimpleNamespace(
+                miner_transactions=SimpleNamespace(replace_one=AsyncMock())
+            )
+        ),
+    )
+    k0 = {"private_key": bytes([1]) * 32, "chain_code": bytes([2]) * 32}
+    with pytest.raises(RuntimeError, match="PQ KEL seed is unavailable"):
+        asyncio.run(manager._create_pq_inception(k0, "sf"))
+
+    manager._pq_seed = bytes([0x82]) * 32
+    manager._pq_private_key = None
+    manager.pq_public_key = ""
+    manager._inception_txn_id = ""
+    manager.config.username = ""
+    manager.config.app_log = MagicMock()
+    manager.config.modes = ["node"]
+    manager.config.nodeShared = SimpleNamespace(write_params=AsyncMock())
+    manager.config.nodeClient = SimpleNamespace(retry_messages={})
+
+    async def _peers():
+        yield SimpleNamespace(peer=SimpleNamespace(protocol_version=2, rid="peer1"))
+
+    manager.config.peer = SimpleNamespace(get_sync_peers=_peers)
+    with patch("yadacoin.core.transaction.Transaction.verify", AsyncMock()):
+        asyncio.run(manager._create_pq_inception(k0, "sf"))
+    manager.config.nodeShared.write_params.assert_awaited()
+
+    async def _boom():
+        raise RuntimeError("peer down")
+        yield None
+
+    manager.config.peer = SimpleNamespace(get_sync_peers=_boom)
+    with patch("yadacoin.core.transaction.Transaction.verify", AsyncMock()):
+        asyncio.run(manager._create_pq_inception(k0, "sf"))
+    manager.config.app_log.warning.assert_called()
+
+    manager._create_pq_inception = AsyncMock(return_value="pq-inception")
+    manager.config.kel_anchor_private_key = ""
+    assert asyncio.run(manager._create_inception(k0, "sf", "k0pub")) == "pq-inception"

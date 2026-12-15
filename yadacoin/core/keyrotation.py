@@ -3249,6 +3249,103 @@ class NodeKeyRotationManager:
             kn2_address=kn2_address,
         )
 
+    async def _create_pq_inception(self, k0: dict, second_factor: str):
+        """Build a post-fork v8 PQ KEL inception (no secp predecessor)."""
+        from yadacoin.core import pqcrypto as _pqc
+        from yadacoin.core.identityannouncement import IdentityAnnouncement
+        from yadacoin.core.dualrotation import KELRotationElement
+        from yadacoin.core.transaction import Output, Transaction
+
+        config = self.config
+        config.kel_anchor_private_key = k0["private_key"].hex()
+        config.kel_anchor_chain_code = k0["chain_code"].hex()
+        keys = self.pq_kel_keys_at(0, 4)
+        if len(keys) < 4:
+            raise RuntimeError("PQ KEL seed is unavailable for inception")
+        p0, p1, p2, p3 = keys
+        self._pq_private_key = p0[0]
+        self.pq_public_key = p0[1].hex()
+        config.pq_public_key = p0[1].hex()
+        config.kel_anchor_public_key = p0[1].hex()
+        config.kel_anchor_address = p0[2]
+
+        # IdentityAnnouncement currently verifies secp username signatures
+        # against the transaction public key.  A PQ transaction key cannot
+        # carry that legacy signature, so the PQ inception starts without an
+        # identity relationship until a PQ identity announcement is added.
+        announcement = None
+        relationship_hash = ""
+
+        rotations = [
+            KELRotationElement(
+                public_key_hash=p0[2],
+                prerotated_key_hash=p1[2],
+                twice_prerotated_key_hash=p2[2],
+            ),
+            KELRotationElement(
+                public_key_hash=p1[2],
+                prerotated_key_hash=p2[2],
+                twice_prerotated_key_hash=p3[2],
+                public_key=p1[1].hex(),
+            ),
+        ]
+        txn = Transaction(
+            txn_time=int(time.time()),
+            version=CHAIN.MULTI_ROTATION_TXN_VERSION,
+            public_key=p0[1].hex(),
+            pq_public_key=p0[1].hex(),
+            public_key_hash=p0[2],
+            prerotated_key_hash=p1[2],
+            twice_prerotated_key_hash=p2[2],
+            prev_public_key_hash="",
+            inception_public_key_hash=p0[2],
+            relationship=announcement or "",
+            relationship_hash=relationship_hash,
+            inputs=[],
+            outputs=[Output(p1[2], 0.0)],
+            rotations=rotations,
+        )
+        txn.hash = await txn.generate_hash()
+        txn.transaction_signature = _pqc.mldsa_sign(txn.hash.encode("utf-8"), p0[0])
+        rotations[1].signature = _pqc.mldsa_sign(txn.hash.encode("utf-8"), p1[0])
+        await txn.verify(
+            block=getattr(config.LatestBlock, "block", None),
+            check_kel=True,
+            mempool=True,
+            check_input_spent=False,
+            check_multi_rotation=True,
+        )
+        await config.mongo.async_db.miner_transactions.replace_one(
+            {"id": txn.transaction_signature},
+            txn.to_dict(),
+            upsert=True,
+        )
+        self._inception_txn_id = txn.transaction_signature
+        config.app_log.info(
+            "NodeKeyRotationManager: PQ inception created (txn_id=%s, address=%s).",
+            txn.transaction_signature,
+            p0[2],
+        )
+        if "node" in config.modes and getattr(config, "peer", None):
+            try:
+                async for peer_stream in config.peer.get_sync_peers():
+                    await config.nodeShared.write_params(
+                        peer_stream, "newtxn", {"transaction": txn.to_dict()}
+                    )
+                    if peer_stream.peer.protocol_version > 1:
+                        config.nodeClient.retry_messages[
+                            (
+                                peer_stream.peer.rid,
+                                "newtxn",
+                                txn.transaction_signature,
+                            )
+                        ] = {"transaction": txn.to_dict()}
+            except Exception as exc:
+                config.app_log.warning(
+                    "NodeKeyRotationManager: PQ inception broadcast error: %s", exc
+                )
+        return txn
+
     async def _create_inception(self, k0: dict, second_factor: str, k0_pub_hex: str):
         """Build and broadcast a zero-fee KEL inception transaction for K0.
 
@@ -3260,6 +3357,16 @@ class NodeKeyRotationManager:
         from yadacoin.core.transaction import Transaction
 
         config = self.config
+        height = int(
+            getattr(
+                getattr(getattr(config, "LatestBlock", None), "block", None),
+                "index",
+                0,
+            )
+            or 0
+        )
+        if CHAIN.multi_rotation_fork_active(height):
+            return await self._create_pq_inception(k0, second_factor)
 
         k0_priv_obj = _CoincurvePrivateKey(k0["private_key"])
         k0_pub_bytes = k0_priv_obj.public_key.format(compressed=True)
