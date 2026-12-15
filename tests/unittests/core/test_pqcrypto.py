@@ -299,6 +299,35 @@ def test_hybrid_signature_rejected_on_v7():
         asyncio.run(txn.verify())
 
 
+def test_hybrid_signature_rejected_on_v8():
+    import asyncio
+    from types import SimpleNamespace
+
+    from coincurve import PrivateKey
+
+    from yadacoin.core.chain import CHAIN
+    from yadacoin.core.transaction import (
+        InvalidTransactionException,
+        Transaction,
+    )
+
+    priv = "09" * 32
+    pub = PrivateKey.from_hex(priv).public_key.format(compressed=True).hex()
+    pq_priv, pq_pub = pqcrypto.pq_keypair_from_material("v8 reject", "sf")
+    txn = Transaction(
+        public_key=pub,
+        pq_public_key=pq_pub.hex(),
+        inputs=[],
+        outputs=[],
+        version=CHAIN.MULTI_ROTATION_TXN_VERSION,
+    )
+    txn.transaction_signature = pqcrypto.hybrid_sign(b"x", priv, pq_priv, pq_pub)
+    with pytest.raises(
+        InvalidTransactionException, match="hybrid signatures are not allowed"
+    ):
+        asyncio.run(txn.verify(block=SimpleNamespace(index=CHAIN.PQ_SIGNATURE_FORK)))
+
+
 def test_unknown_transaction_versions_are_rejected():
     import asyncio
 

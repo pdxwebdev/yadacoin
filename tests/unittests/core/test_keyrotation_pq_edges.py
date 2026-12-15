@@ -96,35 +96,16 @@ def test_main_and_branch_pq_keypairs(monkeypatch):
     assert manager._branch_pq_public_key(None) == ""
 
 
-def test_sign_secp_and_hybrid_paths():
-    signature = NodeKeyRotationManager._sign(_PRIV, "message", pq_keypair=False)
-    assert verify_signature(
-        base64.b64decode(signature), b"message", bytes.fromhex(_PUB)
-    )
-
+def test_sign_is_always_secp_even_with_pq_pair():
     private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([44]) * 32)
-    hybrid = NodeKeyRotationManager._sign(
-        _PRIV, "message", pq_keypair=(private_key, public_key)
-    )
-    assert pqcrypto.verify_hybrid(
-        hybrid, b"message", bytes.fromhex(_PUB), expected_pq_public=public_key
-    )
+    for pair in (False, (private_key, public_key), None):
+        signature = NodeKeyRotationManager._sign(_PRIV, "message", pq_keypair=pair)
+        assert not pqcrypto.is_hybrid_signature(signature)
+        assert verify_signature(
+            base64.b64decode(signature), b"message", bytes.fromhex(_PUB)
+        )
 
 
-def test_node_pq_keypair_none_and_signing_failure():
+def test_node_pq_keypair_none():
     manager = _manager()
     assert manager.node_pq_keypair() is None
-
-    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([81]) * 32)
-    from types import SimpleNamespace
-
-    with patch(
-        "yadacoin.core.pqcrypto.hybrid_sign", side_effect=RuntimeError("sign fail")
-    ), patch(
-        "yadacoin.core.keyrotation.Config",
-        return_value=SimpleNamespace(app_log=MagicMock()),
-    ):
-        with pytest.raises(RuntimeError, match="sign fail"):
-            NodeKeyRotationManager._sign(
-                _PRIV, "message", pq_keypair=(private_key, public_key)
-            )

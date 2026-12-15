@@ -1837,9 +1837,7 @@ class NodeRPC(BaseRPC):
             if not pq_pair:
                 raise ValueError("ML-DSA handshake key is unavailable")
             return _pqc.mldsa_sign(transcript.encode("utf-8"), pq_pair[0])
-        return NodeKeyRotationManager._sign(
-            private_hex, transcript, pq_keypair=pq_pair or False
-        )
+        return NodeKeyRotationManager._sign(private_hex, transcript, pq_keypair=False)
 
     def _verify_auth(self, signature, transcript, secp_public, expected_pq, pq_only):
         from yadacoin.core import pqcrypto as _pqc
@@ -1850,18 +1848,11 @@ class NodeRPC(BaseRPC):
             return _pqc.mldsa_verify(
                 signature, transcript.encode("utf-8"), bytes(expected_pq)
             )
-        if expected_pq is not None:
-            return _pqc.verify_hybrid(
-                signature,
-                transcript.encode("utf-8"),
-                bytes(secp_public),
-                expected_pq_public=bytes(expected_pq),
-            )
         return _pqc.verify_any(
             signature,
             transcript.encode("utf-8"),
             bytes(secp_public),
-            allow_hybrid=True,
+            allow_hybrid=False,
         )
 
     async def enforce_p2p_pq_auth(self, height):

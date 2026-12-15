@@ -3391,36 +3391,12 @@ class NodeKeyRotationManager:
 
     @staticmethod
     def _sign(private_key: str, message: str, pq_keypair=None) -> str:
-        """Raw signing primitive — hedged RFC 6979 with 32 bytes of OS entropy.
+        """Sign with secp256k1 only (hedged RFC 6979 + OS entropy).
 
-        Use only when the exact key position has already been derived by the
-        caller (e.g. rotation logic signing with a specific K_n).  For all
-        other node-level signing use ``await manager.generate_signature(message)``.
-
-        Emits a hybrid ML-DSA-65 + secp256k1 envelope ("YPQ1…", base64) when a
-        node PQ key is registered; falls back to a legacy raw secp256k1
-        signature otherwise.
+        v7 transactions and blocks are secp-only; v8 uses ML-DSA directly.
+        ``pq_keypair`` is accepted for compatibility with older callers but is
+        intentionally ignored: hybrid signatures are never emitted.
         """
-        from yadacoin.core import pqcrypto
-
-        if pq_keypair in (False, None):
-            # No implicit PQ signing: callers must explicitly select a node or
-            # branch keypair.  This prevents unrelated wallet private keys from
-            # being linked to the node's ML-DSA identity.
-            pair = None
-        else:
-            pair = pq_keypair
-        if pair is not None:
-            try:
-                return pqcrypto.hybrid_sign(
-                    message.encode("utf-8"), private_key, pair[0], pair[1]
-                )
-            except Exception as exc:
-                Config().app_log.error(
-                    "NodeKeyRotationManager: ML-DSA signing failed (%s); aborting instead of downgrading.",
-                    exc,
-                )
-                raise
         nonce_data = _ffi.from_buffer(os.urandom(32))
         key = _CoincurvePrivateKey.from_hex(private_key)
         signature = key.sign(
