@@ -45,22 +45,31 @@ def test_masternode_kel_secp_to_pq_transition_on_same_kel():
     k0 = _secp(1)
     k1 = _secp(2)
     k2 = _secp(3)
+    k3 = _secp(4)
     p0 = _pq(0)
     p1 = _pq(1)
     p2 = _pq(2)
     p3 = _pq(3)
 
-    # v7 secp rotation: current secp key authorizes PQ precommitments.
-    transition = _base(7, k2[1], k2[2], p0[2], p1[2], k1[2], k0[2], p0[2])
-    transition.hash = asyncio.run(transition.generate_hash())
-    transition.transaction_signature = NodeKeyRotationManager._sign(
-        k2[0].to_hex(), transition.hash
+    # Final secp pair. U commits the last secp hop and PQ(N) as twice.
+    unconfirmed = _base(7, k2[1], k2[2], k3[2], p0[2], k1[2], k0[2], k3[2])
+    unconfirmed.hash = asyncio.run(unconfirmed.generate_hash())
+    unconfirmed.transaction_signature = NodeKeyRotationManager._sign(
+        k2[0].to_hex(), unconfirmed.hash
     )
-    KeyEvent(transition).verify_fields()
-    assert validate_upgrade_sequence([k2[2], p0[2], p1[2]]) is True
+    KeyEvent(unconfirmed).verify_fields()
 
-    # Next entry is v8 PQ-only on the same KEL, extending the secp tip.
-    pq_entry = _base(8, p0[1], p0[2], p1[2], p2[2], k2[2], k0[2], p1[2])
+    # C is the confirming secp hop: PQ(N) next, PQ(N+1) twice.
+    confirming = _base(7, k3[1], k3[2], p0[2], p1[2], k2[2], k0[2], p0[2])
+    confirming.hash = asyncio.run(confirming.generate_hash())
+    confirming.transaction_signature = NodeKeyRotationManager._sign(
+        k3[0].to_hex(), confirming.hash
+    )
+    KeyEvent(confirming).verify_fields()
+    assert validate_upgrade_sequence([k3[2], p0[2], p1[2]]) is True
+
+    # The following v8 entry is PQ(N), extending the confirming secp tip.
+    pq_entry = _base(8, p0[1], p0[2], p1[2], p2[2], k3[2], k0[2], p1[2])
     pq_entry.hash = asyncio.run(pq_entry.generate_hash())
     pq_entry.transaction_signature = pqcrypto.mldsa_sign(
         pq_entry.hash.encode("utf-8"), p0[0]
@@ -68,7 +77,6 @@ def test_masternode_kel_secp_to_pq_transition_on_same_kel():
     KeyEvent(pq_entry).verify_fields()
     KeyEvent(pq_entry).enforce_key_type_transition()
 
-    # A second v8 entry stays PQ and is linked to the prior PQ entry.
     next_entry = _base(8, p1[1], p1[2], p2[2], p3[2], p0[2], k0[2], p2[2])
     next_entry.hash = asyncio.run(next_entry.generate_hash())
     next_entry.transaction_signature = pqcrypto.mldsa_sign(
@@ -77,7 +85,6 @@ def test_masternode_kel_secp_to_pq_transition_on_same_kel():
     KeyEvent(next_entry).verify_fields()
     KeyEvent(next_entry).enforce_key_type_transition()
 
-    # Once PQ is active, a secp entry on the same KEL is a downgrade.
     downgrade = _base(7, k2[1], k2[2], k1[2], k0[2], p0[2], k0[2], k1[2])
     with pytest.raises(KeyEventException, match="must remain a yada1 PQ address"):
         KeyEvent(downgrade).enforce_key_type_transition()
@@ -131,6 +138,7 @@ def test_height_aware_v8_kel_builder_and_branch_parallel_keys():
     from yadacoin.core.keyrotation import NodeKeyRotationManager
 
     current = _secp(11)
+    next_secp = _secp(12)
     k0 = _secp(1)
     k1 = _secp(2)
     manager = object.__new__(NodeKeyRotationManager)
@@ -147,6 +155,9 @@ def test_height_aware_v8_kel_builder_and_branch_parallel_keys():
             secp_private_hex=current[0].to_hex(),
             secp_public_hex=current[1],
             secp_address=current[2],
+            next_secp_private_hex=next_secp[0].to_hex(),
+            next_secp_public_hex=next_secp[1],
+            next_secp_address=next_secp[2],
             prev_public_key_hash=k1[2],
             inception_public_key_hash=k0[2],
             rotation_index=5,
@@ -155,9 +166,12 @@ def test_height_aware_v8_kel_builder_and_branch_parallel_keys():
     assert built["rotation_index"] == 5
     assert built["transition"].version == 7
     assert built["successor"].version == 8
-    assert built["transition"].prerotated_key_hash == built["pq_keys"][0][2]
+    assert built["transition"].prerotated_key_hash == next_secp[2]
+    assert built["transition"].twice_prerotated_key_hash == built["pq_keys"][0][2]
+    assert built["confirming"].prerotated_key_hash == built["pq_keys"][0][2]
     assert built["successor"].public_key_hash == built["pq_keys"][0][2]
     KeyEvent(built["transition"]).verify_fields()
+    KeyEvent(built["confirming"]).verify_fields()
     KeyEvent(built["successor"]).verify_fields()
     assert pqcrypto.mldsa_verify(
         built["successor"].transaction_signature,
@@ -170,6 +184,9 @@ def test_height_aware_v8_kel_builder_and_branch_parallel_keys():
             secp_private_hex=current[0].to_hex(),
             secp_public_hex=current[1],
             secp_address=current[2],
+            next_secp_private_hex=next_secp[0].to_hex(),
+            next_secp_public_hex=next_secp[1],
+            next_secp_address=next_secp[2],
             prev_public_key_hash=k1[2],
             inception_public_key_hash=k0[2],
             rotation_index=5,
@@ -185,6 +202,9 @@ def test_height_aware_v8_kel_builder_and_branch_parallel_keys():
                 secp_private_hex=current[0].to_hex(),
                 secp_public_hex=current[1],
                 secp_address=current[2],
+                next_secp_private_hex=next_secp[0].to_hex(),
+                next_secp_public_hex=next_secp[1],
+                next_secp_address=next_secp[2],
                 prev_public_key_hash=k1[2],
                 inception_public_key_hash=k0[2],
                 rotation_index=5,
@@ -209,12 +229,16 @@ def test_v8_builder_guard_paths():
     assert manager.pq_kel_keys_for_branch("peer", 0) == []
 
     current = _secp(12)
+    next_secp = _secp(13)
     with pytest.raises(RuntimeError, match="derivation is unavailable"):
         asyncio.run(
             manager.build_v8_kel_rotation(
                 secp_private_hex=current[0].to_hex(),
                 secp_public_hex=current[1],
                 secp_address=current[2],
+                next_secp_private_hex=next_secp[0].to_hex(),
+                next_secp_public_hex=next_secp[1],
+                next_secp_address=next_secp[2],
                 prev_public_key_hash="",
                 inception_public_key_hash="",
                 rotation_index=0,

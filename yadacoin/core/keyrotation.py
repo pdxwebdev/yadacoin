@@ -1077,6 +1077,9 @@ class NodeKeyRotationManager:
         secp_private_hex,
         secp_public_hex,
         secp_address,
+        next_secp_private_hex,
+        next_secp_public_hex,
+        next_secp_address,
         prev_public_key_hash,
         inception_public_key_hash,
         rotation_index,
@@ -1102,21 +1105,45 @@ class NodeKeyRotationManager:
         if len(pq_keys) < 3:
             raise RuntimeError("PQ KEL key derivation is unavailable")
         p0, p1, p2 = pq_keys
-        outs = list(outputs or [{"to": p1[2], "value": 0.0}])
-        transition = Transaction(
+
+        # Final secp pair.  U commits the last secp hop plus PQ(N) as its
+        # twice-prerotated value; C is the confirming secp hop that commits
+        # PQ(N) as next and PQ(N+1) as twice.  The v8 successor then starts
+        # from PQ(N), so no earlier PQ rotations are consumed.
+        unconfirmed = Transaction(
             txn_time=int(time.time()),
             version=7,
             public_key=secp_public_hex,
             public_key_hash=secp_address,
+            prerotated_key_hash=next_secp_address,
+            twice_prerotated_key_hash=p0[2],
+            prev_public_key_hash=prev_public_key_hash,
+            inception_public_key_hash=inception_public_key_hash,
+            inputs=[],
+            outputs=[Output(next_secp_address, 0.0)],
+        )
+        unconfirmed.hash = await unconfirmed.generate_hash()
+        unconfirmed.transaction_signature = self._sign(
+            secp_private_hex, unconfirmed.hash
+        )
+
+        confirming = Transaction(
+            txn_time=int(time.time()),
+            version=7,
+            public_key=next_secp_public_hex,
+            public_key_hash=next_secp_address,
             prerotated_key_hash=p0[2],
             twice_prerotated_key_hash=p1[2],
-            prev_public_key_hash=prev_public_key_hash,
+            prev_public_key_hash=secp_address,
             inception_public_key_hash=inception_public_key_hash,
             inputs=[],
             outputs=[Output(p0[2], 0.0)],
         )
-        transition.hash = await transition.generate_hash()
-        transition.transaction_signature = self._sign(secp_private_hex, transition.hash)
+        confirming.hash = await confirming.generate_hash()
+        confirming.transaction_signature = self._sign(
+            next_secp_private_hex, confirming.hash
+        )
+
         successor = Transaction(
             txn_time=int(time.time()),
             version=CHAIN.MULTI_ROTATION_TXN_VERSION,
@@ -1125,7 +1152,7 @@ class NodeKeyRotationManager:
             public_key_hash=p0[2],
             prerotated_key_hash=p1[2],
             twice_prerotated_key_hash=p2[2],
-            prev_public_key_hash=secp_address,
+            prev_public_key_hash=next_secp_address,
             inception_public_key_hash=inception_public_key_hash,
             inputs=[],
             outputs=[Output(p1[2], 0.0)],
@@ -1138,9 +1165,10 @@ class NodeKeyRotationManager:
             "scheme": "mldsa65",
             "rotation_index": int(rotation_index),
             "pq_keys": pq_keys,
-            "transition": transition,
+            "transition": unconfirmed,
+            "confirming": confirming,
             "successor": successor,
-            "outputs": outs,
+            "outputs": outputs or [],
         }
 
     def _branch_pq_keypair(self, peer_username_signature: str):
