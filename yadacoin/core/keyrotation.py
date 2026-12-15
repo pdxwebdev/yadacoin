@@ -3269,12 +3269,19 @@ class NodeKeyRotationManager:
         config.kel_anchor_public_key = p0[1].hex()
         config.kel_anchor_address = p0[2]
 
-        # IdentityAnnouncement currently verifies secp username signatures
-        # against the transaction public key.  A PQ transaction key cannot
-        # carry that legacy signature, so the PQ inception starts without an
-        # identity relationship until a PQ identity announcement is added.
+        username = getattr(config, "username", "") or ""
         announcement = None
         relationship_hash = ""
+        if username.strip():
+            username_sig = _pqc.mldsa_sign(username.encode("utf-8"), p0[0])
+            announcement = IdentityAnnouncement(
+                username=username,
+                username_signature=username_sig,
+                pq_public_key=p0[1].hex(),
+            )
+            relationship_hash = hashlib.sha256(
+                announcement.to_string().encode("utf-8")
+            ).hexdigest()
 
         rotations = [
             KELRotationElement(

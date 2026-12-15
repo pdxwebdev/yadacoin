@@ -172,10 +172,14 @@ class IdentityAnnouncement:
         continue to use secp256k1 until the PQ fork.
         """
         try:
+            raw = bytes.fromhex(public_key_hex)
+            message = self.username.encode("utf-8")
+            if len(raw) == 1952:
+                from yadacoin.core.pqcrypto import mldsa_verify
+
+                return mldsa_verify(self.username_signature, message, raw)
             return verify_signature(
-                base64.b64decode(self.username_signature),
-                self.username.encode("utf-8"),
-                bytes.fromhex(public_key_hex),
+                base64.b64decode(self.username_signature), message, raw
             )
         except Exception:
             return False
@@ -196,7 +200,6 @@ class IdentityAnnouncement:
         and chain/mempool username-uniqueness.  Raises
         ``InvalidTransactionException`` on the first failure.
         """
-        from bitcoin.wallet import P2PKHBitcoinAddress
         from yadacoin.core.chain import CHAIN
         from yadacoin.core.config import Config
         from yadacoin.core.transaction import InvalidTransactionException
@@ -217,9 +220,9 @@ class IdentityAnnouncement:
                 f"valid DNS domain for a 'dns' identity type"
             )
         try:
-            public_key_hash = str(
-                P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key))
-            )
+            from yadacoin.core.keyeventlog import public_key_address
+
+            public_key_hash = public_key_address(public_key)
         except Exception as exc:
             raise InvalidTransactionException(
                 "Identity announcement: invalid public key"

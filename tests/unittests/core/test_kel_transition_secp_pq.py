@@ -427,7 +427,7 @@ def test_create_pq_inception_builds_v8_kel():
     manager.pq_public_key = ""
     manager._inception_txn_id = ""
     manager.config = SimpleNamespace(
-        username="",
+        username="pq.example.com",
         modes=[],
         peer=None,
         pq_public_key="",
@@ -459,7 +459,25 @@ def test_create_pq_inception_builds_v8_kel():
     manager.config.mongo.async_db.miner_transactions.replace_one.assert_awaited()
 
 
+def test_pq_username_signature_verifies():
+    from yadacoin.core.identityannouncement import IdentityAnnouncement
+    from yadacoin.core.pqkeychain import pq_kel_key
+
+    private_key, public_key, _address = pq_kel_key("pq-identity", "sf", 0)
+    username = "pq.example.com"
+    announcement = IdentityAnnouncement(
+        username=username,
+        username_signature=pqcrypto.mldsa_sign(username.encode("utf-8"), private_key),
+        pq_public_key=public_key.hex(),
+    )
+    assert announcement.verify_username_signature(public_key.hex())
+    assert not announcement.verify_username_signature(
+        pqcrypto.mldsa_sign(b"other", private_key) and public_key.hex() + "00"
+    )
+
+
 def test_pq_inception_guard_broadcast_and_selector():
+
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock, patch
 
