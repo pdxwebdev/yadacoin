@@ -22,17 +22,20 @@ from yadacoin.core.chain import CHAIN
 
 _ORIGINAL_ML_KEM_FORK = CHAIN.ML_KEM_FORK
 _ORIGINAL_PQ_SIGNATURE_FORK = CHAIN.PQ_SIGNATURE_FORK
+_ORIGINAL_MULTI_ROTATION_FORK = CHAIN.KEL_MULTI_ROTATION_FORK
 
 
 def setUpModule():
     # These legacy handshake tests assert X25519-only, hybrid-auth behavior.
     CHAIN.ML_KEM_FORK = 10**9
     CHAIN.PQ_SIGNATURE_FORK = 10**9
+    CHAIN.KEL_MULTI_ROTATION_FORK = 10**9
 
 
 def tearDownModule():
     CHAIN.ML_KEM_FORK = _ORIGINAL_ML_KEM_FORK
     CHAIN.PQ_SIGNATURE_FORK = _ORIGINAL_PQ_SIGNATURE_FORK
+    CHAIN.KEL_MULTI_ROTATION_FORK = _ORIGINAL_MULTI_ROTATION_FORK
 
 
 # ─── helpers ──────────────────────────────────────────────────────────────────

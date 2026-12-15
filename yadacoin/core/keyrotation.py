@@ -2522,8 +2522,42 @@ class NodeKeyRotationManager:
             rotation_index=rotation_index,
             branch_peer=identity_announcement,
         )
+        txns = [
+            (built["transition"], rotation_index),
+            (built["confirming"], rotation_index + 1),
+            (built["successor"], rotation_index + 2),
+        ]
+        p0 = built["pq_keys"][0]
+        for txn, counter in txns:
+            entry = {
+                "counter": counter,
+                "branch_inception_public_key_hash": state.get(
+                    "branch_inception_public_key_hash", ""
+                ),
+                "inception_public_key_hash": state.get("inception_public_key_hash", ""),
+                "branch_peer": identity_announcement,
+                "id": txn.transaction_signature,
+                "public_key": txn.public_key,
+                "public_key_hash": txn.public_key_hash,
+                "prerotated_key_hash": txn.prerotated_key_hash,
+                "txn": txn.to_dict(),
+                "pq_public_key": (p0[1].hex() if txn is built["successor"] else ""),
+                "pq_commitment_verified": txn is built["successor"],
+                "timestamp": time.time(),
+            }
+            await self.config.mongo.async_db.key_event_log.replace_one(
+                {
+                    "branch_inception_public_key_hash": state.get(
+                        "branch_inception_public_key_hash", ""
+                    ),
+                    "counter": counter,
+                },
+                entry,
+                upsert=True,
+            )
         state["counter"] = rotation_index + 3
         built["state"] = state
+        built["is_new_branch"] = bool(_is_new_branch)
         return built
 
     async def advance_peer_auth_ratchet(

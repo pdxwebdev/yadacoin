@@ -344,10 +344,17 @@ def test_advance_peer_auth_ratchet_v8_wrapper():
     manager = object.__new__(NodeKeyRotationManager)
     manager._pq_seed = bytes([0x7E]) * 32
     manager._second_factor = "sf"
+    from unittest.mock import AsyncMock
+
     manager.config = SimpleNamespace(
         LatestBlock=SimpleNamespace(
             block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK)
-        )
+        ),
+        mongo=SimpleNamespace(
+            async_db=SimpleNamespace(
+                key_event_log=SimpleNamespace(replace_one=AsyncMock())
+            )
+        ),
     )
     state = {
         "ratchet_key": {

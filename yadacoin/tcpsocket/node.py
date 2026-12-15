@@ -700,6 +700,51 @@ class NodeRPC(BaseRPC):
             seen.add(tid)
         out.append(raw)
 
+    async def _advance_peer_ratchet(self, peer_branch_key, branch_type=""):
+        """Height-aware ratchet advance.
+
+        Returns ``(auth_priv, auth_pub, conf_priv, conf_pub, twice, new, pq_pair)``.
+        At v8 the U/C secp pair is still used for link/transcript fields, while
+        the ML-DSA signer is PQ(N) from the fused v8 successor.
+        """
+        manager = self.config.kel_manager
+        if (
+            isinstance(manager, NodeKeyRotationManager)
+            and manager._v8_kel_height_active()
+        ):
+            built = await manager.advance_peer_auth_ratchet_v8(
+                peer_branch_key, branch_type=branch_type
+            )
+            pq_pair = (built["pq_keys"][0][0], built["pq_keys"][0][1])
+            return (
+                "",
+                built["transition"].public_key,
+                "",
+                built["confirming"].public_key,
+                built["transition"].twice_prerotated_key_hash,
+                built["is_new_branch"],
+                pq_pair,
+            )
+        (
+            auth_priv,
+            auth_pub,
+            conf_priv,
+            conf_pub,
+            twice,
+            is_new,
+        ) = await manager.advance_peer_auth_ratchet(
+            peer_branch_key, branch_type=branch_type
+        )
+        return (
+            auth_priv,
+            auth_pub,
+            conf_priv,
+            conf_pub,
+            twice,
+            is_new,
+            manager._branch_pq_keypair_for_signing(peer_branch_key),
+        )
+
     async def _peer_branch_handshake_payload(
         self,
         peer_branch_key: str,
@@ -3872,9 +3917,8 @@ class NodeRPC(BaseRPC):
                 _conf_pub,
                 tpkh,
                 _is_new_branch,
-            ) = await self.config.kel_manager.advance_peer_auth_ratchet(
-                _peer_branch_key
-            )
+                _server_pq_pair,
+            ) = await self._advance_peer_ratchet(_peer_branch_key)
         except NodeKeyRotationManager.PeerBranchAdvanceRateLimited as exc:
             return await self.remove_peer(
                 stream, reason=f"connect: peer-branch rate/size limit — {exc}"
@@ -3896,9 +3940,6 @@ class NodeRPC(BaseRPC):
         _auth_challenge = secrets.token_hex(16)
         _pq_only = self._pq_only_auth_active()
         _server_auth_scheme = self.PQ_AUTH_SCHEME if _pq_only else ""
-        _server_pq_pair = self.config.kel_manager._branch_pq_keypair_for_signing(
-            _peer_branch_key
-        )
         if _pq_only and not _server_pq_pair:
             return await self.remove_peer(
                 stream, reason="request_sig: ML-DSA branch key unavailable"
@@ -4249,17 +4290,13 @@ class NodeRPC(BaseRPC):
                 _conf_pub,
                 tpkh,
                 _is_new_branch,
-            ) = await self.config.kel_manager.advance_peer_auth_ratchet(
-                _peer_branch_key
-            )
+                _client_pq_pair,
+            ) = await self._advance_peer_ratchet(_peer_branch_key)
         except NodeKeyRotationManager.PeerBranchAdvanceRateLimited as exc:
             return await self.remove_peer(
                 stream, reason=f"request_sig: peer-branch rate/size limit — {exc}"
             )
         _client_pq_only = self._pq_only_auth_active()
-        _client_pq_pair = self.config.kel_manager._branch_pq_keypair_for_signing(
-            _peer_branch_key
-        )
         if _client_pq_only and not _client_pq_pair:
             return await self.remove_peer(
                 stream, reason="request_sig: ML-DSA client key unavailable"
