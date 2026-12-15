@@ -81,3 +81,47 @@ def test_masternode_kel_secp_to_pq_transition_on_same_kel():
     downgrade = _base(7, k2[1], k2[2], k1[2], k0[2], p0[2], k0[2], k1[2])
     with pytest.raises(KeyEventException, match="must remain a yada1 PQ address"):
         KeyEvent(downgrade).enforce_key_type_transition()
+
+
+def test_parallel_rotation_counter_transition_uses_shared_index():
+    from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+    k0 = _secp(1)
+    k1 = _secp(2)
+    current = _secp(9)
+    counter = 5
+
+    manager = object.__new__(NodeKeyRotationManager)
+    manager._pq_seed = bytes([0x5A]) * 32
+    manager._second_factor = "sf"
+    pq = manager.pq_kel_keys_at(counter, 3)
+    assert len(pq) == 3
+    assert pq[0][2] == pq_kel_key(bytes([0x5A]) * 32, "sf", counter)[2]
+    assert pq[1][2] == pq_kel_key(bytes([0x5A]) * 32, "sf", counter + 1)[2]
+    assert pq[0][2] != pq_kel_key(bytes([0x5A]) * 32, "sf", counter - 1)[2]
+
+    transition = _base(
+        7, current[1], current[2], pq[0][2], pq[1][2], k1[2], k0[2], pq[0][2]
+    )
+    transition.hash = asyncio.run(transition.generate_hash())
+    transition.transaction_signature = NodeKeyRotationManager._sign(
+        current[0].to_hex(), transition.hash
+    )
+    KeyEvent(transition).verify_fields()
+
+    successor = _base(
+        8,
+        pq[0][1].hex(),
+        pq[0][2],
+        pq[1][2],
+        pq[2][2],
+        current[2],
+        k0[2],
+        pq[1][2],
+    )
+    successor.hash = asyncio.run(successor.generate_hash())
+    successor.transaction_signature = pqcrypto.mldsa_sign(
+        successor.hash.encode("utf-8"), pq[0][0]
+    )
+    KeyEvent(successor).verify_fields()
+    KeyEvent(successor).enforce_key_type_transition()

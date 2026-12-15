@@ -1020,6 +1020,27 @@ class NodeKeyRotationManager:
         second_factor = self._second_factor or _read_second_factor()
         return second_factor + (peer_username_signature or "")
 
+    def pq_kel_keys_at(self, rotation_index: int, count: int = 3):
+        """Return PQ KEL keys for the shared secp rotation counter.
+
+        The same counter indexes both paths: secp rotation ``N`` and PQ KEL
+        keys ``N .. N+count-1``.  Earlier PQ rotations need not exist; the
+        transition entry commits this slice and the first v8 entry uses index
+        ``N``.
+        """
+        if not self._pq_seed or rotation_index < 0 or count < 1:
+            return []
+        from yadacoin.core.pqkeychain import pq_kel_key
+
+        return [
+            pq_kel_key(
+                self._pq_seed,
+                self._second_factor or "",
+                rotation_index + offset,
+            )
+            for offset in range(count)
+        ]
+
     def _branch_pq_keypair(self, peer_username_signature: str):
         """Return the stable, per-peer ML-DSA keypair for this branch.
 
