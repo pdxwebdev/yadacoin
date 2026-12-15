@@ -9,6 +9,7 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] PQ-only v8: single ML-DSA transaction signatures (no per-input signatures), PQ KEL
   keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
 - [x] v7 secp transactions remain valid and includable as non-coinbase.
+- [x] Yada Password fetches chain height, switches to v8 site/inception transactions at activation, and derives parallel PQ branch keys while preserving the password-ratchet schema.
 - [x] P2P sessions negotiate hybrid X25519 + ML-KEM-768 and legacy sessions are dropped at `ML_KEM_FORK`.
 - [x] `/transaction` rejects PQ before activation and accepts PQ token and fused multi-rotation payloads after activation.
 - [x] KEL one-way secp-to-PQ upgrade; PQ inception allowed.
