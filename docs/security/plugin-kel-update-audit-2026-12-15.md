@@ -9,7 +9,7 @@ correctly displaying or accounting for v8 blocks.
 
 ## Must build PQ/v8 KEL paths
 
-### 1. `plugins/keyrotation/handlers.py` — High
+### 1. `plugins/keyrotation/handlers.py` — High (pending)
 
 Builds v7 KEL transaction pairs and probes:
 
@@ -23,7 +23,7 @@ create a PQ KEL or a v8 rotation. Needs a v8 builder using ML-DSA keys,
 `yada1` precommitments, per-element rotation signatures, and the fused/two-step
 rules.
 
-### 2. `plugins/fileannouncement/service.py` — High
+### 2. `plugins/fileannouncement/service.py` — High (pending)
 
 Builds and repairs KEL pairs for file announcements:
 
@@ -34,7 +34,7 @@ Builds and repairs KEL pairs for file announcements:
 Needs the same v8/PQ pair support. Its `_find_confirming_for` and
 `_walk_to_address` also assume P2PKH addresses and secp derivation.
 
-### 3. `plugins/passwordrotation/handlers.py` — High
+### 3. `plugins/passwordrotation/handlers.py` — High (done: PQ verification + body-aware v8 client)
 
 The off-chain password ratchet verifies secp signatures only:
 
@@ -46,7 +46,7 @@ This does not construct on-chain pairs, but it will reject PQ-signed ratchet
 steps and PQ addresses. Needs ML-DSA verification and `yada1` address handling
 if the password wallet moves to PQ.
 
-### 4. `plugins/nodeapi/node_announce.py` — High
+### 4. `plugins/nodeapi/node_announce.py` — High (pending)
 
 Node announcement/collateral transactions are hard-coded v7:
 
@@ -56,7 +56,7 @@ Node announcement/collateral transactions are hard-coded v7:
 PQ node identities must emit v8 node announcements and collateral spends.
 Currently the v8 P2P identity and the v7 announcement identity are split.
 
-### 5. `plugins/yadacoinpool_plugin/handlers.py` — High for pool accounting
+### 5. `plugins/yadacoinpool_plugin/handlers.py` — High for pool accounting (done: PQ identity + v8 coinbase matching)
 
 Pool reward detection reads v7 coinbase fields:
 
@@ -86,12 +86,12 @@ an ML-DSA transaction signature, PQ change outputs, and `yada1` recipients.
 
 ## Read-only consumers that need PQ address support
 
-### 6. `plugins/explorerapi/explorer.py` — Medium
+### 6. `plugins/explorerapi/explorer.py` — Medium (done: yada1 resolution)
 
 `_address_for_public_key` at 232-239 is P2PKH-only. PQ addresses and public keys
 will not resolve in explorer views/balances.
 
-### 7. `plugins/graphapi/graph.py` — Low
+### 7. `plugins/graphapi/graph.py` — Low (done: endpoint tests, upstream fallback)
 
 The `/transaction` route is version-agnostic and now passes live PQ and
 multi-rotation endpoint tests. Relationship/address rendering elsewhere may
