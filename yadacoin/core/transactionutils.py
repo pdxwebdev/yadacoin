@@ -577,18 +577,12 @@ class TU(object):  # Transaction Utilities
             dh_public_key="",
             counter=u_counter,
             inception_public_key_hash=inception,
-            pq_public_key=_migration_pq_key,
         )
         unconfirmed.hash = await unconfirmed.generate_hash()
         unconfirmed.transaction_signature = NodeKeyRotationManager._sign(
             kn1["private_key"].hex(),
             unconfirmed.hash,
-            pq_keypair=(
-                _migration_pq_pair
-                if _migration_pq_pair
-                else _pqcrypto.node_pq_keypair()
-            )
-            or False,
+            pq_keypair=False,
         )
 
         # Confirming: signed by Kn+2, single out to Kn+3.
@@ -610,18 +604,12 @@ class TU(object):  # Transaction Utilities
             dh_public_key="",
             counter=c_counter,
             inception_public_key_hash=inception,
-            pq_public_key=_migration_pq_key,
         )
         confirming.hash = await confirming.generate_hash()
         confirming.transaction_signature = NodeKeyRotationManager._sign(
             kn2["private_key"].hex(),
             confirming.hash,
-            pq_keypair=(
-                _migration_pq_pair
-                if _migration_pq_pair
-                else _pqcrypto.node_pq_keypair()
-            )
-            or False,
+            pq_keypair=False,
         )
 
         # Fail fast if pair would be discarded at block selection.

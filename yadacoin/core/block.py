@@ -502,7 +502,7 @@ class Block(object):
             new_coinbase.transaction_signature = NodeKeyRotationManager._sign(
                 triplet.signer_private_key,
                 new_coinbase.hash,
-                pq_keypair=_pqcrypto.node_pq_keypair() or False,
+                pq_keypair=False,
             )
         return new_coinbase
 
@@ -2316,13 +2316,10 @@ class Block(object):
             return
 
         if _pqc.is_hybrid_signature(self.signature):
-            if not _pqc.verify_hybrid(
-                self.signature,
-                self.hash.encode("utf-8"),
-                bytes.fromhex(self.public_key),
-            ):
-                raise Exception("block signature1 is invalid")
-            return
+            raise Exception(
+                "hybrid block signatures are not allowed; use secp256k1 before "
+                "the v8 fork and ML-DSA-65 at/after it"
+            )
         if getattr(self, "index", 0) >= CHAIN.PQ_SIGNATURE_FORK:
             raise Exception("block signature is not post-quantum (PQ activation)")
         try:

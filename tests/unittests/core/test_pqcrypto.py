@@ -125,40 +125,6 @@ def test_register_and_sign_with_node_key(node_keypair):
     assert pqcrypto.node_pq_public_key() is None
 
 
-class TestHybridTransactionIntegration:
-    """End-to-end: hybrid-signed transaction passes Transaction.verify_signature."""
-
-    def test_hybrid_txn_signature_verifies(self):
-        from bitcoin.wallet import P2PKHBitcoinAddress
-
-        from yadacoin.core.transaction import Transaction
-
-        priv = "01" * 32  # valid secp256k1 private key scalar
-        from coincurve import PrivateKey
-
-        pub_hex = PrivateKey.from_hex(priv).public_key.format(compressed=True).hex()
-        pq_priv, pq_pub = pqcrypto.pq_keypair_from_material("integration seed", "sf")
-
-        txn = Transaction(public_key=pub_hex, inputs=[], outputs=[])
-        txn.hash = "ab" * 32
-        txn.transaction_signature = pqcrypto.hybrid_sign(
-            txn.hash.encode("utf-8"), priv, pq_priv, pq_pub
-        )
-        address = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(pub_hex)))
-        txn.verify_signature(address)  # must not raise
-
-        txn.transaction_signature = pqcrypto.hybrid_sign(
-            b"different message", priv, pq_priv, pq_pub
-        )
-        from yadacoin.core.transaction import InvalidTransactionSignatureException
-
-        try:
-            txn.verify_signature(address)
-            assert False, "expected InvalidTransactionSignatureException"
-        except InvalidTransactionSignatureException:
-            pass
-
-
 def test_identity_and_branch_announcements_commit_pq_key():
     from yadacoin.core.branchannouncement import BranchAnnouncement
     from yadacoin.core.identityannouncement import IdentityAnnouncement
@@ -198,77 +164,6 @@ def test_branch_pq_keys_are_distinct_and_deterministic():
     b = pqcrypto.branch_pq_keypair_from_seed(master, "branch-b")
     assert a1[1] == a2[1]
     assert a1[1] != b[1]
-
-
-def test_require_pq_rejects_legacy_signature():
-    from coincurve import PrivateKey
-
-    from yadacoin.core.transaction import (
-        InvalidTransactionSignatureException,
-        Transaction,
-    )
-
-    priv = "01" * 32
-    pub_hex = PrivateKey.from_hex(priv).public_key.format(compressed=True).hex()
-    txn = Transaction(public_key=pub_hex, inputs=[], outputs=[])
-    txn.hash = "ab" * 32
-    txn.transaction_signature = base64.b64encode(
-        PrivateKey.from_hex(priv).sign(txn.hash.encode("utf-8"))
-    ).decode("utf-8")
-    try:
-        txn.verify_signature("unused", require_pq=True)
-        assert False, "legacy signature must be rejected when PQ is required"
-    except InvalidTransactionSignatureException:
-        pass
-
-
-def test_kel_commitment_lookup_from_inception_batch():
-    from bitcoin.wallet import P2PKHBitcoinAddress
-    from coincurve import PrivateKey
-
-    from yadacoin.core.identityannouncement import IdentityAnnouncement
-    from yadacoin.core.transaction import Transaction
-
-    parent_priv = "01" * 32
-    child_priv = "02" * 32
-    parent_pub = PrivateKey.from_hex(parent_priv).public_key.format(compressed=True)
-    child_pub = PrivateKey.from_hex(child_priv).public_key.format(compressed=True)
-    parent_pkh = str(P2PKHBitcoinAddress.from_pubkey(parent_pub))
-    pq_priv, pq_pub = pqcrypto.pq_keypair_from_material("kel-commitment", "sf")
-    pq_hex = pq_pub.hex()
-
-    inception = Transaction(
-        public_key=parent_pub.hex(),
-        inputs=[],
-        outputs=[],
-        relationship=IdentityAnnouncement(
-            username="example.com",
-            username_signature="c2ln",
-            pq_public_key=pq_hex,
-        ),
-    )
-    inception.public_key_hash = parent_pkh
-    inception.hash = "12" * 32
-    child = Transaction(
-        public_key=child_pub.hex(),
-        inputs=[],
-        outputs=[],
-        inception_public_key_hash=parent_pkh,
-    )
-    child.hash = "34" * 32
-    child.transaction_signature = pqcrypto.hybrid_sign(
-        child.hash.encode("utf-8"), child_priv, pq_priv, pq_pub
-    )
-    import asyncio
-
-    expected = asyncio.run(child.pq_committed_public_key(batch_txns=[inception]))
-    assert expected == pq_pub
-    child.verify_signature(
-        "unused",
-        hash_value=child.hash,
-        require_pq=True,
-        expected_pq_public=expected,
-    )
 
 
 def test_self_committed_kel_key_is_used():
@@ -398,7 +293,9 @@ def test_hybrid_signature_rejected_on_v7():
         prerotated_key_hash="b" * 40,
     )
     txn.transaction_signature = pqcrypto.hybrid_sign(b"x", priv, pq_priv, pq_pub)
-    with pytest.raises(InvalidTransactionException, match="version 8"):
+    with pytest.raises(
+        InvalidTransactionException, match="hybrid signatures are not allowed"
+    ):
         asyncio.run(txn.verify())
 
 

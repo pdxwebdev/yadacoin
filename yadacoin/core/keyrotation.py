@@ -883,7 +883,7 @@ class NodeKeyRotationManager:
         ratchet_txn.transaction_signature = NodeKeyRotationManager._sign(
             prev_key["private_key"].hex(),
             ratchet_txn.hash,
-            pq_keypair=self._main_pq_keypair_for_signing(),
+            pq_keypair=False,
         )
 
         self._auth_counter += 1
@@ -1651,7 +1651,6 @@ class NodeKeyRotationManager:
                 relationship_hash=hashlib.sha256(branch_rel_str.encode("utf-8"))
                 .digest()
                 .hex(),
-                pq_public_key=migration_pq_key,
                 rid="",
                 dh_public_key="",
             )
@@ -1659,11 +1658,7 @@ class NodeKeyRotationManager:
             unconfirmed_txn.transaction_signature = NodeKeyRotationManager._sign(
                 kn["private_key"].hex(),
                 unconfirmed_txn.hash,
-                pq_keypair=(
-                    self._pq_migration_keypair()
-                    if migration_pq_key
-                    else self._main_pq_keypair_for_signing()
-                ),
+                pq_keypair=False,
             )
 
             # Main confirming signed by K_n+1
@@ -1681,7 +1676,6 @@ class NodeKeyRotationManager:
                 prev_public_key_hash=kn_address,
                 relationship="",
                 relationship_hash="",
-                pq_public_key=migration_pq_key,
                 rid="",
                 dh_public_key="",
             )
@@ -1689,11 +1683,7 @@ class NodeKeyRotationManager:
             confirming_txn.transaction_signature = NodeKeyRotationManager._sign(
                 kn1["private_key"].hex(),
                 confirming_txn.hash,
-                pq_keypair=(
-                    self._pq_migration_keypair()
-                    if migration_pq_key
-                    else self._main_pq_keypair_for_signing()
-                ),
+                pq_keypair=False,
             )
 
             # Bookkeeping tags so get_latest / _latest_from_inception_tag can
@@ -1795,7 +1785,7 @@ class NodeKeyRotationManager:
             root_txn.transaction_signature = NodeKeyRotationManager._sign(
                 kp0["private_key"].hex(),
                 root_txn.hash,
-                pq_keypair=self._branch_pq_keypair_for_signing(identity_announcement),
+                pq_keypair=False,
             )
 
             branch_generation = int(
@@ -2373,7 +2363,7 @@ class NodeKeyRotationManager:
         ratchet_txn.transaction_signature = NodeKeyRotationManager._sign(
             prev_key["private_key"].hex(),
             ratchet_txn.hash,
-            pq_keypair=self._branch_pq_keypair_for_signing(identity_announcement),
+            pq_keypair=False,
         )
 
         next_counter = state["counter"] + 1
@@ -2930,7 +2920,7 @@ class NodeKeyRotationManager:
         coinbase_confirming_txn.transaction_signature = NodeKeyRotationManager._sign(
             kn1["private_key"].hex(),
             coinbase_confirming_txn.hash,
-            pq_keypair=self._main_pq_keypair_for_signing(),
+            pq_keypair=False,
         )
         # Template-only sibling of the coinbase.  Not coinbase=True (that would
         # reclassify it as UNCONFIRMED).  select_kel_chains must not discard it.
@@ -3047,17 +3037,12 @@ class NodeKeyRotationManager:
             relationship_hash=identity_rel_hash,
             rid="",
             dh_public_key="",
-            pq_public_key=migration_pq_key,
         )
         txn.hash = await txn.generate_hash()
         txn.transaction_signature = NodeKeyRotationManager._sign(
             k0["private_key"].hex(),
             txn.hash,
-            pq_keypair=(
-                self._pq_migration_keypair()
-                if migration_pq_key
-                else self._main_pq_keypair_for_signing()
-            ),
+            pq_keypair=False,
         )
 
         try:
@@ -3453,9 +3438,7 @@ class NodeKeyRotationManager:
         No redundant DB derivation needed here.
         """
         priv, _pub, _conf_priv, _conf_pub, tpkh = await self.advance_auth_ratchet()
-        return _pub, self._sign(
-            priv, message, pq_keypair=self._main_pq_keypair_for_signing()
-        )
+        return _pub, self._sign(priv, message, pq_keypair=False)
 
 
 # ---------------------------------------------------------------------------

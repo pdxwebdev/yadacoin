@@ -1184,31 +1184,10 @@ class Transaction(object):
                 )
             return
 
-        is_hybrid = _pqc.is_hybrid_signature(self.transaction_signature)
-        if require_pq is None:
-            require_pq = False
-        if require_pq and expected_pq_public is None:
+        if _pqc.is_hybrid_signature(self.transaction_signature):
             raise InvalidTransactionSignatureException(
-                "PQ signature is missing its committed ML-DSA key"
-            )
-        if not is_hybrid and require_pq:
-            raise InvalidTransactionSignatureException(
-                "transaction signature is not post-quantum"
-            )
-        if is_hybrid:
-            try:
-                secp_pub = bytes.fromhex(self.public_key)
-            except Exception:
-                secp_pub = b""
-            if secp_pub and _pqc.verify_hybrid(
-                self.transaction_signature,
-                hash_bytes,
-                secp_pub,
-                expected_pq_public=expected_pq_public,
-            ):
-                return
-            raise InvalidTransactionSignatureException(
-                "transaction signature did not verify"
+                "hybrid signatures are not allowed; v7 transactions must be "
+                "secp256k1 and v8 transactions must be ML-DSA-65"
             )
         try:
             result = verify_signature(
@@ -1295,19 +1274,10 @@ class Transaction(object):
         from yadacoin.core import pqcrypto as _pqc_gate
 
         if _pqc_gate.is_hybrid_signature(self.transaction_signature):
-            if (
-                not self.coinbase
-                and getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION
-            ):
-                raise InvalidTransactionException(
-                    "hybrid signatures are only valid on version 8 transactions"
-                )
-            if (
-                _pq_gate_height < CHAIN.PQ_COMMITMENT_FORK
-            ):  # pragma: no cover - legacy v7
-                raise InvalidTransactionException(
-                    "hybrid signatures are not active at this height"
-                )
+            raise InvalidTransactionException(
+                "hybrid signatures are not allowed; v7 transactions must be "
+                "secp256k1 and v8 transactions must be ML-DSA-65"
+            )
 
         verify_hash = await self.generate_hash()
         try:
@@ -1340,14 +1310,6 @@ class Transaction(object):
             and getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION
         )
         expected_pq_public = None
-        if require_pq:  # pragma: no cover - legacy v7 KEL path
-            expected_pq_public = await self.pq_committed_public_key(
-                batch_txns=batch_txns, block=block, extra_blocks=extra_blocks
-            )
-            if expected_pq_public is None:
-                raise InvalidTransactionSignatureException(
-                    "KEL transaction has no ML-DSA identity commitment"
-                )
 
         if self.rotations or (
             getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION

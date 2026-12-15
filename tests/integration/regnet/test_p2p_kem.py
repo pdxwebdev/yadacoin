@@ -36,7 +36,7 @@ def test_p2p_sessions_use_mlkem_after_fork(regnet):
         modes = {}
         for index in (1, 2, 3, 4):
             log = (cluster.log_dir / f"node{index}.log").read_text(errors="ignore")
-            modes[index] = "X25519+ML-KEM-768" in log
+            modes[index] = "X25519+ML-KEM-768" in log and "auth=ML-DSA-65" in log
         if all(modes.values()):
             break
         time.sleep(1)

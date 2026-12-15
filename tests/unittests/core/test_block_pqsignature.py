@@ -109,7 +109,8 @@ def test_legacy_hybrid_block_signature_before_v8(monkeypatch):
     block.signature = pqcrypto.hybrid_sign(
         b"block-hash", secp_priv, pq_private, pq_public
     )
-    block.verify_signature(None)
+    with pytest.raises(Exception, match="hybrid block signatures are not allowed"):
+        block.verify_signature(None)
 
 
 def test_non_pq_block_signature_at_pq_gate(monkeypatch):
@@ -157,5 +158,5 @@ def test_invalid_legacy_hybrid_block_signature():
     block.signature = pqcrypto.hybrid_sign(
         b"different-message", secp_priv, pq_private, pq_public
     )
-    with pytest.raises(Exception, match="block signature1 is invalid"):
+    with pytest.raises(Exception, match="hybrid block signatures are not allowed"):
         block.verify_signature(None)

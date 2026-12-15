@@ -468,7 +468,7 @@ class PoolPayer(object):
         unconfirmed.transaction_signature = NodeKeyRotationManager._sign(
             signer_priv,
             unconfirmed.hash,
-            pq_keypair=_pqcrypto.node_pq_keypair() or False,
+            pq_keypair=False,
         )
         unconfirmed.template_kel = True
 
@@ -495,7 +495,7 @@ class PoolPayer(object):
         confirming.transaction_signature = NodeKeyRotationManager._sign(
             confirming_priv,
             confirming.hash,
-            pq_keypair=_pqcrypto.node_pq_keypair() or False,
+            pq_keypair=False,
         )
         confirming.template_kel = True
         return unconfirmed, confirming
@@ -539,7 +539,7 @@ class PoolPayer(object):
             coinbase_txn.transaction_signature = NodeKeyRotationManager._sign(
                 signer_priv,
                 coinbase_txn.hash,
-                pq_keypair=_pqcrypto.node_pq_keypair() or False,
+                pq_keypair=False,
             )
         except Exception as exc:
             self.app_log.warning("_bump_coinbase_for_settlement_fees failed: %s", exc)

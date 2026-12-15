@@ -386,10 +386,7 @@ def test_pq_commitment_batch_block_and_db_branches():
     assert asyncio.run(own.pq_committed_public_key()) == public_key
 
 
-def test_verify_signature_hybrid_paths():
-    import asyncio
-    import base64
-
+def test_verify_signature_rejects_hybrid_always():
     from coincurve import PrivateKey
 
     secp_priv = "08" * 32
@@ -401,20 +398,10 @@ def test_verify_signature_hybrid_paths():
     txn = _txn(version=7)
     txn.public_key = secp_public.hex()
     txn.transaction_signature = hybrid
-    txn.verify_signature(None, "ab" * 32, require_pq=False)
-
-    txn.public_key = "zz"
     with pytest.raises(
-        InvalidTransactionSignatureException, match="signature did not verify"
+        InvalidTransactionSignatureException, match="hybrid signatures are not allowed"
     ):
         txn.verify_signature(None, "ab" * 32, require_pq=False)
-
-    txn = _txn(version=7)
-    txn.transaction_signature = base64.b64encode(b"legacy").decode()
-    with pytest.raises(InvalidTransactionSignatureException, match="not post-quantum"):
-        txn.verify_signature(
-            None, "ab" * 32, require_pq=True, expected_pq_public=pq_public
-        )
 
 
 def test_issuer_identity_tag_and_verify_time():

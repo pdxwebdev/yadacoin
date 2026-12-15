@@ -270,7 +270,7 @@ class MiningPool(object):
                 block_candidate.signature = self.config.kel_manager._sign(
                     block_candidate.private_key,
                     block_candidate.hash,
-                    pq_keypair=_pqcrypto.node_pq_keypair() or False,
+                    pq_keypair=False,
                 )
 
             if header != block_candidate.header:
@@ -337,7 +337,7 @@ class MiningPool(object):
                 block_candidate.signature = self.config.kel_manager._sign(
                     block_candidate.private_key,
                     block_candidate.hash,
-                    pq_keypair=_pqcrypto.node_pq_keypair() or False,
+                    pq_keypair=False,
                 )
 
             try:

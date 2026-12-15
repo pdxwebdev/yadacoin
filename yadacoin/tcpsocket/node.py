@@ -4194,7 +4194,9 @@ class NodeRPC(BaseRPC):
                 stream, reason="request_sig: server signature invalid"
             )
         self.config.app_log.info(
-            "  [OK]   Server cross-signature verified  (%s)", peer_username
+            "  [OK]   Server cross-signature verified  (%s, auth=%s)",
+            peer_username,
+            "ML-DSA-65" if _pq_only else "legacy/hybrid",
         )
 
         if server_conf_signed and confirming_public_key:
