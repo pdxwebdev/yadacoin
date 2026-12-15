@@ -291,3 +291,117 @@ def test_unconfirmed_u_c_v8_successor_passes_handshake_signature_checks():
     asyncio.run(
         successor.verify(block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK))
     )
+
+
+def test_advance_auth_ratchet_v8_wrapper():
+    from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+    current = _secp(21)
+    k0 = _secp(1)
+    manager = object.__new__(NodeKeyRotationManager)
+    manager._pq_seed = bytes([0x7D]) * 32
+    manager._second_factor = "sf"
+    manager._auth_counter = 7
+    manager._auth_ratchet_prev_pkh = "prev"
+    manager._k0 = {"private_key": k0[0].secret}
+    manager._pq_kel_index = None
+    manager.config = SimpleNamespace(
+        LatestBlock=SimpleNamespace(
+            block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK)
+        )
+    )
+
+    async def _ready():
+        return (
+            "sf",
+            {
+                "private_key": current[0].secret,
+                "chain_code": bytes([3]) * 32,
+            },
+            current[1],
+            current[2],
+        )
+
+    manager._ensure_ratchet_ready = _ready
+    built = asyncio.run(manager.advance_auth_ratchet_v8())
+    assert built["rotation_index"] == 7
+    assert built["successor"].version == 8
+    assert (
+        built["successor"].prev_public_key_hash == built["confirming"].public_key_hash
+    )
+    assert manager._auth_counter == 10
+    assert manager._pq_kel_index == 7
+
+    manager.config.LatestBlock.block.index = CHAIN.KEL_MULTI_ROTATION_FORK - 1
+    with pytest.raises(RuntimeError, match="activation fork"):
+        asyncio.run(manager.advance_auth_ratchet_v8())
+
+
+def test_advance_peer_auth_ratchet_v8_wrapper():
+    from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+    current = _secp(22)
+    manager = object.__new__(NodeKeyRotationManager)
+    manager._pq_seed = bytes([0x7E]) * 32
+    manager._second_factor = "sf"
+    manager.config = SimpleNamespace(
+        LatestBlock=SimpleNamespace(
+            block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK)
+        )
+    )
+    state = {
+        "ratchet_key": {
+            "private_key": current[0].secret,
+            "chain_code": bytes([4]) * 32,
+        },
+        "ratchet_pub": current[1],
+        "counter": 9,
+        "prev_pkh": "prev",
+        "inception_public_key_hash": "inception",
+        "branch_inception_public_key_hash": "branch-inception",
+    }
+
+    async def _ready(identity, branch_type=""):
+        return state, False
+
+    manager._ensure_peer_branch_ready = _ready
+    built = asyncio.run(manager.advance_peer_auth_ratchet_v8("peer-identity"))
+    assert built["rotation_index"] == 9
+    assert built["successor"].version == 8
+    assert built["state"]["counter"] == 12
+    assert built["pq_keys"][0][2] != manager.pq_kel_keys_at(9)[0][2]
+
+
+def test_v8_ratchet_anchor_fallback_and_peer_height_guard():
+    from yadacoin.core.keyrotation import NodeKeyRotationManager
+
+    current = _secp(23)
+    manager = object.__new__(NodeKeyRotationManager)
+    manager._pq_seed = bytes([0x7F]) * 32
+    manager._second_factor = "sf"
+    manager._auth_counter = 1
+    manager._auth_ratchet_prev_pkh = ""
+    manager._k0 = None
+    manager._pq_kel_index = None
+    manager.config = SimpleNamespace(
+        kel_anchor_address="anchor-address",
+        LatestBlock=SimpleNamespace(
+            block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK)
+        ),
+    )
+
+    async def _ready():
+        return (
+            "sf",
+            {"private_key": current[0].secret, "chain_code": bytes([5]) * 32},
+            current[1],
+            current[2],
+        )
+
+    manager._ensure_ratchet_ready = _ready
+    built = asyncio.run(manager.advance_auth_ratchet_v8())
+    assert built["successor"].inception_public_key_hash == "anchor-address"
+
+    manager.config.LatestBlock.block.index = CHAIN.KEL_MULTI_ROTATION_FORK - 1
+    with pytest.raises(RuntimeError, match="peer ratchet requires the activation fork"):
+        asyncio.run(manager.advance_peer_auth_ratchet_v8("peer"))

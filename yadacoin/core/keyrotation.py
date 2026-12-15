@@ -1187,6 +1187,56 @@ class NodeKeyRotationManager:
             "outputs": outputs or [],
         }
 
+    async def advance_auth_ratchet_v8(self):
+        """Height-gated PQ version of :meth:`advance_auth_ratchet`.
+
+        It consumes the current secp tip, emits the final v7 U/C pair, and
+        returns the fused v8 successor.  The successor is the PQ signer for
+        subsequent handshakes; no earlier PQ rotation is required.
+        """
+        if not self._v8_kel_height_active():
+            raise RuntimeError("v8 auth ratchet requires the activation fork")
+        (
+            second_factor,
+            prev_key,
+            prev_pub_hex,
+            prev_address,
+        ) = await self._ensure_ratchet_ready()
+        next_key = derive_secure_path(
+            prev_key["private_key"], prev_key["chain_code"], second_factor
+        )
+        next_priv_obj = _CoincurvePrivateKey(next_key["private_key"])
+        next_pub_hex = next_priv_obj.public_key.format(compressed=True).hex()
+        next_address = str(
+            P2PKHBitcoinAddress.from_pubkey(
+                next_priv_obj.public_key.format(compressed=True)
+            )
+        )
+        if self._k0:
+            anchor_pub = (
+                _CoincurvePrivateKey(self._k0["private_key"])
+                .public_key.format(compressed=True)
+                .hex()
+            )
+            inception = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(anchor_pub)))
+        else:
+            inception = getattr(self.config, "kel_anchor_address", None) or prev_address
+        rotation_index = int(self._auth_counter)
+        result = await self.build_v8_kel_rotation(
+            secp_private_hex=prev_key["private_key"].hex(),
+            secp_public_hex=prev_pub_hex,
+            secp_address=prev_address,
+            next_secp_private_hex=next_key["private_key"].hex(),
+            next_secp_public_hex=next_pub_hex,
+            next_secp_address=next_address,
+            prev_public_key_hash=self._auth_ratchet_prev_pkh or "",
+            inception_public_key_hash=inception,
+            rotation_index=rotation_index,
+        )
+        self._auth_counter += 3
+        self._pq_kel_index = rotation_index
+        return result
+
     def _branch_pq_keypair(self, peer_username_signature: str):
         """Return the stable, per-peer ML-DSA keypair for this branch.
 
@@ -2422,6 +2472,59 @@ class NodeKeyRotationManager:
             .hex()
         )
         return priv_hex, pub
+
+    async def advance_peer_auth_ratchet_v8(
+        self, identity_announcement: str, branch_type: str = ""
+    ):
+        """Height-gated PQ peer-branch ratchet.
+
+        Returns the U/C transition pair and fused v8 successor for the
+        handshake chain.  Branch PQ keys are derived from the branch-scoped
+        seed and the shared branch counter, so they do not collide with the
+        main KEL or other peers.
+        """
+        if not self._v8_kel_height_active():
+            raise RuntimeError("v8 peer ratchet requires the activation fork")
+        state, _is_new_branch = await self._ensure_peer_branch_ready(
+            identity_announcement, branch_type=branch_type
+        )
+        peer_factor = self.peer_branch_factor(identity_announcement)
+        prev_key = state["ratchet_key"]
+        prev_pub_hex = state["ratchet_pub"]
+        prev_pub = _CoincurvePrivateKey(prev_key["private_key"]).public_key.format(
+            compressed=True
+        )
+        prev_address = str(P2PKHBitcoinAddress.from_pubkey(prev_pub))
+        next_key = derive_secure_path(
+            prev_key["private_key"], prev_key["chain_code"], peer_factor
+        )
+        next_priv_obj = _CoincurvePrivateKey(next_key["private_key"])
+        next_pub_hex = next_priv_obj.public_key.format(compressed=True).hex()
+        next_address = str(
+            P2PKHBitcoinAddress.from_pubkey(
+                next_priv_obj.public_key.format(compressed=True)
+            )
+        )
+        rotation_index = int(state.get("counter") or 0)
+        built = await self.build_v8_kel_rotation(
+            secp_private_hex=prev_key["private_key"].hex(),
+            secp_public_hex=prev_pub_hex,
+            secp_address=prev_address,
+            next_secp_private_hex=next_key["private_key"].hex(),
+            next_secp_public_hex=next_pub_hex,
+            next_secp_address=next_address,
+            prev_public_key_hash=state.get("prev_pkh") or "",
+            inception_public_key_hash=(
+                state.get("inception_public_key_hash")
+                or state.get("branch_inception_public_key_hash")
+                or ""
+            ),
+            rotation_index=rotation_index,
+            branch_peer=identity_announcement,
+        )
+        state["counter"] = rotation_index + 3
+        built["state"] = state
+        return built
 
     async def advance_peer_auth_ratchet(
         self, identity_announcement: str, branch_type: str = ""
