@@ -1095,16 +1095,17 @@ class NodeKeyRotationManager:
         if not self._v8_kel_height_active():
             raise RuntimeError("v8 KEL rotations require the activation fork")
         from yadacoin.core import pqcrypto as _pqc
+        from yadacoin.core.dualrotation import KELRotationElement
         from yadacoin.core.transaction import Output, Transaction
 
         pq_keys = (
-            self.pq_kel_keys_for_branch(branch_peer, rotation_index, 3)
+            self.pq_kel_keys_for_branch(branch_peer, rotation_index, 4)
             if branch_peer
-            else self.pq_kel_keys_at(rotation_index, 3)
+            else self.pq_kel_keys_at(rotation_index, 4)
         )
-        if len(pq_keys) < 3:
+        if len(pq_keys) < 4:
             raise RuntimeError("PQ KEL key derivation is unavailable")
-        p0, p1, p2 = pq_keys
+        p0, p1, p2, p3 = pq_keys
 
         # Final secp pair.  U commits the last secp hop plus PQ(N) as its
         # twice-prerotated value; C is the confirming secp hop that commits
@@ -1144,6 +1145,19 @@ class NodeKeyRotationManager:
             next_secp_private_hex, confirming.hash
         )
 
+        rotations = [
+            KELRotationElement(
+                public_key_hash=p0[2],
+                prerotated_key_hash=p1[2],
+                twice_prerotated_key_hash=p2[2],
+            ),
+            KELRotationElement(
+                public_key_hash=p1[2],
+                prerotated_key_hash=p2[2],
+                twice_prerotated_key_hash=p3[2],
+                public_key=p1[1].hex(),
+            ),
+        ]
         successor = Transaction(
             txn_time=int(time.time()),
             version=CHAIN.MULTI_ROTATION_TXN_VERSION,
@@ -1156,11 +1170,13 @@ class NodeKeyRotationManager:
             inception_public_key_hash=inception_public_key_hash,
             inputs=[],
             outputs=[Output(p1[2], 0.0)],
+            rotations=rotations,
         )
         successor.hash = await successor.generate_hash()
         successor.transaction_signature = _pqc.mldsa_sign(
             successor.hash.encode("utf-8"), p0[0]
         )
+        rotations[1].signature = _pqc.mldsa_sign(successor.hash.encode("utf-8"), p1[0])
         return {
             "scheme": "mldsa65",
             "rotation_index": int(rotation_index),

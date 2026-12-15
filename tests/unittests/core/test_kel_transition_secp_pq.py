@@ -247,3 +247,47 @@ def test_v8_builder_guard_paths():
 
     manager.config.LatestBlock.block.index = "bad"
     assert not manager._v8_kel_height_active()
+
+
+def test_unconfirmed_u_c_v8_successor_passes_handshake_signature_checks():
+    from yadacoin.core.keyrotation import NodeKeyRotationManager
+    from yadacoin.tcpsocket.node import NodeRPC
+
+    k0 = _secp(1)
+    k1 = _secp(2)
+    k2 = _secp(3)
+    k3 = _secp(4)
+    manager = object.__new__(NodeKeyRotationManager)
+    manager._pq_seed = bytes([0x6C]) * 32
+    manager._second_factor = "sf"
+    manager.config = SimpleNamespace(
+        LatestBlock=SimpleNamespace(
+            block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK)
+        )
+    )
+    built = asyncio.run(
+        manager.build_v8_kel_rotation(
+            secp_private_hex=k2[0].to_hex(),
+            secp_public_hex=k2[1],
+            secp_address=k2[2],
+            next_secp_private_hex=k3[0].to_hex(),
+            next_secp_public_hex=k3[1],
+            next_secp_address=k3[2],
+            prev_public_key_hash=k1[2],
+            inception_public_key_hash=k0[2],
+            rotation_index=0,
+        )
+    )
+    unconfirmed = built["transition"]
+    confirming = built["confirming"]
+    successor = built["successor"]
+    assert len(successor.rotations) == 2
+
+    rpc = object.__new__(NodeRPC)
+    assert rpc._verify_announcement_signature(unconfirmed)
+    assert rpc._verify_announcement_signature(confirming)
+    assert rpc._verify_announcement_signature(successor)
+
+    asyncio.run(
+        successor.verify(block=SimpleNamespace(index=CHAIN.KEL_MULTI_ROTATION_FORK))
+    )
