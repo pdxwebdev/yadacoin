@@ -161,9 +161,23 @@ def test_height_aware_v8_kel_builder_and_branch_parallel_keys():
             prev_public_key_hash=k1[2],
             inception_public_key_hash=k0[2],
             rotation_index=5,
+            outputs=[{"to": next_secp[2], "value": 1.5}],
+            relationship="node-announcement",
+            relationship_hash=__import__("hashlib")
+            .sha256(b"node-announcement")
+            .hexdigest(),
         )
     )
     assert built["rotation_index"] == 5
+    assert built["transition"].relationship == "node-announcement"
+    assert (
+        built["transition"].relationship_hash
+        == __import__("hashlib").sha256(b"node-announcement").hexdigest()
+    )
+    assert built["transition"].outputs[0].value == 1.5
+    assert built["transition"].counter == 5
+    assert built["confirming"].counter == 6
+    assert built["successor"].counter == 7
     assert built["transition"].version == 7
     assert built["successor"].version == 8
     assert built["transition"].prerotated_key_hash == next_secp[2]

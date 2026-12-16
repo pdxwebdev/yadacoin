@@ -1084,6 +1084,8 @@ class NodeKeyRotationManager:
         inception_public_key_hash,
         rotation_index,
         outputs=None,
+        relationship="",
+        relationship_hash="",
         branch_peer="",
     ):
         """Build the height-gated secp transition plus its v8 PQ successor.
@@ -1121,7 +1123,13 @@ class NodeKeyRotationManager:
             prev_public_key_hash=prev_public_key_hash,
             inception_public_key_hash=inception_public_key_hash,
             inputs=[],
-            outputs=[Output(next_secp_address, 0.0)],
+            outputs=[
+                Output(item["to"], float(item.get("value", 0.0)))
+                for item in (outputs or [{"to": next_secp_address, "value": 0.0}])
+            ],
+            relationship=relationship,
+            relationship_hash=relationship_hash,
+            counter=int(rotation_index),
         )
         unconfirmed.hash = await unconfirmed.generate_hash()
         unconfirmed.transaction_signature = self._sign(
@@ -1139,6 +1147,7 @@ class NodeKeyRotationManager:
             inception_public_key_hash=inception_public_key_hash,
             inputs=[],
             outputs=[Output(p0[2], 0.0)],
+            counter=int(rotation_index) + 1,
         )
         confirming.hash = await confirming.generate_hash()
         confirming.transaction_signature = self._sign(
@@ -1171,6 +1180,7 @@ class NodeKeyRotationManager:
             inputs=[],
             outputs=[Output(p1[2], 0.0)],
             rotations=rotations,
+            counter=int(rotation_index) + 2,
         )
         successor.hash = await successor.generate_hash()
         successor.transaction_signature = _pqc.mldsa_sign(
