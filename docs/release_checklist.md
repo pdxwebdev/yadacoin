@@ -13,11 +13,15 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] P2P sessions negotiate hybrid X25519 + ML-KEM-768 and legacy sessions are dropped at `ML_KEM_FORK`.
 - [x] `/transaction` rejects PQ before activation and accepts PQ token and fused multi-rotation payloads after activation.
 - [x] KEL one-way secp-to-PQ upgrade; PQ inception allowed.
+- [x] Derived-child key rotation returns a fused v8 PQ successor after activation,
+  with PQ continuation material and browser credential storage.
+- [x] Node announcements advance the PQ KEL successor, sign with ML-DSA, and
+  broadcast the transition package.
 - [x] Tokens are permits-only with one-time nonces, expiry, ML-DSA owner proof,
   issuer/minter pause, recipient KEL inception, caps, and takedown exemption.
 - [x] `yadacoin.core` unit coverage: **100.00%**.
-- [x] Full unit suite: **3,568 passed**.
-- [x] In-process integration scenarios: **29 passed, 4 skipped**.
+- [x] Full unit suite: **3,589 passed**.
+- [x] In-process integration scenarios: **29 passed**.
 - [x] Live regnet `h-1 / h / h+1` rehearsal: v7 coinbase at `h-1`, PQ block key
   and v8 coinbase at `h` and `h+1`: **1 passed**.
 - [x] Four-node v8 regnet convergence soak over 30 blocks (TCP propagation).
