@@ -338,13 +338,13 @@ def test_advance_auth_ratchet_v8_wrapper():
 
     manager._ensure_ratchet_ready = _ready
     built = asyncio.run(manager.advance_auth_ratchet_v8())
-    assert built["rotation_index"] == 7
+    assert built["rotation_index"] == 8
     assert built["successor"].version == 8
     assert (
         built["successor"].prev_public_key_hash == built["confirming"].public_key_hash
     )
     assert manager._auth_counter == 10
-    assert manager._pq_kel_index == 7
+    assert manager._pq_kel_index == 8
 
     manager.config.LatestBlock.block.index = CHAIN.KEL_MULTI_ROTATION_FORK - 1
     with pytest.raises(RuntimeError, match="activation fork"):

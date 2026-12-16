@@ -64,8 +64,6 @@ def test_node_announcement_v8_from_ui(regnet, monkeypatch):
         ) as response_info:
             page.click(".btn-submit")
         body = response_info.value.json()
-        if body.get("status") != "success":
-            pytest.skip(f"announcement blocked by node KEL state: {body}")
         assert body.get("status") == "success", body
         txid = body.get("transaction_signature")
         assert txid

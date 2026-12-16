@@ -43,6 +43,32 @@ BROWSER_TESTS = [
         "tags": ["scroller", "fork", "mobile", "playwright"],
     },
     {
+        "id": "browser-node-announce-v8",
+        "title": "Node announce: unlock and v8 broadcast",
+        "description": (
+            "Unlock the node announcement page with the node key and submit "
+            "a v8 announcement from the real form."
+        ),
+        "nodeid": (
+            "tests/integration/regnet/test_node_announce_browser.py::"
+            "test_node_announcement_v8_from_ui"
+        ),
+        "tags": ["nodeapi", "v8", "mobile", "playwright"],
+    },
+    {
+        "id": "browser-derived-child-pq",
+        "title": "Keyrotation: PQ derived child",
+        "description": (
+            "Upgrade the node KEL, authorize the next PQ signer, and verify "
+            "the derived-child response and staged v8 rotation."
+        ),
+        "nodeid": (
+            "tests/integration/regnet/test_derived_child_browser.py::"
+            "test_derived_child_pq_contract_from_browser"
+        ),
+        "tags": ["keyrotation", "v8", "mobile", "playwright"],
+    },
+    {
         "id": "browser-explorer-fork-block",
         "title": "Explorer: render the fork block on mobile",
         "description": (

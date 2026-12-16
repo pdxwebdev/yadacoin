@@ -1215,11 +1215,21 @@ class NodeKeyRotationManager:
         next_key = derive_secure_path(
             prev_key["private_key"], prev_key["chain_code"], second_factor
         )
+        two_ahead = derive_secure_path(
+            next_key["private_key"], next_key["chain_code"], second_factor
+        )
         next_priv_obj = _CoincurvePrivateKey(next_key["private_key"])
         next_pub_hex = next_priv_obj.public_key.format(compressed=True).hex()
         next_address = str(
             P2PKHBitcoinAddress.from_pubkey(
                 next_priv_obj.public_key.format(compressed=True)
+            )
+        )
+        two_ahead_priv_obj = _CoincurvePrivateKey(two_ahead["private_key"])
+        two_ahead_pub_hex = two_ahead_priv_obj.public_key.format(compressed=True).hex()
+        two_ahead_address = str(
+            P2PKHBitcoinAddress.from_pubkey(
+                two_ahead_priv_obj.public_key.format(compressed=True)
             )
         )
         if self._k0:
@@ -1231,15 +1241,15 @@ class NodeKeyRotationManager:
             inception = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(anchor_pub)))
         else:
             inception = getattr(self.config, "kel_anchor_address", None) or prev_address
-        rotation_index = int(self._auth_counter)
+        rotation_index = int(self._auth_counter) + 1
         result = await self.build_v8_kel_rotation(
-            secp_private_hex=prev_key["private_key"].hex(),
-            secp_public_hex=prev_pub_hex,
-            secp_address=prev_address,
-            next_secp_private_hex=next_key["private_key"].hex(),
-            next_secp_public_hex=next_pub_hex,
-            next_secp_address=next_address,
-            prev_public_key_hash=self._auth_ratchet_prev_pkh or "",
+            secp_private_hex=next_key["private_key"].hex(),
+            secp_public_hex=next_pub_hex,
+            secp_address=next_address,
+            next_secp_private_hex=two_ahead["private_key"].hex(),
+            next_secp_public_hex=two_ahead_pub_hex,
+            next_secp_address=two_ahead_address,
+            prev_public_key_hash=prev_address,
             inception_public_key_hash=inception,
             rotation_index=rotation_index,
         )
