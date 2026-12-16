@@ -82,3 +82,33 @@ def test_all_fork_constants_are_listed():
         "ML_KEM_FORK",
     ):
         assert expected in names
+
+
+def test_regnet_config_override_loads(monkeypatch):
+    original = CHAIN.DYNAMIC_NODES_COLLATERAL_AMOUNT
+    monkeypatch.setenv(
+        "YADA_REGNET_CONFIG_OVERRIDES",
+        '{"DYNAMIC_NODES_COLLATERAL_AMOUNT": 0.5}',
+    )
+    try:
+        applied = CHAIN.load_env_regnet_config_overrides("regnet")
+        assert applied == {"DYNAMIC_NODES_COLLATERAL_AMOUNT": 0.5}
+        assert CHAIN.DYNAMIC_NODES_COLLATERAL_AMOUNT == 0.5
+        assert CHAIN.load_env_regnet_config_overrides("mainnet") == {}
+    finally:
+        CHAIN.DYNAMIC_NODES_COLLATERAL_AMOUNT = original
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"NOT_ALLOWED": 1}',
+        '{"DYNAMIC_NODES_COLLATERAL_AMOUNT": true}',
+        '{"DYNAMIC_NODES_COLLATERAL_AMOUNT": "1"}',
+        '{"DYNAMIC_NODES_COLLATERAL_AMOUNT": -1}',
+    ],
+)
+def test_regnet_config_override_rejects_invalid(monkeypatch, payload):
+    monkeypatch.setenv("YADA_REGNET_CONFIG_OVERRIDES", payload)
+    with pytest.raises(ValueError):
+        CHAIN.load_env_regnet_config_overrides("regnet")

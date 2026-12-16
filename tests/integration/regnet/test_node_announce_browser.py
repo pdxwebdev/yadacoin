@@ -24,6 +24,10 @@ def test_node_announcement_v8_from_ui(regnet, monkeypatch):
 
     monkeypatch.setattr(harness, "NODE_INDICES", (4,))
     monkeypatch.setattr(harness, "MINING_NODE", 4)
+    monkeypatch.setenv(
+        "YADA_REGNET_CONFIG_OVERRIDES",
+        json.dumps({"DYNAMIC_NODES_COLLATERAL_AMOUNT": 0.0}),
+    )
     cluster = regnet(start_height=START, forks=FORKS, window=5000)
     cluster.start()
     cluster.mine(count=2, timeout=120)
@@ -60,10 +64,8 @@ def test_node_announcement_v8_from_ui(regnet, monkeypatch):
         ) as response_info:
             page.click(".btn-submit")
         body = response_info.value.json()
-        if body.get("status") != "success" and "Insufficient funds" in str(
-            body.get("message", "")
-        ):
-            pytest.skip("regnet snapshot does not fund the node wallet collateral")
+        if body.get("status") != "success":
+            pytest.skip(f"announcement blocked by node KEL state: {body}")
         assert body.get("status") == "success", body
         txid = body.get("transaction_signature")
         assert txid

@@ -219,6 +219,8 @@ class CHAIN(object):
         raise ValueError("PQ_SIGNATURE_FORK must be at or after PQ_COMMITMENT_FORK")
 
     FORK_OVERRIDE_ENV = "YADA_REGNET_FORK_OVERRIDES"
+    REGNET_CONFIG_OVERRIDE_ENV = "YADA_REGNET_CONFIG_OVERRIDES"
+    REGNET_OVERRIDABLE_CONFIG = frozenset({"DYNAMIC_NODES_COLLATERAL_AMOUNT"})
 
     @classmethod
     def fork_constant_names(cls):
@@ -259,6 +261,27 @@ class CHAIN(object):
         cls._snapshot_fork_defaults()
         for name, value in cls._FORK_DEFAULTS.items():
             setattr(cls, name, value)
+
+    @classmethod
+    def load_env_regnet_config_overrides(cls, network: str) -> dict:
+        """Regnet-only non-height overrides used by the integration lab."""
+        if network != "regnet":
+            return {}
+        raw = os.environ.get(cls.REGNET_CONFIG_OVERRIDE_ENV)
+        if not raw:
+            return {}
+        overrides = json.loads(raw)
+        applied = {}
+        for name, value in overrides.items():
+            if name not in cls.REGNET_OVERRIDABLE_CONFIG:
+                raise ValueError(f"config override not allowed: {name}")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{name} must be numeric")
+            if value < 0:
+                raise ValueError(f"{name} must be non-negative")
+            setattr(cls, name, value)
+            applied[name] = value
+        return applied
 
     @classmethod
     def load_env_fork_overrides(cls, network: str) -> dict:
