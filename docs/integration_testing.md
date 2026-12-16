@@ -227,7 +227,8 @@ and rotation, and v8 propagation to a peer. The password page is served from a
 separate local origin so the node treats it as a normal site branch rather than
 its own operator vault. `test_scroller_browser.py` serves the real scroller demo
 and asserts its "Pay from this node" flow calls the node `/send-transaction`
-route after the fork height is exposed.
+route after the fork height is exposed. `test_explorer_browser.py` opens the
+first v8 block in the explorer at mobile dimensions.
 
 ### Lab browser provider
 

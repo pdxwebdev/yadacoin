@@ -43,6 +43,19 @@ BROWSER_TESTS = [
         "tags": ["scroller", "fork", "mobile", "playwright"],
     },
     {
+        "id": "browser-explorer-fork-block",
+        "title": "Explorer: render the fork block on mobile",
+        "description": (
+            "Load the chain explorer at the activation height and open the "
+            "first v8 block detail."
+        ),
+        "nodeid": (
+            "tests/integration/regnet/test_explorer_browser.py::"
+            "test_explorer_renders_fork_block"
+        ),
+        "tags": ["explorer", "v8", "mobile", "playwright"],
+    },
+    {
         "id": "browser-multi-node-propagation",
         "title": "Password: v8 propagation to a peer",
         "description": (
