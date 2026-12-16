@@ -6168,6 +6168,14 @@ class TestKeyEventLogCoverage100(AsyncTestCase):
         with self.assertRaises(ValueError):
             await KeyEventLog.get_inception()
 
+    async def test_get_inception_without_mongo_returns_none(self):
+        from unittest.mock import patch
+
+        from yadacoin.core.keyeventlog import KeyEventLog
+
+        with patch.object(Config(), "mongo", None):
+            self.assertIsNone(await KeyEventLog.get_inception(public_key=_VALID_PUBKEY))
+
     async def test_get_inception_fast_path_success(self):
         from yadacoin.core.keyeventlog import KeyEventLog
 

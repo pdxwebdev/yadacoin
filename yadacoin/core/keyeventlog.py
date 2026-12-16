@@ -3579,6 +3579,8 @@ class KeyEventLog:
         config = Config()
         if not public_key and not address:
             raise ValueError("Either public_key or address must be provided")
+        if getattr(config, "mongo", None) is None:
+            return None
         if not address:
             address = public_key_address(public_key)
 
