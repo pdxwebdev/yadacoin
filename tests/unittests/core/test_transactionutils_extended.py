@@ -186,6 +186,247 @@ class TestTUSend(TUTestCase):
         # Should return the transaction dict
         self.assertIn("id", result)
 
+    async def test_send_routes_to_v8_after_fork(self):
+        from types import SimpleNamespace
+
+        self.config.kel_manager = MagicMock()
+        self.config.kel_manager._k0 = {"private_key": b"k0"}
+        self.config.LatestBlock = SimpleNamespace(block=SimpleNamespace(index=627000))
+        with patch.object(
+            TU, "_send_with_kel_v8", new=AsyncMock(return_value={"v8": True})
+        ) as v8_send:
+            result = await TU.send(self.config, to="addr", value=1.0)
+        self.assertEqual(result, {"v8": True})
+        v8_send.assert_awaited_once()
+
+    async def test_send_v8_pq_spend_after_fork(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.pqkeychain import pq_kel_key
+        from yadacoin.core.pqv8 import verify_pq_v8_transaction
+        from yadacoin.core.transaction import Output, Transaction
+
+        seed = b"v8-operator-spend-seed-0000000000"
+        second_factor = "sf"
+        signer = [pq_kel_key(seed, second_factor, index) for index in range(4)]
+        tip = SimpleNamespace(
+            version=8,
+            public_key_hash=signer[0][2],
+            prerotated_key_hash=signer[1][2],
+            twice_prerotated_key_hash=signer[2][2],
+            counter=2,
+            inception_public_key_hash=signer[0][2],
+        )
+        parent = Transaction(
+            txn_time=1,
+            version=8,
+            public_key=signer[1][1].hex(),
+            public_key_hash=signer[1][2],
+            inputs=[],
+            outputs=[Output(to=signer[1][2], value=5.0)],
+            pq_public_key=signer[1][1].hex(),
+        )
+        parent.transaction_signature = "parent-v8"
+        self.config.kel_manager = SimpleNamespace(
+            _pq_seed=seed, _second_factor=second_factor
+        )
+        self.config.LatestBlock = SimpleNamespace(block=SimpleNamespace(index=627000))
+        self.config.BU = SimpleNamespace(
+            get_unspent_outputs=AsyncMock(
+                return_value={"unspent_utxos": [{"id": "parent-v8"}]}
+            ),
+            get_transaction_by_id=AsyncMock(return_value=parent),
+        )
+        with patch.object(
+            TU,
+            "_resolve_kel_spend_tip",
+            new=AsyncMock(return_value=(tip, None, None)),
+        ):
+            with patch(
+                "yadacoin.core.keyeventlog.KeyEventLog.get_kel_addresses",
+                new=AsyncMock(return_value={signer[0][2], signer[1][2]}),
+            ):
+                with patch.object(
+                    TU, "_broadcast_mempool", new=AsyncMock()
+                ) as broadcast:
+                    with patch.object(Transaction, "verify", new=AsyncMock()):
+                        result = await TU._send_with_kel_v8(
+                            self.config,
+                            to="recipient",
+                            value=4.0,
+                            outputs=None,
+                            dry_run=False,
+                        )
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["version"], 8)
+        txn = Transaction.from_dict(result)
+        await verify_pq_v8_transaction(txn)
+        self.assertEqual(txn.outputs[0].to, signer[2][2])
+        self.assertEqual(txn.outputs[0].value, 1.0)
+        self.assertEqual(txn.outputs[1].to, "recipient")
+        broadcast.assert_awaited_once()
+
+    def _v8_send_fixture(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.pqkeychain import pq_kel_key
+
+        seed = b"v8-operator-spend-seed-0000000000"
+        signer = [pq_kel_key(seed, "sf", index) for index in range(4)]
+        tip = SimpleNamespace(
+            version=8,
+            public_key_hash=signer[0][2],
+            prerotated_key_hash=signer[1][2],
+            twice_prerotated_key_hash=signer[2][2],
+            counter=2,
+            inception_public_key_hash=signer[0][2],
+        )
+        self.config.LatestBlock = SimpleNamespace(block=SimpleNamespace(index=627000))
+        self.config.kel_manager = SimpleNamespace(_pq_seed=seed, _second_factor="sf")
+        return seed, signer, tip
+
+    async def test_send_v8_pq_spend_guard_paths(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.transaction import NotEnoughMoneyException
+
+        seed, signer, tip = self._v8_send_fixture()
+        self.config.BU = SimpleNamespace()
+
+        with self.assertRaises(ValueError):
+            await TU._send_with_kel_v8(self.config, to="r", value=0)
+
+        with patch.object(
+            TU, "_resolve_kel_spend_tip", new=AsyncMock(return_value=(None, None, None))
+        ):
+            with self.assertRaises(RuntimeError):
+                await TU._send_with_kel_v8(self.config, to="r", value=1)
+
+        with patch.object(
+            TU,
+            "_resolve_kel_spend_tip",
+            new=AsyncMock(return_value=(SimpleNamespace(version=7), None, None)),
+        ):
+            with patch.object(
+                TU, "_send_with_kel", new=AsyncMock(return_value={"v7": True})
+            ):
+                self.assertEqual(
+                    await TU._send_with_kel_v8(self.config, to="r", value=1),
+                    {"v7": True},
+                )
+
+        bad_tips = [
+            SimpleNamespace(
+                version=8,
+                public_key_hash=tip.public_key_hash,
+                prerotated_key_hash=tip.prerotated_key_hash,
+                counter=None,
+            ),
+            SimpleNamespace(
+                version=8,
+                public_key_hash="",
+                prerotated_key_hash=tip.prerotated_key_hash,
+                counter=2,
+            ),
+            SimpleNamespace(
+                version=8,
+                public_key_hash=tip.public_key_hash,
+                prerotated_key_hash=signer[2][2],
+                counter=2,
+            ),
+        ]
+        for bad_tip in bad_tips:
+            with patch.object(
+                TU,
+                "_resolve_kel_spend_tip",
+                new=AsyncMock(return_value=(bad_tip, None, None)),
+            ):
+                with self.assertRaises(RuntimeError):
+                    await TU._send_with_kel_v8(self.config, to="r", value=1)
+
+        self.config.kel_manager = SimpleNamespace(_second_factor="sf")
+        with patch.object(
+            TU, "_resolve_kel_spend_tip", new=AsyncMock(return_value=(tip, None, None))
+        ):
+            with self.assertRaises(RuntimeError):
+                await TU._send_with_kel_v8(self.config, to="r", value=1)
+
+        self.config.kel_manager = SimpleNamespace(_pq_seed=seed, _second_factor="sf")
+        self.config.BU = SimpleNamespace(
+            get_unspent_outputs=AsyncMock(return_value={"unspent_utxos": []}),
+            get_transaction_by_id=AsyncMock(return_value=None),
+        )
+        with patch.object(
+            TU, "_resolve_kel_spend_tip", new=AsyncMock(return_value=(tip, None, None))
+        ):
+            with self.assertRaises(NotEnoughMoneyException):
+                await TU._send_with_kel_v8(self.config, to="r", value=1)
+
+    async def test_send_v8_pq_spend_input_skip_paths(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.transaction import Output, Transaction
+
+        _seed, signer, tip = self._v8_send_fixture()
+
+        def parent(value, to):
+            txn = Transaction(
+                txn_time=1,
+                version=8,
+                public_key=signer[1][1].hex(),
+                public_key_hash=signer[1][2],
+                inputs=[],
+                outputs=[Output(to=to, value=value)],
+                pq_public_key=signer[1][1].hex(),
+            )
+            txn.transaction_signature = "p"
+            return txn
+
+        cases = [
+            ([{"foo": "bar"}], None),
+            ([{"id": "p"}], None),
+            ([{"id": "p"}], parent(0.0, signer[1][2])),
+            ([{"id": "p"}], parent(1.0, "not-in-kel")),
+            ([{"id": "p"}], parent(1.0, signer[1][2])),
+        ]
+        for unspent, parent_txn in cases:
+            self.config.BU = SimpleNamespace(
+                get_unspent_outputs=AsyncMock(return_value={"unspent_utxos": unspent}),
+                get_transaction_by_id=AsyncMock(return_value=parent_txn),
+            )
+            with patch.object(
+                TU,
+                "_resolve_kel_spend_tip",
+                new=AsyncMock(return_value=(tip, None, None)),
+            ):
+                with patch(
+                    "yadacoin.core.keyeventlog.KeyEventLog.get_kel_addresses",
+                    new=AsyncMock(return_value=set()),
+                ):
+                    with self.assertRaises(Exception):
+                        await TU._send_with_kel_v8(
+                            self.config, to="r", value=4.0, inputs=unspent
+                        )
+
+        from yadacoin.core.chain import CHAIN
+
+        self.config.BU = SimpleNamespace(
+            get_unspent_outputs=AsyncMock(
+                return_value={"unspent_utxos": [{"id": "p"}]}
+            ),
+            get_transaction_by_id=AsyncMock(return_value=parent(5.0, signer[1][2])),
+        )
+        with patch.object(
+            TU, "_resolve_kel_spend_tip", new=AsyncMock(return_value=(tip, None, None))
+        ):
+            with patch(
+                "yadacoin.core.keyeventlog.KeyEventLog.get_kel_addresses",
+                new=AsyncMock(return_value={signer[1][2]}),
+            ):
+                with patch.object(CHAIN, "MAX_INPUTS", 0):
+                    with self.assertRaises(Exception):
+                        await TU._send_with_kel_v8(self.config, to="r", value=1.0)
+
     async def test_send_with_explicit_outputs(self):
         """When outputs list is provided, they override the default to/value."""
         from yadacoin.core.transaction import NotEnoughMoneyException, Transaction

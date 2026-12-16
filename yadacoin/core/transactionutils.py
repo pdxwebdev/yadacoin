@@ -263,6 +263,16 @@ class TU(object):  # Transaction Utilities
 
         if cls._node_has_active_kel(config):
             try:
+                if config.LatestBlock.block.index >= CHAIN.KEL_MULTI_ROTATION_FORK:
+                    return await cls._send_with_kel_v8(
+                        config,
+                        to=to,
+                        value=value,
+                        inputs=inputs,
+                        dry_run=dry_run,
+                        exact_match=exact_match,
+                        outputs=outputs,
+                    )
                 return await cls._send_with_kel(
                     config,
                     to=to,
@@ -368,6 +378,155 @@ class TU(object):  # Transaction Utilities
         if not dry_run:
             await cls._broadcast_mempool(config, transaction)
         return transaction.to_dict()
+
+    @classmethod
+    async def _send_with_kel_v8(
+        cls,
+        config,
+        to,
+        value,
+        inputs=None,
+        dry_run=False,
+        exact_match=False,
+        outputs=None,
+    ):
+        """Post-fork operator spend from an already-upgraded v8/PQ KEL tip.
+
+        The tip must already be a v8 entry.  The spend itself is a fused v8
+        KEL transaction signed by the tip's prerotated ML-DSA key, so it also
+        advances the PQ chain by two rotations.  Pre-fork or not-yet-upgraded
+        tips fall back to the legacy U/C pair.
+        """
+        import time as _time
+
+        from yadacoin.core.keyeventlog import KeyEventLog
+        from yadacoin.core.pqkeychain import pq_kel_key
+        from yadacoin.core.pqv8 import build_pq_multi_rotation_txn
+        from yadacoin.core.transaction import (
+            Input,
+            NotEnoughMoneyException,
+            TooManyInputsException,
+        )
+
+        fee = 0.0
+        if not outputs:
+            outputs = [{"to": to, "value": float(value)}]
+        payment_total = sum(float(o.get("value") or 0) for o in outputs) + float(fee)
+        if payment_total <= 0:
+            raise ValueError("payment value must be positive")
+
+        kel_manager = config.kel_manager
+        latest, _tip_key, _tip_pub = await cls._resolve_kel_spend_tip(
+            config, kel_manager
+        )
+        if latest is None:
+            raise RuntimeError("no KEL tip found — cannot build operator spend")
+        if getattr(latest, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION:
+            return await cls._send_with_kel(
+                config,
+                to=to,
+                value=value,
+                inputs=inputs,
+                dry_run=dry_run,
+                exact_match=exact_match,
+                outputs=outputs,
+            )
+
+        tip_counter = getattr(latest, "counter", None)
+        if tip_counter is None:
+            raise RuntimeError("v8 KEL tip has no rotation counter")
+        tip_pkh = getattr(latest, "public_key_hash", "") or ""
+        tip_pre = getattr(latest, "prerotated_key_hash", "") or ""
+        if not tip_pkh or not tip_pre:
+            raise RuntimeError("v8 KEL tip missing address commitments")
+
+        second_factor = getattr(kel_manager, "_second_factor", None) or ""
+        seed = getattr(kel_manager, "_pq_seed", None)
+        if not second_factor or not seed:
+            raise RuntimeError("PQ KEL seed material is unavailable")
+        start_index = int(tip_counter) - 1
+        expected_pre = pq_kel_key(seed, second_factor, start_index)[2]
+        if expected_pre != tip_pre:
+            raise RuntimeError(
+                f"derived PQ signer {expected_pre} != tip.prerotated_key_hash "
+                f"{tip_pre} (SECOND_FACTOR or PQ chain out of sync)"
+            )
+
+        kel_addresses = await KeyEventLog.get_kel_addresses(
+            address=tip_pkh, onchain_only=True
+        )
+        if not kel_addresses:
+            kel_addresses = frozenset({tip_pkh, tip_pre})
+
+        utxo_result = await config.BU.get_unspent_outputs(
+            tip_pkh,
+            amount_needed=payment_total,
+            min_value=0,
+            max_utxos=CHAIN.MAX_INPUTS,
+        )
+        unspent = list(utxo_result.get("unspent_utxos") or [])
+        if inputs:
+            unspent = inputs
+        if not unspent:
+            raise NotEnoughMoneyException("not enough money")
+
+        input_objs = []
+        input_sum = 0.0
+        for u in unspent:
+            uid = u.get("id") or u.get("transaction_signature")
+            if not uid:
+                continue
+            parent = await config.BU.get_transaction_by_id(uid, instance=True)
+            if parent is None:
+                continue
+            credited = 0.0
+            for out in parent.outputs or []:
+                if float(out.value) <= 0:
+                    continue
+                if str(out.to) in kel_addresses:
+                    credited += float(out.value)
+            if credited <= 0:
+                continue
+            inp = Input(signature=uid)
+            inp.input_txn = parent
+            input_sum += credited
+            input_objs.append(inp)
+            if input_sum >= payment_total:
+                break
+        if input_sum < payment_total:
+            raise NotEnoughMoneyException("not enough money")
+        if len(input_objs) > CHAIN.MAX_INPUTS:
+            raise TooManyInputsException(
+                f"too many inputs: {len(input_objs)} > {CHAIN.MAX_INPUTS}"
+            )
+
+        txn = await build_pq_multi_rotation_txn(
+            tip=latest,
+            seed_material=seed,
+            second_factor=second_factor,
+            outputs=outputs,
+            inputs=input_objs,
+            rotations=CHAIN.MAX_ROTATIONS_PER_TXN,
+            fee=float(fee),
+            txn_time=int(_time.time()),
+            start_index=start_index,
+        )
+
+        await txn.verify(
+            check_max_inputs=config.LatestBlock.block.index
+            > CHAIN.CHECK_MAX_INPUTS_FORK,
+            check_masternode_fee=config.LatestBlock.block.index
+            >= CHAIN.CHECK_MASTERNODE_FEE_FORK,
+            check_kel=config.LatestBlock.block.index >= CHAIN.CHECK_KEL_FORK,
+            check_input_spent=True,
+            check_multi_rotation=True,
+            mempool=True,
+        )
+        if not dry_run:
+            await cls._broadcast_mempool(config, txn)
+        result = txn.to_dict()
+        result["status"] = "ok"
+        return result
 
     @classmethod
     async def _send_with_kel(

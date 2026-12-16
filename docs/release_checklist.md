@@ -17,10 +17,12 @@ Status as of the `feat/quadruple-implementation` branch.
   with PQ continuation material and browser credential storage.
 - [x] Node announcements advance the PQ KEL successor, sign with ML-DSA, and
   broadcast the transition package.
+- [x] Operator/scroller node spends route to a fused v8 PQ KEL transaction at
+  the activation fork and keep the legacy U/C path before it.
 - [x] Tokens are permits-only with one-time nonces, expiry, ML-DSA owner proof,
   issuer/minter pause, recipient KEL inception, caps, and takedown exemption.
 - [x] `yadacoin.core` unit coverage: **100.00%**.
-- [x] Full unit suite: **3,590 passed**.
+- [x] Full unit suite: **3,594 passed**.
 - [x] In-process integration scenarios: **29 passed**.
 - [x] Live regnet `h-1 / h / h+1` rehearsal: v7 coinbase at `h-1`, PQ block key
   and v8 coinbase at `h` and `h+1`: **1 passed**.

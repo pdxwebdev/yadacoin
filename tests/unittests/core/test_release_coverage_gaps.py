@@ -284,9 +284,12 @@ class TestTUSendKelPaths(AsyncTestCase):
             TooManyInputsException,
         )
 
+        from types import SimpleNamespace
+
         mgr = MagicMock()
         mgr._k0 = {"private_key": _PRIV}
         self.config.kel_manager = mgr
+        self.config.LatestBlock = SimpleNamespace(block=SimpleNamespace(index=0))
 
         with patch.object(
             TU,
