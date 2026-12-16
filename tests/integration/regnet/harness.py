@@ -17,6 +17,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from http.cookiejar import CookieJar
 from pathlib import Path
 
 from bip32utils import BIP32Key
@@ -400,6 +401,23 @@ class RegnetCluster:
 
     # ---- mining and HTTP ---------------------------------------------------
 
+    def wallet_opener(self, index: int):
+        """Return an opener with an operator session cookie for ``index``."""
+        node = self.nodes[index]
+        jar = CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        body = json.dumps(
+            {"key_or_wif": node.data.get("private_key") or node.data.get("wif")}
+        ).encode()
+        request = urllib.request.Request(
+            f"{node.url}/unlock",
+            data=body,
+            headers={"Content-Type": "application/json"},
+        )
+        with opener.open(request, timeout=30) as response:
+            response.read()
+        return opener
+
     def mine(
         self, count: int = 1, index: int = MINING_NODE, timeout: float = 180.0
     ) -> list:
@@ -408,17 +426,32 @@ class RegnetCluster:
         mined = []
         for _ in range(count):
             before = self.tip(index)[0]
-            key = node.kel_tip_private_key(self.db(index))
-            url = f"{node.url}/mine-block?private_key={key.hex()}"
+            try:
+                key = node.kel_tip_private_key(self.db(index))
+                url = f"{node.url}/mine-block?private_key={key.hex()}"
+                opener = None
+            except RuntimeError:
+                key = None
+                opener = self.wallet_opener(index)
+                url = f"{node.url}/mine-block"
             deadline = time.time() + timeout
             while True:
-                body = self._get_json(url, timeout=timeout)
+                if opener is None:
+                    body = self._get_json(url, timeout=timeout)
+                else:
+                    with opener.open(url, timeout=timeout) as response:
+                        body = json.loads(response.read())
                 if body.get("status"):
                     break
                 message = str(body.get("message", "") or body.get("error", ""))
                 if "not authorized" in message and time.time() < deadline:
-                    key = node.kel_tip_private_key(self.db(index))
-                    url = f"{node.url}/mine-block?private_key={key.hex()}"
+                    try:
+                        key = node.kel_tip_private_key(self.db(index))
+                        url = f"{node.url}/mine-block?private_key={key.hex()}"
+                        opener = None
+                    except RuntimeError:
+                        opener = self.wallet_opener(index)
+                        url = f"{node.url}/mine-block"
                     time.sleep(1)
                     continue
                 if (

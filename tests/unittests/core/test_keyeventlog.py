@@ -7023,6 +7023,18 @@ class TestClassifyKeyEventFlag(unittest.TestCase):
         self.assertFalse(looks_like_confirming_key_event(t))
         self.assertEqual(classify_key_event_flag(t), KeyEventFlag.UNCONFIRMED)
 
+    def test_fused_rotations_confirming(self):
+        from yadacoin.core.keyeventlog import (
+            KeyEventFlag,
+            classify_key_event_flag,
+            looks_like_confirming_key_event,
+        )
+
+        t = self._txn(relationship="node announcement")
+        t.rotations = [object(), object()]
+        self.assertTrue(looks_like_confirming_key_event(t))
+        self.assertEqual(classify_key_event_flag(t), KeyEventFlag.CONFIRMING)
+
     def test_relationship_unconfirmed(self):
         from yadacoin.core.keyeventlog import (
             KeyEventFlag,

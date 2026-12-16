@@ -80,5 +80,26 @@ def test_node_announcement_v8_from_ui(regnet, monkeypatch):
             raise AssertionError("announcement not found in mempool")
         assert doc["version"] == 8, doc
         assert doc["public_key_hash"].startswith("yada1"), doc
+
+        cluster.mine(count=2, timeout=120)
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            for block in cluster.db(4)["blocks"].find({"index": {"$gte": V8}}):
+                for txn in block.get("transactions", []):
+                    if not isinstance(txn, dict):
+                        continue
+                    if txid in {
+                        txn.get("id"),
+                        txn.get("transaction_signature"),
+                    }:
+                        deadline = 0
+                        break
+                if deadline == 0:
+                    break
+            if deadline == 0:
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError("announcement was not mined")
         assert not errors, errors
         browser.close()

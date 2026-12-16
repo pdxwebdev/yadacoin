@@ -4,6 +4,15 @@ import importlib.util
 
 BROWSER_TESTS = [
     {
+        "id": "browser-lab-smoke",
+        "title": "Lab: Playwright smoke",
+        "description": "Launch Chromium and render a local page; validates the lab browser provider.",
+        "nodeid": (
+            "tests/integration/regnet/test_browser_smoke.py::test_playwright_smoke"
+        ),
+        "tags": ["lab", "smoke", "playwright"],
+    },
+    {
         "id": "browser-password-transition",
         "title": "Password: v7 inception to v8 site",
         "description": (

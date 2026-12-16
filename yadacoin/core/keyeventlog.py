@@ -422,6 +422,10 @@ def looks_like_confirming_key_event(txn: Transaction) -> bool:
     """
     if getattr(txn, "coinbase", False):
         return False
+    rotations = getattr(txn, "rotations", None)
+    if isinstance(rotations, (list, tuple)) and rotations:
+        # A fused v8 transaction carries its own confirming half.
+        return True
     index = synthesized_rotation_index(txn)
     if index is not None:
         # Expanded confirming halves of a fused transaction carry no outputs

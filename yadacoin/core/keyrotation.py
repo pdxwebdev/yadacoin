@@ -1125,7 +1125,7 @@ class NodeKeyRotationManager:
             inputs=[],
             outputs=[
                 Output(item["to"], float(item.get("value", 0.0)))
-                for item in (outputs or [{"to": next_secp_address, "value": 0.0}])
+                for item in (outputs or [])
             ],
             relationship=relationship,
             relationship_hash=relationship_hash,

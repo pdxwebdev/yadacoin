@@ -69,7 +69,7 @@ class TU(object):  # Transaction Utilities
         )
 
     @classmethod
-    async def _resolve_kel_spend_tip(cls, config, kel_manager):
+    async def _resolve_kel_spend_tip(cls, config, kel_manager, onchain_only=None):
         """Return ``(latest_txn, tip_key_dict, tip_pub_hex)`` for operator spend.
 
         Prefer K0-based tip lookup (on-chain, then mempool). Derive tip key
@@ -112,11 +112,10 @@ class TU(object):  # Transaction Utilities
         for pk in ordered:
             # Prefer on-chain tip; fall back to mempool so we can extend a tip
             # that is confirmed only in miner_transactions.
-            for onchain_only in (True, False):
+            modes = (onchain_only,) if onchain_only is not None else (True, False)
+            for mode in modes:
                 try:
-                    tip = await KeyEventLog.get_latest(
-                        public_key=pk, onchain_only=onchain_only
-                    )
+                    tip = await KeyEventLog.get_latest(public_key=pk, onchain_only=mode)
                 except Exception:
                     tip = None
                 if tip is not None and getattr(tip, "public_key_hash", None):

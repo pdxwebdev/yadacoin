@@ -78,19 +78,33 @@ def test_derived_child_pq_contract_from_browser(regnet, monkeypatch):
         assert announce.json()["status"] == "success"
 
         deadline = time.time() + 30
-        successor = None
+        candidates = []
         while time.time() < deadline:
-            successor = cluster.db(4)["miner_transactions"].find_one(
-                {"version": 8, "prerotated_key_hash": {"$regex": "^yada1"}}
+            candidates = list(
+                cluster.db(4)["miner_transactions"].find(
+                    {
+                        "version": 8,
+                        "prerotated_key_hash": {"$regex": "^yada1"},
+                        "counter": {"$ne": None},
+                    }
+                )
             )
-            if successor:
+            if candidates:
                 break
             time.sleep(0.5)
-        assert successor, "v8 KEL successor was not staged"
-
-        index = int(successor["counter"]) - 1
+        assert candidates, "v8 KEL successor was not staged"
+        successor = max(candidates, key=lambda item: int(item["counter"]))
+        index = (
+            int(successor["counter"])
+            if successor.get("rotations")
+            else int(successor["counter"]) - 1
+        )
         signer = pq_kel_key(seed, second_factor, index)
-        assert signer[2] == successor["prerotated_key_hash"]
+        assert signer[2] == (
+            successor["twice_prerotated_key_hash"]
+            if successor.get("rotations")
+            else successor["prerotated_key_hash"]
+        )
         challenge = hashlib.sha256(signer[1].hex().encode("utf-8")).digest()
         signature = base64.b64encode(signer[0].sign(challenge)).decode("ascii")
         derived = page.request.post(
