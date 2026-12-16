@@ -202,6 +202,33 @@ contain their modules.
 Exit code is `1` when any selected scenario fails, `0` otherwise (skips do not
 fail the run).
 
+## Browser client transition (Playwright)
+
+`GET /get-height` reports `v8_activation_height` so clients use the node's
+actual activation height instead of the mainnet constant. The password client
+reads it in `chainUsesV8`.
+
+Install the optional browser dependency once:
+
+```bash
+./venv/bin/pip install playwright
+./venv/bin/python -m playwright install chromium
+```
+
+Run the live client gates:
+
+```bash
+YADA_REGNET=1 pytest tests/integration/regnet/test_client_transition.py -q
+YADA_REGNET=1 pytest tests/integration/regnet/test_scroller_browser.py -q
+```
+
+`test_client_transition.py` positions the regnet fork one block after the
+pre-fork tip, creates and mines a v7 password inception, crosses the fork, then
+registers a site and asserts the browser posts a v8 `yada1` transaction.
+`test_scroller_browser.py` serves the real scroller demo and asserts its
+"Pay from this node" flow calls the node `/send-transaction` route after the
+fork height is exposed.
+
 ## Dashboard plugin API
 
 Served by `plugins/integrationlab`, on `regnet` only:
