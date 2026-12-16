@@ -26,7 +26,8 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] In-process integration scenarios: **29 passed**.
 - [x] Browser client transition (Playwright): v7 password inception before the
   fork, node-reported activation height, then v8 `yada1` site registration;
-  scroller node-pay route after the fork: **2 passed**.
+  scroller node-pay route after the fork, born-v8 rotate, and peer
+  propagation: **4 passed**.
 - [x] Live regnet `h-1 / h / h+1` rehearsal: v7 coinbase at `h-1`, PQ block key
   and v8 coinbase at `h` and `h+1`: **1 passed**.
 - [x] Four-node v8 regnet convergence soak over 30 blocks (TCP propagation).

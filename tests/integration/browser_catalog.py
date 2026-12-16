@@ -1,0 +1,86 @@
+"""Catalog for the Playwright browser suite used by the integration lab."""
+
+import importlib.util
+
+BROWSER_TESTS = [
+    {
+        "id": "browser-password-transition",
+        "title": "Password: v7 inception to v8 site",
+        "description": (
+            "Create a v7 password identity before the fork, cross it, then "
+            "register a site as a v8 yada1 transaction."
+        ),
+        "nodeid": (
+            "tests/integration/regnet/test_client_transition.py::"
+            "test_password_client_switches_to_v8_at_fork"
+        ),
+        "tags": ["password", "fork", "playwright"],
+    },
+    {
+        "id": "browser-password-born-v8",
+        "title": "Password: born v8 and rotate",
+        "description": (
+            "Create and mine a v8 password inception, register a site, then "
+            "sign in and rotate the site password on mobile dimensions."
+        ),
+        "nodeid": (
+            "tests/integration/regnet/test_client_transition.py::"
+            "test_password_client_born_v8"
+        ),
+        "tags": ["password", "v8", "mobile", "playwright"],
+    },
+    {
+        "id": "browser-scroller-pay",
+        "title": "Scroller: node-paid purchase after fork",
+        "description": (
+            "Serve the real scroller demo on a post-fork node and assert the "
+            "node-pay button calls /send-transaction."
+        ),
+        "nodeid": (
+            "tests/integration/regnet/test_scroller_browser.py::"
+            "test_scroller_node_payment_uses_server_spend"
+        ),
+        "tags": ["scroller", "fork", "mobile", "playwright"],
+    },
+    {
+        "id": "browser-multi-node-propagation",
+        "title": "Password: v8 propagation to a peer",
+        "description": (
+            "Create a v8 password identity through node 4's browser UI and "
+            "verify node 1 observes the transaction."
+        ),
+        "nodeid": (
+            "tests/integration/regnet/test_client_transition.py::"
+            "test_password_v8_propagates_to_peer"
+        ),
+        "tags": ["password", "multi-node", "playwright"],
+    },
+]
+
+
+def playwright_available():
+    return importlib.util.find_spec("playwright") is not None
+
+
+def list_tests():
+    available = playwright_available()
+    return [
+        {
+            **test,
+            "kind": "browser",
+            "available": available,
+            "unavailable_reason": (
+                "" if available else "install playwright and its chromium browser"
+            ),
+            "features": test["tags"],
+            "pending": False,
+        }
+        for test in BROWSER_TESTS
+    ]
+
+
+def get_test(test_id):
+    for test in BROWSER_TESTS:
+        if test["id"] == test_id:
+            return test
+    return None

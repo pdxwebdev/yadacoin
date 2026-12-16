@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from tests.integration.regnet import browser_config
 from tests.integration.regnet import harness
 
 pytestmark = pytest.mark.skipif(
@@ -10,17 +11,9 @@ pytestmark = pytest.mark.skipif(
     reason="set YADA_REGNET=1 to run live regnet scenarios",
 )
 
-START = 624428
-V8 = START + 1
-FORKS = {
-    "KEL_MULTI_ROTATION_FORK": V8,
-    "KEL_ROTATION_PAIR_REMOVAL_FORK": 10**9,
-    "TOKEN_OPERATIONS_FORK": V8,
-    "PQ_COMMITMENT_FORK": V8,
-    "PQ_SIGNATURE_FORK": V8,
-    "ML_KEM_FORK": V8,
-    "CREDENTIAL_CLAIMS_FORK": V8,
-}
+START = browser_config.START
+V8 = browser_config.V8
+FORKS = browser_config.FORKS
 
 
 def test_scroller_node_payment_uses_server_spend(regnet, monkeypatch):
@@ -84,7 +77,7 @@ def test_scroller_node_payment_uses_server_spend(regnet, monkeypatch):
 
     with playwright.sync_playwright() as pw:
         browser = pw.chromium.launch()
-        page = browser.new_page()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
         errors = []
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.route("**/*", route_handler)

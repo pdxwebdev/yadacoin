@@ -222,12 +222,29 @@ YADA_REGNET=1 pytest tests/integration/regnet/test_client_transition.py -q
 YADA_REGNET=1 pytest tests/integration/regnet/test_scroller_browser.py -q
 ```
 
-`test_client_transition.py` positions the regnet fork one block after the
-pre-fork tip, creates and mines a v7 password inception, crosses the fork, then
-registers a site and asserts the browser posts a v8 `yada1` transaction.
-`test_scroller_browser.py` serves the real scroller demo and asserts its
-"Pay from this node" flow calls the node `/send-transaction` route after the
-fork height is exposed.
+`test_client_transition.py` covers the pre-fork v7 path, a born-v8 inception
+and rotation, and v8 propagation to a peer. The password page is served from a
+separate local origin so the node treats it as a normal site branch rather than
+its own operator vault. `test_scroller_browser.py` serves the real scroller demo
+and asserts its "Pay from this node" flow calls the node `/send-transaction`
+route after the fork height is exposed.
+
+### Lab browser provider
+
+Browser tests are first-class lab tests without going through the scenario
+JSON DSL. `tests/integration/browser_catalog.py` lists them, and
+`python -m tests.integration.browser_runner` runs one or more pytest node IDs
+sequentially and writes the same `state.json` + `events.jsonl` contract as the
+server scenario runner.
+
+- The lab UI marks them with a `browser` badge.
+- Browser runs are serialized: only one may be active at a time.
+- Overrides use the same JSON box. `height` moves the regnet start height and
+  `KEL_MULTI_ROTATION_FORK` sets the activation height.
+- The runner exports `YADA_BROWSER_START_HEIGHT`,
+  `YADA_BROWSER_V8_HEIGHT`, and `REGNET_LAB_FORKS` to the test process.
+- `playwright_available` is reported by `/integration-lab/api/scenarios`; the
+  UI disables browser tests when Playwright or Chromium is missing.
 
 ## Dashboard plugin API
 
@@ -238,13 +255,14 @@ Served by `plugins/integrationlab`, on `regnet` only:
 | GET | `/integration-lab` | dashboard page |
 | GET | `/integration-lab/api/scenarios` | catalog metadata plus ML-DSA availability |
 | GET | `/integration-lab/api/runs` | run summaries, newest first |
-| POST | `/integration-lab/api/runs` | `{"scenarios": [...], "overrides": {...}, "include_pending": bool}` |
+| POST | `/integration-lab/api/runs` | `{"scenarios": [...], "browser_tests": [...], "overrides": {...}, "include_pending": bool}` |
 | GET | `/integration-lab/api/runs/<id>` | run state, steps, log tail |
 | GET | `/integration-lab/api/runs/<id>/events?since=N` | incremental JSONL events |
 | POST | `/integration-lab/api/runs/<id>/stop` | terminate the run's process group |
 
-The plugin never imports the engine: `python -m tests.integration.runner` CLI,
-state file and event stream are the only contract. Keep it off mainnet and
+The plugin does not import the engine or Playwright. It invokes
+`python -m tests.integration.runner` or `python -m tests.integration.browser_runner`;
+the state file and event stream are the only contract. Keep it off mainnet and
 testnet.
 
 ## Extending
