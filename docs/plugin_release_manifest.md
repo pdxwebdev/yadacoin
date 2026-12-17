@@ -10,7 +10,7 @@ Core repository: `feat/quadruple-implementation`, tag `v14.0.0`.
 | graphapi | feat/quadruple-implementation | 149af6e | clean | https://github.com/pdxwebdev/graphapi.git |
 | integrationlab | feat/quadruple-implementation | 0a310b0 | clean | none |
 | keyrotation | feat/quadruple-implementation | 5a22067 | clean | https://github.com/pdxwebdev/keyrotation.git |
-| nodeapi | feat/quadruple-implementation | 77162a7 | clean | https://github.com/pdxwebdev/nodeapi.git |
+| nodeapi | feat/quadruple-implementation | 109b659 | clean | https://github.com/pdxwebdev/nodeapi.git |
 | passwordrotation | feat/quadruple-implementation | 0bc3eb7 | clean | https://github.com/pdxwebdev/passwordrotation.git |
 | yadacoinpool_plugin | feat/quadruple-implementation | 35f426d | clean | https://github.com/pdxwebdev/yadacoinpool-plugin.git |
 
