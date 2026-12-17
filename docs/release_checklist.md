@@ -27,8 +27,9 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] Browser client transition (Playwright): v7 password inception before the
   fork, node-reported activation height, then v8 `yada1` site registration;
   scroller node-pay route after the fork, born-v8 rotate, peer propagation,
-  explorer fork-block rendering, node-announce unlock/mined broadcast, mined
-  PQ derived-child rotation, and lab UI browser run: **8 passed**.
+  explorer fork-block rendering, node-announce funded 12.5 collateral and
+  mined broadcast, mined PQ derived-child rotation, and lab UI browser run:
+  **8 passed**.
 - [x] Live regnet `h-1 / h / h+1` rehearsal: v7 coinbase at `h-1`, PQ block key
   and v8 coinbase at `h` and `h+1`: **1 passed**.
 - [x] Four-node v8 regnet convergence soak over 30 blocks (TCP propagation).
