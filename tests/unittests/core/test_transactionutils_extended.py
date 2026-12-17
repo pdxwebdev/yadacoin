@@ -266,6 +266,108 @@ class TestTUSend(TUTestCase):
         self.assertEqual(txn.outputs[1].to, "recipient")
         broadcast.assert_awaited_once()
 
+    async def test_send_v8_pq_spend_from_fused_tip_uses_confirming_half(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.chain import CHAIN
+        from yadacoin.core.pqkeychain import pq_kel_key
+        from yadacoin.core.pqv8 import (
+            build_pq_multi_rotation_txn,
+            verify_pq_v8_transaction,
+        )
+        from yadacoin.core.transaction import Output, Transaction
+
+        seed = b"v8-fused-tip-spend-seed-00000000"
+        second_factor = "sf"
+        keys = [pq_kel_key(seed, second_factor, index) for index in range(6)]
+        base_tip = SimpleNamespace(
+            public_key_hash=keys[0][2],
+            prerotated_key_hash=keys[1][2],
+            twice_prerotated_key_hash=keys[2][2],
+            counter=1,
+            inception_public_key_hash=keys[0][2],
+        )
+        raw_tip = await build_pq_multi_rotation_txn(
+            tip=base_tip,
+            seed_material=seed,
+            second_factor=second_factor,
+            outputs=[{"to": keys[1][2], "value": 2.0}],
+            rotations=2,
+            fee=0.0,
+            txn_time=1,
+            start_index=0,
+        )
+        confirming = raw_tip.expand_multi_rotation_events()[-1]
+        self.assertNotEqual(raw_tip.public_key_hash, confirming.public_key_hash)
+        self.assertNotEqual(raw_tip.counter, confirming.counter)
+
+        parent = Transaction(
+            txn_time=1,
+            version=8,
+            public_key=keys[1][1].hex(),
+            public_key_hash=confirming.public_key_hash,
+            inputs=[],
+            outputs=[Output(to=confirming.twice_prerotated_key_hash, value=5.0)],
+            pq_public_key=keys[1][1].hex(),
+        )
+        parent.transaction_signature = "parent-fused-v8"
+
+        self.config.kel_manager = SimpleNamespace(
+            _pq_seed=seed, _second_factor=second_factor
+        )
+        self.config.LatestBlock = SimpleNamespace(block=SimpleNamespace(index=627000))
+        self.config.BU = SimpleNamespace(
+            get_unspent_outputs=AsyncMock(
+                return_value={"unspent_utxos": [{"id": "parent-fused-v8"}]}
+            ),
+            get_transaction_by_id=AsyncMock(return_value=parent),
+        )
+        get_kel_addresses = AsyncMock(return_value=frozenset())
+        with patch.object(
+            TU,
+            "_resolve_kel_spend_tip",
+            new=AsyncMock(return_value=(raw_tip, None, None)),
+        ):
+            with patch(
+                "yadacoin.core.keyeventlog.KeyEventLog.get_kel_addresses",
+                new=get_kel_addresses,
+            ):
+                with patch.object(
+                    TU, "_broadcast_mempool", new=AsyncMock()
+                ) as broadcast:
+                    with patch.object(Transaction, "verify", new=AsyncMock()):
+                        result = await TU._send_with_kel_v8(
+                            self.config,
+                            to="recipient",
+                            value=4.0,
+                            outputs=None,
+                            dry_run=False,
+                        )
+
+        self.assertEqual(result["status"], "ok")
+        txn = Transaction.from_dict(result)
+        await verify_pq_v8_transaction(txn)
+        self.assertEqual(txn.prev_public_key_hash, confirming.public_key_hash)
+        self.assertEqual(
+            txn.public_key_hash,
+            pq_kel_key(seed, second_factor, raw_tip.counter)[2],
+        )
+        self.assertEqual(txn.public_key_hash, confirming.prerotated_key_hash)
+        self.assertEqual(txn.counter, confirming.counter + 1)
+        self.assertEqual(txn.outputs[0].to, keys[3][2])
+        self.assertEqual(txn.outputs[0].value, 1.0)
+        self.assertEqual(txn.outputs[1].to, "recipient")
+        get_kel_addresses.assert_awaited_once_with(
+            address=confirming.public_key_hash, onchain_only=True
+        )
+        self.config.BU.get_unspent_outputs.assert_awaited_once_with(
+            confirming.public_key_hash,
+            amount_needed=4.0,
+            min_value=0,
+            max_utxos=CHAIN.MAX_INPUTS,
+        )
+        broadcast.assert_awaited_once()
+
     def _v8_send_fixture(self):
         from types import SimpleNamespace
 

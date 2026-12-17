@@ -415,12 +415,12 @@ class TU(object):  # Transaction Utilities
             raise ValueError("payment value must be positive")
 
         kel_manager = config.kel_manager
-        latest, _tip_key, _tip_pub = await cls._resolve_kel_spend_tip(
+        raw_latest, _tip_key, _tip_pub = await cls._resolve_kel_spend_tip(
             config, kel_manager
         )
-        if latest is None:
+        if raw_latest is None:
             raise RuntimeError("no KEL tip found — cannot build operator spend")
-        if getattr(latest, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION:
+        if getattr(raw_latest, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION:
             return await cls._send_with_kel(
                 config,
                 to=to,
@@ -431,9 +431,24 @@ class TU(object):  # Transaction Utilities
                 outputs=outputs,
             )
 
-        tip_counter = getattr(latest, "counter", None)
-        if tip_counter is None:
+        raw_counter = getattr(raw_latest, "counter", None)
+        if raw_counter is None:
             raise RuntimeError("v8 KEL tip has no rotation counter")
+
+        fused_halves = []
+        expand = getattr(raw_latest, "expand_multi_rotation_events", None)
+        if callable(expand):
+            expanded = expand()
+            if isinstance(expanded, (list, tuple)) and expanded:
+                fused_halves = list(expanded)
+        is_fused = bool(fused_halves)
+        if is_fused:
+            latest = fused_halves[-1]
+            start_index = int(raw_counter)
+        else:
+            latest = raw_latest
+            start_index = int(raw_counter) - 1
+
         tip_pkh = getattr(latest, "public_key_hash", "") or ""
         tip_pre = getattr(latest, "prerotated_key_hash", "") or ""
         if not tip_pkh or not tip_pre:
@@ -443,7 +458,6 @@ class TU(object):  # Transaction Utilities
         seed = getattr(kel_manager, "_pq_seed", None)
         if not second_factor or not seed:
             raise RuntimeError("PQ KEL seed material is unavailable")
-        start_index = int(tip_counter) - 1
         expected_pre = pq_kel_key(seed, second_factor, start_index)[2]
         if expected_pre != tip_pre:
             raise RuntimeError(
@@ -454,7 +468,20 @@ class TU(object):  # Transaction Utilities
         kel_addresses = await KeyEventLog.get_kel_addresses(
             address=tip_pkh, onchain_only=True
         )
-        if not kel_addresses:
+        if is_fused:
+            kel_address_set = set(kel_addresses or ())
+            for entry in (raw_latest, *fused_halves):
+                for attr in (
+                    "public_key_hash",
+                    "prerotated_key_hash",
+                    "twice_prerotated_key_hash",
+                    "prev_public_key_hash",
+                ):
+                    value = getattr(entry, attr, None)
+                    if isinstance(value, str) and value:
+                        kel_address_set.add(value)
+            kel_addresses = frozenset(kel_address_set)
+        elif not kel_addresses:
             kel_addresses = frozenset({tip_pkh, tip_pre})
 
         utxo_result = await config.BU.get_unspent_outputs(
