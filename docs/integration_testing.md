@@ -246,6 +246,7 @@ server scenario runner.
 - Browser runs are serialized: only one may be active at a time.
 - Overrides use the same JSON box. `height` moves the regnet start height and
   `KEL_MULTI_ROTATION_FORK` sets the activation height.
+- Browser runs create a per-run `artifacts_dir` and record failure screenshots, optional traces, and pytest logs in run state/events.
 - The runner exports `YADA_BROWSER_START_HEIGHT`,
   `YADA_BROWSER_V8_HEIGHT`, and `REGNET_LAB_FORKS` to the test process.
 - `playwright_available` is reported by `/integration-lab/api/scenarios`; the

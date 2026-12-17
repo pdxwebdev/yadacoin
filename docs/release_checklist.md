@@ -22,7 +22,7 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] Tokens are permits-only with one-time nonces, expiry, ML-DSA owner proof,
   issuer/minter pause, recipient KEL inception, caps, and takedown exemption.
 - [x] `yadacoin.core` unit coverage: **100.00%**.
-- [x] Full unit suite: **3,605 passed**.
+- [x] Full unit suite: **3,606 passed**.
 - [x] In-process integration scenarios: **29 passed**.
 - [x] Browser client transition (Playwright): v7 password inception before the
   fork, node-reported activation height, then v8 `yada1` site registration;
