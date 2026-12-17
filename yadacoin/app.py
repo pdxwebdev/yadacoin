@@ -1001,6 +1001,20 @@ class NodeApplication(Application):
         self.config.reset = options.reset
         CHAIN.load_env_fork_overrides(self.config.network)
         CHAIN.load_env_regnet_config_overrides(self.config.network)
+        try:
+            _pq_fork_configured = int(CHAIN.KEL_MULTI_ROTATION_FORK) < int(
+                CHAIN.KEL_ROTATION_PAIR_REMOVAL_FORK
+            )
+        except Exception:
+            _pq_fork_configured = True
+        if _pq_fork_configured:
+            from yadacoin.tcpsocket.base import SessionCipher
+
+            if not SessionCipher.kem_available():
+                raise SystemExit(
+                    "FATAL: the v8/PQ fork is configured, but ML-KEM-768 is "
+                    "unavailable in this cryptography/OpenSSL build."
+                )
         if options.mongohost and self.config.mongodb_host in (
             "localhost",
             "127.0.0.1",

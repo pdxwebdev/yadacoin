@@ -479,10 +479,16 @@ class NodeKeyRotationManager:
                 self._pq_private_key = None
                 self._pq_seed = None
                 self.pq_public_key = ""
-                if self._pq_commitments_active():
+                try:
+                    _fork_configured = int(CHAIN.KEL_MULTI_ROTATION_FORK) < int(
+                        CHAIN.KEL_ROTATION_PAIR_REMOVAL_FORK
+                    )
+                except Exception:
+                    _fork_configured = True
+                if self._pq_commitments_active() or _fork_configured:
                     _fatal(
-                        "FATAL: PQ commitments are active for this network, but this "
-                        "OpenSSL build does not support ML-DSA. Upgrade OpenSSL "
+                        "FATAL: the v8/PQ fork is configured for this network, but "
+                        "this OpenSSL build does not support ML-DSA. Upgrade OpenSSL "
                         "or the active cryptography package before starting the node."
                     )
                 config.app_log.warning(
@@ -493,9 +499,15 @@ class NodeKeyRotationManager:
             self._pq_private_key = None
             self._pq_seed = None
             self.pq_public_key = ""
-            if self._pq_protocol_active():
+            try:
+                _fork_configured = int(CHAIN.KEL_MULTI_ROTATION_FORK) < int(
+                    CHAIN.KEL_ROTATION_PAIR_REMOVAL_FORK
+                )
+            except Exception:
+                _fork_configured = True
+            if self._pq_protocol_active() or _fork_configured:
                 _fatal(
-                    f"FATAL: PQ protocol is active but ML-DSA derivation failed: {exc}"
+                    f"FATAL: v8/PQ fork is configured but ML-DSA derivation failed: {exc}"
                 )
             config.app_log.error(
                 "NodeKeyRotationManager: ML-DSA key derivation failed (%s); "

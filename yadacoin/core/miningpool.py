@@ -264,7 +264,14 @@ class MiningPool(object):
             if (
                 block_candidate.index >= CHAIN.KEL_MULTI_ROTATION_FORK
             ):  # pragma: no cover - regnet
-                pq_priv, pq_pub = self.config.kel_manager.node_pq_keypair()
+                pair = self.config.kel_manager.node_pq_keypair()
+                if not pair:
+                    self.app_log.error(
+                        "v8 block signing requires an ML-DSA node key; "
+                        "upgrade the node before KEL_MULTI_ROTATION_FORK"
+                    )
+                    return False
+                pq_priv, pq_pub = pair
                 block_candidate.sign_pq_block(pq_priv, pq_pub)
             else:
                 block_candidate.signature = self.config.kel_manager._sign(
@@ -331,7 +338,14 @@ class MiningPool(object):
             if (
                 block_candidate.index >= CHAIN.KEL_MULTI_ROTATION_FORK
             ):  # pragma: no cover - regnet
-                pq_priv, pq_pub = self.config.kel_manager.node_pq_keypair()
+                pair = self.config.kel_manager.node_pq_keypair()
+                if not pair:
+                    self.app_log.error(
+                        "v8 block signing requires an ML-DSA node key; "
+                        "upgrade the node before KEL_MULTI_ROTATION_FORK"
+                    )
+                    return False
+                pq_priv, pq_pub = pair
                 block_candidate.sign_pq_block(pq_priv, pq_pub)
             else:
                 block_candidate.signature = self.config.kel_manager._sign(

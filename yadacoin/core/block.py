@@ -411,17 +411,30 @@ class Block(object):
             # NodesTester.successful_nodes with identity=None must not shrink
             # the divisor or leave the miner at 90% with zero MN outputs
             # (verify then sees coinbase_sum+masternode_sum = 0.9*reward).
+            def _reward_address(identity):
+                public_key = getattr(identity, "public_key", None) if identity else None
+                if not public_key:
+                    return None
+                try:
+                    raw = bytes.fromhex(public_key)
+                except (TypeError, ValueError):
+                    return None
+                if len(raw) == 1952:
+                    from yadacoin.core.pqaddress import encode_pq_address
+
+                    return encode_pq_address(raw)
+                try:
+                    return str(P2PKHBitcoinAddress.from_pubkey(raw))
+                except Exception:
+                    return None
+
             reward_nodes = []
             for n in NodesTester.successful_nodes or []:
                 identity = getattr(n, "identity", None)
-                public_key = getattr(identity, "public_key", None) if identity else None
-                if not public_key:
+                address = _reward_address(identity)
+                if not address:
                     continue
-                try:
-                    str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key)))
-                except Exception:
-                    continue
-                reward_nodes.append(n)
+                reward_nodes.append((n, address))
             self_output = None
             updated_outputs = []
             if reward_nodes:
@@ -435,18 +448,12 @@ class Block(object):
                 masternode_reward_divided = (
                     block_reward * 0.1 + masternode_fee_sum
                 ) / len(reward_nodes)
-                for successful_node in reward_nodes:
+                for _successful_node, reward_address in reward_nodes:
                     updated_outputs.append(
                         Output.from_dict(
                             {
                                 "value": float(masternode_reward_divided),
-                                "to": str(
-                                    P2PKHBitcoinAddress.from_pubkey(
-                                        bytes.fromhex(
-                                            successful_node.identity.public_key
-                                        )
-                                    )
-                                ),
+                                "to": reward_address,
                             }
                         )
                     )

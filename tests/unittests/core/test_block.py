@@ -931,9 +931,9 @@ class TestBlock(AsyncTestCase):
 
         # Build a frozen txn (frozen public key)
         frozen_txn = copy.deepcopy(masternode_fee_block["transactions"][0])
-        frozen_txn[
-            "public_key"
-        ] = "02fd3ad0e7a613672d9927336d511916e15c507a1fab225ed048579e9880f15fed"
+        frozen_txn["public_key"] = (
+            "02fd3ad0e7a613672d9927336d511916e15c507a1fab225ed048579e9880f15fed"
+        )
 
         saved_all, saved_succ = NodesTester.all_nodes, NodesTester.successful_nodes
         try:
@@ -3197,13 +3197,16 @@ class TestBlock(AsyncTestCase):
         bad = Mock()
         bad.identity = Mock()
         bad.identity.public_key = "not-hex"
+        bad_point = Mock()
+        bad_point.identity = Mock()
+        bad_point.identity.public_key = "00" * 33
         good = Mock()
         good.identity = Mock()
         good.identity.public_key = (
             "02cd94b54fa5ec2431013e047e3d609d385e40c73538639acb77f6d1b0f2b46c4a"
         )
         saved = NodesTester.successful_nodes
-        NodesTester.successful_nodes = [bad, good]
+        NodesTester.successful_nodes = [bad, bad_point, good]
         try:
             triplet = Mock()
             triplet.coinbase_prerotated = "1MinerPrerotated"
@@ -6532,3 +6535,43 @@ class TestTagKelAndEnsureKelGaps(AsyncTestCase):
         ):
             await Block.ensure_kel_tags([child])
         self.assertIsNone(child.inception_public_key_hash)
+
+    async def test_pay_masternodes_accepts_pq_identity_address(self):
+        from yadacoin.core import pqcrypto
+        from yadacoin.core.chain import CHAIN
+
+        block = await Block.init_async(
+            version=CHAIN.get_version_for_height(CHAIN.PAY_MASTER_NODES_FORK),
+            block_index=CHAIN.PAY_MASTER_NODES_FORK,
+            target=1,
+        )
+        _, pq_pub = pqcrypto.pq_keypair_from_seed(b"m" * 32)
+        node = Mock()
+        node.identity = Mock()
+        node.identity.public_key = pq_pub.hex()
+        saved = NodesTester.successful_nodes
+        NodesTester.successful_nodes = [node]
+        try:
+            triplet = Mock()
+            triplet.coinbase_prerotated = "1MinerPrerotated"
+            triplet.coinbase_twice_prerotated = "1MinerTwice"
+            triplet.coinbase_public_key_hash = "1MinerPKH"
+            triplet.coinbase_prev_public_key_hash = ""
+            triplet.signer_public_key = (
+                "02cd94b54fa5ec2431013e047e3d609d385e40c73538639acb77f6d1b0f2b46c4a"
+            )
+            triplet.signer_private_key = "11" * 32
+            with mock.patch(
+                "yadacoin.core.block.NodeKeyRotationManager._sign",
+                return_value="sig",
+            ), mock.patch(
+                "yadacoin.core.block.Transaction.generate_hash",
+                new=AsyncMock(return_value="d" * 64),
+            ):
+                coinbase = await block.pay_masternodes([], triplet, 5.0)
+            assert any(
+                output.to.startswith("yada1") and float(output.value) == 0.5
+                for output in coinbase.outputs
+            )
+        finally:
+            NodesTester.successful_nodes = saved

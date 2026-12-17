@@ -22,7 +22,7 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] Tokens are permits-only with one-time nonces, expiry, ML-DSA owner proof,
   issuer/minter pause, recipient KEL inception, caps, and takedown exemption.
 - [x] `yadacoin.core` unit coverage: **100.00%**.
-- [x] Full unit suite: **3,609 passed**.
+- [x] Full unit suite: **3,610 passed**.
 - [x] In-process integration scenarios: **29 passed**.
 - [x] Browser client transition (Playwright): v7 password inception before the
   fork, node-reported activation height, then v8 `yada1` site registration;
@@ -83,3 +83,5 @@ Full-cluster variant requires `YADA_REGNET_FULL=1`. Soak passes when:
 - Hardware wallet selector, chunked ML-DSA private-key QR provisioning, and
   device benchmarks. The host keygen/parity proof remains in `pq_poc`.
 - Client PQ UI beyond the recovered passwordrotation signing library.
+
+- [x] Start-up fail-fast for ML-DSA/ML-KEM readiness before the v8 fork.
