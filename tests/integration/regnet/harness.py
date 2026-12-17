@@ -9,6 +9,8 @@ Requirements (provided by the local setup):
     (blocks + indexes) and regnet node configs in ``REGNET_DIR``.
   - Python env with the yadacoin requirements; ``PYTHON`` and ``REPO`` below.
 """
+from __future__ import annotations
+
 
 import json
 import os

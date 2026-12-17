@@ -10,6 +10,8 @@ For commercial license inquiries, contact: info@yadacoin.io
 
 Full license terms: see LICENSE.txt in this repository.
 """
+from __future__ import annotations
+
 
 """
 Post-quantum hybrid signatures: ML-DSA-65 (FIPS 204) + secp256k1.

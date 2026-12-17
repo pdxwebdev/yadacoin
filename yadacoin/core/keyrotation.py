@@ -10,6 +10,8 @@ For commercial license inquiries, contact: info@yadacoin.io
 
 Full license terms: see LICENSE.txt in this repository.
 """
+from __future__ import annotations
+
 
 """
 Server-side BIP32-style hardened key derivation and node KEL lifecycle manager.
