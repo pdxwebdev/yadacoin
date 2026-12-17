@@ -6,11 +6,11 @@ Core repository: `feat/quadruple-implementation`, tag `v14.0.0`.
 | --- | --- | --- | --- | --- |
 | chainexplorer | feat/quadruple-implementation | 715792e | clean | https://github.com/pdxwebdev/chainexplorer.git |
 | explorerapi | feat/quadruple-implementation | 3cb4eb8 | clean | https://github.com/pdxwebdev/explorerapi.git |
-| fileannouncement | feat/quadruple-implementation | 0ae7abf | clean | https://github.com/pdxwebdev/fileannouncement.git |
+| fileannouncement | feat/quadruple-implementation | 138ea4f | clean | https://github.com/pdxwebdev/fileannouncement.git |
 | graphapi | feat/quadruple-implementation | 149af6e | clean | https://github.com/pdxwebdev/graphapi.git |
 | integrationlab | feat/quadruple-implementation | 0a310b0 | clean | none |
-| keyrotation | feat/quadruple-implementation | 93427df | clean | https://github.com/pdxwebdev/keyrotation.git |
-| nodeapi | feat/quadruple-implementation | 0871341 | clean | https://github.com/pdxwebdev/nodeapi.git |
+| keyrotation | feat/quadruple-implementation | 5a22067 | clean | https://github.com/pdxwebdev/keyrotation.git |
+| nodeapi | feat/quadruple-implementation | daee161 | clean | https://github.com/pdxwebdev/nodeapi.git |
 | passwordrotation | feat/quadruple-implementation | 0bc3eb7 | clean | https://github.com/pdxwebdev/passwordrotation.git |
 | yadacoinpool_plugin | feat/quadruple-implementation | 35f426d | clean | https://github.com/pdxwebdev/yadacoinpool-plugin.git |
 
