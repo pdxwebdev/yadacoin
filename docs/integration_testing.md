@@ -231,8 +231,7 @@ route after the fork height is exposed. `test_explorer_browser.py` opens the
 first v8 block in the explorer at mobile dimensions.
 `test_node_announce_browser.py` unlocks, submits the real announcement form,
 and mines the announcement. `test_derived_child_browser.py` upgrades the KEL,
-authorizes the next PQ signer, and verifies the staged PQ derived-child
-rotation. `test_lab_ui_browser.py` runs the smoke test through the lab UI and
+authorizes the next PQ signer, and mines the PQ derived-child rotation. `test_lab_ui_browser.py` runs the smoke test through the lab UI and
 checks state, events, and the run log.
 
 ### Lab browser provider

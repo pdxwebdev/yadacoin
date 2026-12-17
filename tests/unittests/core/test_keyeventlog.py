@@ -8306,3 +8306,134 @@ def test_synthesized_rotation_helpers():
         rotation_sibling_parent(SimpleNamespace(_synthesized_from_rotation=False))
         is None
     )
+
+
+class TestFusedParentResolution(AsyncTestCase):
+    async def asyncSetUp(self):
+        import yadacoin.core.config
+
+        yadacoin.core.config.CONFIG = Config()
+        Config().mongo = ensure_test_mongo()
+        Config().network = "regnet"
+        self.config = Config()
+
+    async def test_fused_parent_resolves_confirming_half(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from yadacoin.core.keyeventlog import (
+            KeyEvent,
+            KeyEventChainStatus,
+            KeyEventFlag,
+        )
+        from yadacoin.core.transaction import Transaction
+
+        pk0 = "00" * 1952
+        pk1 = "11" * 1952
+        parent_doc = {
+            "time": 1,
+            "id": "fused-parent",
+            "version": 8,
+            "public_key": pk0,
+            "pq_public_key": pk0,
+            "public_key_hash": "yada1p0",
+            "prerotated_key_hash": "yada1p1",
+            "twice_prerotated_key_hash": "yada1p2",
+            "prev_public_key_hash": "yada1prev",
+            "inception_public_key_hash": "yada1inc",
+            "counter": 5,
+            "inputs": [],
+            "outputs": [],
+            "rotations": [
+                {
+                    "public_key_hash": "yada1p0",
+                    "prerotated_key_hash": "yada1p1",
+                    "twice_prerotated_key_hash": "yada1p2",
+                },
+                {
+                    "public_key_hash": "yada1p1",
+                    "prerotated_key_hash": "yada1p2",
+                    "twice_prerotated_key_hash": "yada1p3",
+                    "public_key": pk1,
+                    "signature": "sig1",
+                },
+            ],
+        }
+        child_doc = {
+            **parent_doc,
+            "id": "child",
+            "public_key": pk1,
+            "pq_public_key": pk1,
+            "public_key_hash": "yada1p2",
+            "prerotated_key_hash": "yada1p3",
+            "twice_prerotated_key_hash": "yada1p4",
+            "prev_public_key_hash": "yada1p1",
+            "rotations": [],
+        }
+        child = Transaction.from_dict(child_doc)
+        ke = KeyEvent(
+            child, flag=KeyEventFlag.CONFIRMING, status=KeyEventChainStatus.MEMPOOL
+        )
+        cursor = MagicMock()
+        cursor.to_list = AsyncMock(return_value=[{"transactions": parent_doc}])
+        with patch("yadacoin.core.keyeventlog.Config") as mock_config_cls:
+            mock_cfg = MagicMock()
+            mock_config_cls.return_value = mock_cfg
+            mock_cfg.mongo.async_db.blocks.aggregate.return_value = cursor
+            result = await ke.get_onchain_parent()
+        assert result is not None
+        assert result["key_event"].txn.public_key_hash == "yada1p1"
+
+    async def test_fused_parent_without_matching_half_returns_none(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from yadacoin.core.keyeventlog import (
+            KeyEvent,
+            KeyEventChainStatus,
+            KeyEventFlag,
+        )
+        from yadacoin.core.transaction import Transaction
+
+        pk0 = "00" * 1952
+        parent_doc = {
+            "time": 1,
+            "id": "fused-parent",
+            "version": 8,
+            "public_key": pk0,
+            "pq_public_key": pk0,
+            "public_key_hash": "yada1p0",
+            "prerotated_key_hash": "yada1p1",
+            "twice_prerotated_key_hash": "yada1p2",
+            "prev_public_key_hash": "yada1prev",
+            "inception_public_key_hash": "yada1inc",
+            "counter": 5,
+            "inputs": [],
+            "outputs": [],
+            "rotations": [
+                {
+                    "public_key_hash": "yada1p0",
+                    "prerotated_key_hash": "yada1p1",
+                    "twice_prerotated_key_hash": "yada1p2",
+                }
+            ],
+        }
+        child = Transaction.from_dict(
+            {
+                **parent_doc,
+                "id": "child",
+                "public_key_hash": "yada1p2",
+                "prerotated_key_hash": "yada1p3",
+                "twice_prerotated_key_hash": "yada1p4",
+                "prev_public_key_hash": "yada1nomatch",
+                "rotations": [],
+            }
+        )
+        ke = KeyEvent(
+            child, flag=KeyEventFlag.CONFIRMING, status=KeyEventChainStatus.MEMPOOL
+        )
+        cursor = MagicMock()
+        cursor.to_list = AsyncMock(return_value=[{"transactions": parent_doc}])
+        with patch("yadacoin.core.keyeventlog.Config") as mock_config_cls:
+            mock_cfg = MagicMock()
+            mock_config_cls.return_value = mock_cfg
+            mock_cfg.mongo.async_db.blocks.aggregate.return_value = cursor
+            assert await ke.get_onchain_parent() is None

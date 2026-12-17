@@ -77,22 +77,18 @@ def test_derived_child_pq_contract_from_browser(regnet, monkeypatch):
         assert announce.status == 200, announce.text()
         assert announce.json()["status"] == "success"
 
-        deadline = time.time() + 30
+        cluster.mine(count=2, timeout=120)
         candidates = []
-        while time.time() < deadline:
-            candidates = list(
-                cluster.db(4)["miner_transactions"].find(
-                    {
-                        "version": 8,
-                        "prerotated_key_hash": {"$regex": "^yada1"},
-                        "counter": {"$ne": None},
-                    }
-                )
-            )
-            if candidates:
-                break
-            time.sleep(0.5)
-        assert candidates, "v8 KEL successor was not staged"
+        for block in cluster.db(4)["blocks"].find({"index": {"$gte": V8}}):
+            for txn in block.get("transactions", []):
+                if (
+                    isinstance(txn, dict)
+                    and txn.get("version") == 8
+                    and str(txn.get("prerotated_key_hash", "")).startswith("yada1")
+                    and txn.get("counter") is not None
+                ):
+                    candidates.append(txn)
+        assert candidates, "v8 KEL successor was not mined"
         successor = max(candidates, key=lambda item: int(item["counter"]))
         index = (
             int(successor["counter"])
@@ -122,10 +118,19 @@ def test_derived_child_pq_contract_from_browser(regnet, monkeypatch):
         assert body["prev_pq_address"] == signer[2]
         assert body["prerotated_address"].startswith("yada1")
         assert len(bytes.fromhex(body["prerotated_private_key"])) == 32
-        stored = cluster.db(4)["miner_transactions"].find_one(
-            {"id": body["transaction_id"]}
-        )
-        assert stored and stored["version"] == 8
+        cluster.mine(count=2, timeout=120)
+        found = False
+        for block in cluster.db(4)["blocks"].find({"index": {"$gte": V8}}):
+            for txn in block.get("transactions", []):
+                if isinstance(txn, dict) and body["transaction_id"] in {
+                    txn.get("id"),
+                    txn.get("transaction_signature"),
+                }:
+                    found = True
+                    break
+            if found:
+                break
+        assert found, "derived-child rotation was not mined"
         assert not errors, errors
         context.close()
         browser.close()

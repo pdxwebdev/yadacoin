@@ -611,7 +611,11 @@ async def is_mempool_kel_root(txn: Transaction) -> tuple:
     # Parent must be the latest on-chain tip (no on-chain child).
     onchain_child = await parent_ke.get_onchain_child()
     if onchain_child is not None:
-        return False, None
+        child_txn = getattr(onchain_child, "txn", onchain_child)
+        if getattr(child_txn, "transaction_signature", None) != getattr(
+            txn, "transaction_signature", None
+        ):
+            return False, None
 
     try:
         verify_kel_step(parent_txn, txn, previous_onchain=True, latest_entry=parent_txn)
@@ -1384,6 +1388,9 @@ class KeyEvent:
                                 {
                                     BlocksQueryFields.PREROTATED_KEY_HASH.value: self.txn.public_key_hash,
                                 },
+                                {
+                                    BlocksQueryFields.PREROTATED_KEY_HASH.value: prev,
+                                },
                             ]
                         }
                     },
@@ -1396,6 +1403,9 @@ class KeyEvent:
                                 },
                                 {
                                     BlocksQueryFields.PREROTATED_KEY_HASH.value: self.txn.public_key_hash,
+                                },
+                                {
+                                    BlocksQueryFields.PREROTATED_KEY_HASH.value: prev,
                                 },
                             ]
                         }
@@ -1410,8 +1420,20 @@ class KeyEvent:
 
             txn = Transaction.from_dict(result[0]["transactions"])
             # When the child declares a prev, the parent must be that address.
+            # A fused v8 parent's confirming half is the actual KEL tip.
             if prev and txn.public_key_hash != prev:
-                return None
+                if getattr(txn, "rotations", None):
+                    halves = iter_key_event_txns(txn)
+                    match = next(
+                        (half for half in halves if half.public_key_hash == prev),
+                        None,
+                    )
+                    if match is not None:
+                        txn = match
+                    else:
+                        return None
+                else:
+                    return None
             try:
                 block_proxy = type(
                     "BlockProxy",

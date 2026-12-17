@@ -903,6 +903,28 @@ class Transaction(object):
         )
 
     @staticmethod
+    def _pq_commitment_successors(tx):
+        """Return PQ keys committed as successors by a KEL transaction."""
+        keys = set()
+        if isinstance(tx, dict):
+            rotations = tx.get("rotations") or []
+            for element in rotations:
+                if isinstance(element, dict):
+                    raw = element.get("public_key", "")
+                    if raw:
+                        parsed = Transaction._pq_key_from_bytes(raw)
+                        if parsed:
+                            keys.add(parsed)
+        else:
+            for element in getattr(tx, "rotations", None) or []:
+                raw = getattr(element, "public_key", "")
+                if raw:
+                    parsed = Transaction._pq_key_from_bytes(raw)
+                    if parsed:
+                        keys.add(parsed)
+        return keys
+
+    @staticmethod
     def _tx_matches_inception(tx, inception):
         if isinstance(tx, dict):
             return (
@@ -938,6 +960,7 @@ class Transaction(object):
 
         own_commitments = set()
         prior_commitments = set()
+        prior_txns = []
         own = self._pq_commitment_from_tx(self)
         if self.coinbase and own:
             return own[0]
@@ -954,6 +977,7 @@ class Transaction(object):
             found = self._pq_commitment_from_tx(tx)
             if found:
                 prior_commitments.add(found[0])
+                prior_txns.append(tx)
 
         blocks = []
         if block is not None:
@@ -966,6 +990,7 @@ class Transaction(object):
                 found = self._pq_commitment_from_tx(tx)
                 if found:
                     prior_commitments.add(found[0])
+                    prior_txns.append(tx)
 
         if block is not None:
             try:
@@ -1039,6 +1064,7 @@ class Transaction(object):
                     found = self._pq_commitment_from_tx(tx)
                     if found:
                         prior_commitments.add(found[0])
+                        prior_txns.append(tx)
         except Exception:
             self.app_log.debug(
                 "unable to query historical PQ commitments", exc_info=True
@@ -1085,10 +1111,21 @@ class Transaction(object):
                     found = self._pq_commitment_from_tx(doc)
                     if found:
                         prior_commitments.add(found[0])
+                        prior_txns.append(doc)
             except Exception:
                 self.app_log.debug(
                     "unable to query mempool PQ commitments", exc_info=True
                 )
+
+        if own_commitments and prior_commitments:
+            own_key = next(iter(own_commitments))
+            if own_key in prior_commitments:
+                return own_key
+            successors = set()
+            for prior_tx in prior_txns:
+                successors.update(self._pq_commitment_successors(prior_tx))
+            if own_key in successors:
+                return own_key
 
         commitments = own_commitments | prior_commitments
         if len(commitments) > 1:

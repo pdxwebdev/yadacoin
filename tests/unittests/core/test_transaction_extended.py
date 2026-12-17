@@ -3404,3 +3404,80 @@ class TestCoverageGapsTo100(TransactionTestCase):
                         batch_txns=[foreign],
                     )
                 )
+
+
+class TestPQCommitmentSuccessors(AsyncTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.config = Config()
+        self.pub = "00" * 1952
+
+    def _txn(self, pkh, inception="inc", pq=None):
+        txn = Transaction(
+            txn_time=1,
+            version=8,
+            public_key=self.pub,
+            public_key_hash=pkh,
+            pq_public_key=pq or self.pub,
+            inception_public_key_hash=inception,
+            inputs=[],
+            outputs=[],
+        )
+        txn.transaction_signature = pkh
+        return txn
+
+    def test_successors_from_dict_and_object(self):
+        pk = bytes.fromhex(self.pub)
+        from yadacoin.core.dualrotation import KELRotationElement
+
+        dict_tx = {"rotations": [{"public_key": self.pub}]}
+        obj_tx = Transaction(
+            txn_time=1,
+            version=8,
+            public_key=self.pub,
+            public_key_hash="yada1p0",
+            pq_public_key=self.pub,
+            inputs=[],
+            outputs=[],
+            rotations=[
+                KELRotationElement(
+                    public_key_hash="yada1p0",
+                    prerotated_key_hash="yada1p1",
+                    twice_prerotated_key_hash="yada1p2",
+                    public_key=self.pub,
+                )
+            ],
+        )
+        assert Transaction._pq_commitment_successors(dict_tx) == {pk}
+        assert Transaction._pq_commitment_successors(obj_tx) == {pk}
+
+    async def test_own_commitment_equal_to_prior_returns_early(self):
+        txn = self._txn("yada1own")
+        prior = self._txn("yada1prior")
+        with patch.object(
+            Transaction,
+            "_pq_commitment_from_tx",
+            side_effect=lambda item: (b"same", "inc", "yada1own", "id"),
+        ):
+            result = await txn.pq_committed_public_key(batch_txns=[prior])
+        assert result == b"same"
+
+    async def test_own_commitment_is_committed_successor(self):
+        txn = self._txn("yada1own")
+        prior = self._txn("yada1prior")
+        with patch.object(
+            Transaction,
+            "_pq_commitment_from_tx",
+            side_effect=lambda item: (
+                (b"own", "inc", "yada1own", "id")
+                if item is txn
+                else (b"prior", "inc", "yada1prior", "id")
+            ),
+        ):
+            with patch.object(
+                Transaction,
+                "_pq_commitment_successors",
+                return_value={b"own"},
+            ):
+                result = await txn.pq_committed_public_key(batch_txns=[prior])
+        assert result == b"own"
