@@ -8,14 +8,13 @@ Core repository: `feat/quadruple-implementation`, tag `v14.0.0`.
 | explorerapi | feat/quadruple-implementation | 3cb4eb8 | clean | https://github.com/pdxwebdev/explorerapi.git |
 | fileannouncement | feat/quadruple-implementation | 138ea4f | clean | https://github.com/pdxwebdev/fileannouncement.git |
 | graphapi | feat/quadruple-implementation | 149af6e | clean | https://github.com/pdxwebdev/graphapi.git |
-| integrationlab | feat/quadruple-implementation | 0a310b0 | clean | none |
+| integrationlab | feat/quadruple-implementation | 0a310b0 | clean | https://github.com/pdxwebdev/yadacoin-integrationlab.git |
 | keyrotation | feat/quadruple-implementation | 5a22067 | clean | https://github.com/pdxwebdev/keyrotation.git |
 | nodeapi | feat/quadruple-implementation | 109b659 | clean | https://github.com/pdxwebdev/nodeapi.git |
 | passwordrotation | feat/quadruple-implementation | 0bc3eb7 | clean | https://github.com/pdxwebdev/passwordrotation.git |
 | yadacoinpool_plugin | feat/quadruple-implementation | 35f426d | clean | https://github.com/pdxwebdev/yadacoinpool-plugin.git |
 
-All plugin repositories are tagged `v14.0.0` locally. Branches and tags are
-not pushed by this manifest step. `integrationlab` has no remote configured.
+All plugin repositories are tagged `v14.0.0` and pushed to origin.
 
 Release rule: deploy each plugin from its pinned commit above; do not use a
 floating checkout or detached HEAD.
