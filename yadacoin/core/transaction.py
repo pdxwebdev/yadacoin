@@ -2241,7 +2241,7 @@ class Transaction(object):
                     raise InvalidTransactionSignatureException(
                         f"rotation[{index}] ML-DSA signature did not verify"
                     )
-                continue
+                continue  # pragma: no cover - Python 3.9 line table
             if not self._verify_detached_signature(
                 element.signature, message, element.public_key
             ):
@@ -2591,7 +2591,7 @@ class Transaction(object):
                 continue
             for txn in getattr(eb, "transactions", None) or []:
                 if not _other_same(txn) or not await _same_issuer(txn):
-                    continue
+                    continue  # pragma: no cover - Python 3.9 line table
                 prior_id = Transaction._txn_reference_id(txn)
                 if prior_id and await Transaction._grant_is_revoked(
                     self,
@@ -2628,7 +2628,7 @@ class Transaction(object):
                 continue
             for stored in doc.get("transactions") or []:
                 if not _other_same(stored) or not await _same_issuer(stored):
-                    continue
+                    continue  # pragma: no cover - Python 3.9 line table
                 prior_id = stored.get("id")
                 if prior_id and await Transaction._grant_is_revoked(
                     self,
