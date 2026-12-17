@@ -59,15 +59,13 @@ if os.path.isdir(os.path.join(repo_root, 'node_dashboard')):
 
 a = Analysis(['app.py'],
              pathex=[spec_root, repo_root],
-	     binaries=[('C:\\Windows\\System32\\msvcp120.dll', 'msvcp120.dll',),
-                        ('C:\\Windows\\System32\\msvcr120.dll', 'msvcr120.dll',),
-                        ('..\\winlibs\\libeay32.dll', '.',),
+	     binaries=[('..\\winlibs\\libeay32.dll', '.',),
                         ('..\\winlibs\\libsecp256k1.dll', 'coincurve',)] + crypto_binaries,
               datas=[
 		('../static', 'static/'),
 		(mnemonic_wordlist, 'mnemonic/wordlist/'),
 	     ] + plugin_datas,
-             hiddenimports=['eccsnacks', 'chardet', 'Crypto.PublicKey._nist_ecc', 'Crypto.PublicKey.ECC'] + crypto_hidden + plugin_hidden + node_dashboard_hidden,
+             hiddenimports=['eccsnacks', 'chardet', 'Crypto.PublicKey._nist_ecc', 'Crypto.PublicKey.ECC', 'cryptography.hazmat.primitives.asymmetric.mldsa', 'cryptography.hazmat.primitives.asymmetric.mlkem', 'cryptography.hazmat.bindings._rust'] + crypto_hidden + plugin_hidden + node_dashboard_hidden,
              hookspath=[],
              runtime_hooks=[],
              excludes=[],

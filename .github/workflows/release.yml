@@ -212,13 +212,16 @@ jobs:
           grep -vE "pyrx" requirements.txt > filtered_requirements.txt
           python -m pip install --upgrade pip
           python -m pip install -r filtered_requirements.txt
-          python -m pip install pybind11 "pyinstaller==5.13.2" pytest==7.4.4
+          python -m pip install pybind11 "pyinstaller>=6.11,<7" pytest==7.4.4
           python -m pip install --no-build-isolation "git+https://github.com/pdxwebdev/pyrx"
           python -m pip install "setuptools<82"
           python -c "import pyrx, pathlib; print(pathlib.Path(pyrx.__file__).resolve())" > pyrx_pyd_path.txt
+          python -c "from cryptography.hazmat.backends.openssl.backend import backend; from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem; assert backend.mldsa_supported() and backend.mlkem_supported(), 'PQ primitives unavailable'; print('PQ primitives available')"
 
       - name: Sync HTTP plugins
         shell: bash
+        env:
+          YADA_PLUGIN_TAG: ${{ needs.release.outputs.tag }}
         run: |
           set -euo pipefail
           sh scripts/sync-plugins.sh
@@ -240,6 +243,13 @@ jobs:
 
       - name: Build with PyInstaller
         run: pyinstaller yadacoin/app.spec
+
+      - name: Smoke-test frozen executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./dist/YadaCoin/YadaCoin.exe --help > frozen_help.txt 2>&1
+          test -s frozen_help.txt
 
       - name: Zip the contents of dist directory
         run: |
