@@ -1,6 +1,6 @@
 # YadaCoin 14.0.0 Plugin Release Manifest
 
-Core repository: `feat/quadruple-implementation` @ `2d0b140d`, tag `v14.0.0`.
+Core repository: `feat/quadruple-implementation`, tag `v14.0.0`.
 
 | Plugin | Branch | Commit | Worktree | Remote |
 | --- | --- | --- | --- | --- |
