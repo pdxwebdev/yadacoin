@@ -925,6 +925,62 @@ class Transaction(object):
         return keys
 
     @staticmethod
+    def _pq_commitment_successor_addresses(tx):
+        """Return PQ successor addresses committed by a KEL transaction.
+
+        Includes precommitted hashes, not only revealed public keys, so a
+        signer that is still only a ``prerotated_key_hash`` /
+        ``twice_prerotated_key_hash`` is recognized as authorized.
+        """
+        from yadacoin.core.pqaddress import encode_pq_address
+
+        addresses = set()
+
+        def _add(value):
+            if isinstance(value, str) and value.startswith("yada1"):
+                addresses.add(value)
+                return
+            parsed = Transaction._pq_key_from_bytes(value)
+            if parsed:
+                addresses.add(encode_pq_address(parsed))
+
+        def _from_obj(obj, getter):
+            for field in (
+                "public_key_hash",
+                "prerotated_key_hash",
+                "twice_prerotated_key_hash",
+                "public_key",
+            ):
+                _add(getter(field, ""))
+
+        if isinstance(tx, dict):
+            for field in (
+                "prerotated_key_hash",
+                "twice_prerotated_key_hash",
+                "public_key_hash",
+            ):
+                _add(tx.get(field, ""))
+            for element in tx.get("rotations") or []:
+                if isinstance(element, dict):
+                    _from_obj(
+                        element,
+                        lambda key, default="", item=element: item.get(key, default),
+                    )
+        else:
+            for field in (
+                "prerotated_key_hash",
+                "twice_prerotated_key_hash",
+                "public_key_hash",
+            ):
+                _add(getattr(tx, field, ""))
+            for element in getattr(tx, "rotations", None) or []:
+                _from_obj(
+                    element,
+                    lambda key, default="", item=element: getattr(item, key, default),
+                )
+        return addresses
+
+    @staticmethod
     def _tx_matches_inception(tx, inception):
         if isinstance(tx, dict):
             return (
@@ -1121,10 +1177,23 @@ class Transaction(object):
             own_key = next(iter(own_commitments))
             if own_key in prior_commitments:
                 return own_key
+            from yadacoin.core.pqaddress import encode_pq_address
+
+            own_address = None
+            try:
+                own_address = encode_pq_address(own_key)
+            except Exception:
+                pass
             successors = set()
+            successor_addresses = set()
             for prior_tx in prior_txns:
                 successors.update(self._pq_commitment_successors(prior_tx))
-            if own_key in successors:
+                successor_addresses.update(
+                    self._pq_commitment_successor_addresses(prior_tx)
+                )
+            if own_key in successors or (
+                own_address and own_address in successor_addresses
+            ):
                 return own_key
 
         commitments = own_commitments | prior_commitments

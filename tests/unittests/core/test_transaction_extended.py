@@ -3481,3 +3481,49 @@ class TestPQCommitmentSuccessors(AsyncTestCase):
             ):
                 result = await txn.pq_committed_public_key(batch_txns=[prior])
         assert result == b"own"
+
+    async def test_own_commitment_is_precommitted_successor_address(self):
+        from yadacoin.core.pqaddress import encode_pq_address
+
+        own = self._txn("yada1own")
+        prior = self._txn("yada1prior")
+        own_key = bytes.fromhex(self.pub)
+        prior.prerotated_key_hash = encode_pq_address(own_key)
+        with patch.object(
+            Transaction,
+            "_pq_commitment_from_tx",
+            side_effect=lambda item: (
+                (own_key, "inc", "yada1own", "id")
+                if item is own
+                else (b"prior", "inc", "yada1prior", "id")
+            ),
+        ):
+            result = await own.pq_committed_public_key(batch_txns=[prior])
+        assert result == own_key
+
+    def test_successor_addresses_dict_and_object(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.pqaddress import encode_pq_address
+
+        pk = self.pub
+        addr = encode_pq_address(bytes.fromhex(pk))
+        dict_tx = {
+            "twice_prerotated_key_hash": addr,
+            "rotations": [{"public_key": pk, "prerotated_key_hash": "yada1pre"}],
+        }
+        obj_tx = SimpleNamespace(
+            public_key_hash="",
+            prerotated_key_hash="",
+            twice_prerotated_key_hash="",
+            rotations=[
+                SimpleNamespace(
+                    public_key=pk,
+                    prerotated_key_hash="yada1pre",
+                    twice_prerotated_key_hash="",
+                    public_key_hash="",
+                )
+            ],
+        )
+        assert addr in Transaction._pq_commitment_successor_addresses(dict_tx)
+        assert addr in Transaction._pq_commitment_successor_addresses(obj_tx)

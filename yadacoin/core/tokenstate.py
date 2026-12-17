@@ -60,6 +60,11 @@ class TokenState:
             addresses.update(item["to"] for item in operation.transfers)
         elif operation.op == "mint":
             addresses = {operation.to}
+        elif operation.op == "create":
+            minter = getattr(operation, "minter", None)
+            if not minter:
+                return
+            addresses = {minter}
         else:
             return
         for address in addresses:

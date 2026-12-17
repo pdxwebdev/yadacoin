@@ -79,15 +79,15 @@ Merge model for the feature branch: one merge from `master` before the first tas
 Goal: ERC20-style fungible tokens on YadaCoin, usable for a wrapped bridged asset, without touching UTXO outputs.
 
 In scope:
-- `create`, `transfer`, `approve`, `transfer_from`, `mint`, `burn`, `pause`, `unpause`.
-- Token balances and allowances keyed by KEL inception tag.
+- `create`, `transfer`, `transfer_with_permit`, `mint`, `burn`, `pause`, `unpause`.
+- Token balances and per-owner permit nonces keyed by KEL inception tag.
 - Fork-gated activation.
 - Rollback on reorg.
 
 Out of scope for v1:
 - Native multi-asset outputs (change `get_output_hashes` format).
 - General contracts, loops, or storage opcodes.
-- Off-chain permits. Signed off-chain approvals are replaced by `approve`.
+- `approve`, `transfer_from`, and allowance state. Owner-signed permits are the only delegated-transfer mechanism.
 - Bridge adapter implementation (Section 13). Only the mint path needed by the bridge is in v1.
 - Non-fungible tokens.
 
@@ -142,18 +142,18 @@ Relationship shape (unchanged hashing rules apply; `relationship_hash` commits t
 |---|---|---|---|
 | `create` | any KEL identity | `name`, `symbol`, `decimals` (0–18), optional `max_supply`, `minter` (KEL inception pkh), `paused` | creates `tokens` row; `token_id` = this txn's id |
 | `transfer` | holder | `token_id`, `transfers[]` | moves balances |
-| `approve` | holder | `token_id`, `spender`, `value` | sets `allowance[token_id][holder][spender] = value` |
-| `transfer_from` | spender | `token_id`, `owner`, `transfers[]` | moves balance `owner -> transfers`, decrements allowance |
+| `transfer_with_permit` | permit spender | `token_id`, `owner`, `transfers[]`, `permit`, `proof` | verifies owner permit, moves balance `owner -> transfers`, consumes nonce |
 | `mint` | minter only | `token_id`, `to`, `amount` | mints, bounded by `max_supply` |
 | `burn` | holder | `token_id`, `amount` | reduces balance and total supply |
 | `pause` / `unpause` | issuer (or `minter` if unset) | `token_id` | sets `paused` |
 
 Rules:
 - All balances checked against `transfers` sum, integer.
-- `approve` stores the literal value. `uint128` max means "do not decrement on `transfer_from`".
-- If `allowance < total` on `transfer_from`, the op is invalid; no partial fills.
+- A permit is one-time and binds `(token_id, owner, spender, value, nonce, expires_at_block)`.
+- Transfers under the permit must total at most `value`; a partial transfer consumes the whole permit.
+- The nonce is monotonic per `(token_id, owner)`; there is no allowance storage.
 - Non-issuer `mint` or `pause` by anyone else is invalid. `create` has no `token_id`.
-- All ops require version >= 7.
+- All ops require version 8 (fused v8 transaction).
 - Every op is an unconfirmed KEL entry. It must pass KEL verification rules.
 
 ### 4.3 Canonical serialization
@@ -172,7 +172,7 @@ Contents:
 class TokenOperationException(Exception)
 class TokenOperation:
     RELATIONSHIP_KEY = "token"
-    OPS = frozenset({"create","transfer","approve","transfer_from","mint","burn","pause","unpause"})
+    OPS = frozenset({"create","transfer","transfer_with_permit","mint","burn","pause","unpause"})
     def __init__(self, op, **kwargs)
     @staticmethod from_dict(data: dict) -> TokenOperation
     @staticmethod from_relationship(relationship: dict) -> TokenOperation
@@ -186,7 +186,7 @@ class TokenStorage:                      # mongo thin wrapper
     async def apply(events)
     async def reverse(events)
     async def balance_of(token_id, account)
-    async def allowance_of(token_id, owner, spender)
+    async def permit_nonce(token_id, owner)
     async def token_exists(token_id) / get_token(token_id)
     async def has_onchain_inception(inception_pkh) -> bool
 ```
@@ -222,8 +222,8 @@ if block.index >= CHAIN.TOKEN_OPERATIONS_FORK:
 For each txn in `block.transactions` in order:
 1. Skip if relationship is not `TokenOperation`.
 2. Skip unless this txn is a **confirming** KEL entry whose pair is an unconfirmed entry in the same block (`classify_key_event_flag` from `keyeventlog.py`). The pair logic is the only place that knows both halves are present; do not duplicate it in the hook. Encapsulate in `TokenLedger.pair_and_select(block.transactions)`.
-3. For each pair, build `TokenOperation` from the unconfirmed entry, check `version >= 7`, then `TokenLedger.apply` with `block_index` and `txn_id`.
-4. Write `token_events` rows with `(token_id, block_index, txn_id, seq, op, account, delta_balance, delta_allowance, ...)`. `events` rows plus `token_balances`/`token_allowances` deltas are written in one transaction if the deployment runs replica-set transactions; otherwise idempotent upserts keyed by `(txn_id, seq)` make replay safe. **Decision for orchestrator**: match existing patterns in `mongo.py`; if no multi-document transactions exist there, use idempotent upserts.
+3. For each fused v8 transaction, build `TokenOperation` from the relationship, check `version == 8`, then `TokenLedger.apply` with `block_index` and `txn_id`.
+4. Write `token_events` rows with `(token_id, block_index, txn_id, seq, op, account, delta_balance, permit_owner, permit_nonce, ...)`. `events` rows plus balance/permit-nonce state are written together; idempotent upserts keyed by `(txn_id, seq)` make replay safe.
 
 ### 6.3 Ordering within a block
 
@@ -233,16 +233,16 @@ KEL `select_kel_chains_for_block` already enforces root-first ordering and prefi
 
 New flag `check_token_ops`, default False. When true, run, in this order:
 
-1. `self.version >= 7`, else `InvalidTransactionException`.
+1. `self.version == 8`, else `InvalidTransactionException`.
 2. `relationship` is `TokenOperation`, else pass (not a token op).
 3. `validate_structure()` (no DB).
 4. Acting identity resolution: `self.prev_public_key_hash` must map to an on-chain KEL inception. Reuse `KeyEventLog` lookup path used by spend authorization. Reject if the actor has no inception.
-5. Recipient / owner / spender resolution for `transfer`, `mint` (`to`), `approve` (`spender`), `transfer_from` (`owner`): each must have an on-chain inception. Plain addresses are rejected. Query `key_event_log` for the earliest on-chain entry with `inception_public_key_hash == target` (or the existing helper used by `inception_for_address`).
-6. Balance / allowance / supply checks against `tokens`, `token_balances`, `token_allowances`, using a consistent snapshot of the state **before** this block plus prior ops in this block (pass a mutable per-block overlay from `block.py`; identical pattern to in-block KEL tagging). If a block overlay is impractical for the first milestone, apply sequentially and keep the block-scoped overlay in `Block.verify` only.
+5. Recipient / owner resolution for `transfer`, `mint` (`to`), `transfer_with_permit` (`owner` and destinations), and `create` (`minter` when set): each must have an on-chain inception. Plain addresses are rejected.
+6. Balance / permit-nonce / supply checks against `tokens`, `token_balances`, and permit nonces, using a consistent snapshot of the state **before** this block plus prior ops in this block.
 7. `mint`: `total_supply + amount <= max_supply` unless `max_supply` is absent. `minter` must equal the acting inception.
 8. `burn`: balance sufficient; reduce `total_supply`.
 9. `pause`/`unpause`: actor is issuer (the `create` op author) or `minter` if set.
-10. `paused` blocks `transfer`, `transfer_from`, `mint`, `burn`. `approve` stays allowed.
+10. `paused` blocks `transfer`, `transfer_with_permit`, `mint`, and `burn`.
 
 Raise `TokenOperationException(message, txn=self)` for all failures; subclass `KELException` only if you want it logged by the KEL path. Do not reuse takedown exceptions.
 
@@ -258,7 +258,7 @@ Add `TokenLedger` helpers only. No HTTP in `core/`. UI reads come from a new HTT
 |---|---|---|
 | `tokens` | `token_id` | unique `token_id` |
 | `token_balances` | `(token_id, account)` | unique compound |
-| `token_allowances` | `(token_id, owner, spender)` | unique compound |
+| `token_permit_nonces` | `(token_id, owner)` | unique compound |
 | `token_events` | `(txn_id, seq)` | `token_id`+`block_index`, `account`+`block_index`, unique `(txn_id, seq)` |
 
 `token_id` is a string (64 hex). `account` is the inception `public_key_hash` string. All amounts are stored as `Decimal128` or as int64-safe decimal strings — pick strings in v1 (matches output encoding).
@@ -293,12 +293,12 @@ Required changes in `block.py`:
 `insert_block` (`consensus.py` ~L788): before `blocks.delete_many({"index": {"$gte": block.index}})`:
 
 1. `events = db.token_events.find({"block_index": {"$gte": block.index}}).sort([("block_index", -1), ("seq", -1)])`
-2. Apply inverse deltas to `token_balances` / `token_allowances` / `tokens`.
+2. Apply inverse deltas to `token_balances` / permit nonces / `tokens`.
 3. `delete_many(token_events, {"block_index": {"$gte": block.index}})`
 
 For competing forks during sync (`extra_blocks`), token state must be computed against the parent state. `Transaction.verify` already accepts `extra_blocks`; the token check must use the same overlay. Simplest correct approach for v1:
 
-- `TokenStorage.snapshot()` returns an object capturing `tokens`, `token_balances`, `token_allowances` at a fixed `min_index` into a temp set of dicts.
+- `TokenStorage.snapshot()` returns an object capturing `tokens`, `token_balances`, and permit nonces at a fixed `min_index` into a temp set of dicts.
 - Overlay only the token deltas of `extra_blocks` onto the snapshot for verification.
 - On accept, write events; on reject, drop the overlay.
 
@@ -332,7 +332,7 @@ HTTP (new small plugin, not core): `plugins/tokenapi/handlers.py` following the 
 - `/token/v1/list`
 - `/token/v1/info?token_id=`
 - `/token/v1/balance?inception=`
-- `/token/v1/allowance?token_id=&owner=&spender=`
+- `/token/v1/permit-nonce?token_id=&owner=`
 - `/token/v1/history?token_id=&account=`
 
 All responses use string amounts and inception pkh accounts. No signing endpoints in the plugin.
@@ -341,8 +341,7 @@ CLI (`cli/`): commands under a new `token` group following `cli/EXAMPLES.md`:
 
 - `token create --symbol XXX --name ... --decimals 8 [--max-supply N] [--minter <pkh>]`
 - `token transfer --token-id ... --to pkh --amount N`
-- `token approve --token-id ... --spender pkh --value N`
-- `token transfer-from --token-id ... --owner pkh --to pkh --amount N`
+- permits are owner-signed off-chain and submitted through `transfer_with_permit`
 - `token balance --token-id ... [--account pkh]`
 - `token mint`, `token burn`, `token pause`, `token unpause`
 
@@ -356,10 +355,10 @@ Client wallet (`static/`) out of scope for v1. The CLI is the reference implemen
 
 Unit (`tests/unittests/core/`):
 - `test_tokenoperation.py`: op round-trip, canonical string, invalid amounts, unknown op, size cap.
-- `test_token_ledger.py`: `create`/`transfer`/`approve`/`transfer_from`/`mint`/`burn`/`pause` effects, uint128-max allowance, overspend rejection, max_supply overflow, paused rejection.
-- `test_token_rollback.py`: build a block with 2 ops, apply, reorg to before it, assert balances and allowances are restored exactly.
+- `test_token_ledger.py`: `create`/`transfer`/`transfer_with_permit`/`mint`/`burn`/`pause` effects, permit nonce monotonicity and expiry, overspend rejection, max_supply overflow, paused rejection.
+- `test_token_rollback.py`: build a block with 2 ops, apply, reorg to before it, assert balances and permit nonces are restored exactly.
 - `test_token_pairing.py`: unconfirmed without confirming is rejected from state; confirming-without-root is rejected; both in one block apply once.
-- `test_token_mempool.py`: two ops on the same tip are rejected; chaining via mempool works; `select_kel_chains_for_block` keeps both entries of a pair above the cap cut.
+- `test_token_mempool.py`: two ops on the same tip are rejected; chaining via mempool works; fused v8 token transactions survive the block-cap cut.
 - `test_token_kel.py`: token op must be KEL-signed; non-KEL actor rejected; `transfer` to plain address rejected; inception resolution for actor and recipient.
 
 Block tests (`test_block.py`):
@@ -390,7 +389,7 @@ Mint requires a bridge attestation bound to `burn` on the source chain. Attestat
 | R7 | Whether `pair` ranking must also be applied to coinbase/payout templates | M2 | miner template |
 | R8 | Replica-set transactions availability for atomic state apply (if absent, idempotent upserts) | M2 | ops |
 
-Accepted risks (documented, no action): allowance overwrite race, per-identity sequential throughput, two prerotated keys per op, 1000-txn block cap.
+Accepted risks (documented, no action): permit nonce ordering per owner, per-identity sequential throughput, two prerotated keys per op, 1000-txn block cap.
 
 ---
 
@@ -406,7 +405,7 @@ Dependency-ordered. Each task lists its exit test.
 **M1 done exit**: ledger unit-tested in memory; no block changes.
 
 **M2 — State, consensus, and block**
-4. Mongo collections + indexes in `mongo.py` (`tokens`, `token_balances`, `token_allowances`, `token_events`). Exit: index creation test.
+4. Mongo collections + indexes in `mongo.py` (`tokens`, `token_balances`, `token_events`; permit nonces stored with token state). Exit: index creation test.
 5. `TokenStorage` mongo implementation + `TokenLedger.apply/reverse`. Exit: unit tests.
 6. `token_events` write inside `consensus.insert_block` gated on fork; reorg reversal before the blocks delete. Exit: `test_token_rollback.py` passes.
 7. `verify()` token checks + `check_token_ops=True` wired through `block.py` (`validate_transactions`, `verify`), behind the fork. Exit: fork-boundary test passes.

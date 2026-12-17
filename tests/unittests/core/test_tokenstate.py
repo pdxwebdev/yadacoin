@@ -194,3 +194,37 @@ def test_token_recipient_lookup_failure_is_missing_kel():
     ):
         with pytest.raises(ValueError, match="no on-chain KEL inception"):
             asyncio.run(state._validate_recipients(operation))
+
+
+def test_token_create_minter_requires_onchain_kel():
+    from unittest.mock import AsyncMock, patch
+
+    import pytest
+
+    from yadacoin.core.keyeventlog import KeyEventLog
+
+    _, public_key = pqcrypto.pq_keypair_from_seed(bytes([23]) * 32)
+    minter = encode_pq_address(public_key)
+    state = TokenState(KelFakeDB())
+    operation = TokenOperation(
+        "create",
+        name="Minter Check",
+        symbol="MNC",
+        decimals=0,
+        minter=minter,
+    )
+    with patch.object(KeyEventLog, "get_latest", AsyncMock(return_value=None)):
+        with pytest.raises(ValueError, match="no on-chain KEL inception"):
+            asyncio.run(state._validate_recipients(operation))
+    with patch.object(
+        KeyEventLog, "get_latest", AsyncMock(return_value=object())
+    ) as latest:
+        asyncio.run(state._validate_recipients(operation))
+    latest.assert_awaited_once()
+
+    with patch.object(
+        KeyEventLog, "get_latest", AsyncMock(return_value=None)
+    ) as latest:
+        no_minter = TokenOperation("create", name="No Minter", symbol="NOM", decimals=0)
+        asyncio.run(state._validate_recipients(no_minter))
+    latest.assert_not_awaited()
