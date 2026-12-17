@@ -95,6 +95,15 @@ class FastGraphRule2(Exception):
     pass
 
 
+def _kel_chain_tip(entry):
+    rotations = getattr(entry, "rotations", None)
+    if isinstance(rotations, (list, tuple)) and rotations:
+        halves = entry.expand_multi_rotation_events()
+        if halves:
+            return halves[-1]
+    return entry
+
+
 class Block(object):
     # Memory optimization
     __slots__ = (
@@ -820,7 +829,7 @@ class Block(object):
             if root.transaction_signature in claimed:
                 continue
             chain = [root]
-            prev = root
+            prev = _kel_chain_tip(root)
             prev_flag = classify_key_event_flag(root)
             while True:
                 kids = [
@@ -846,7 +855,7 @@ class Block(object):
                     break
                 nxt = valid_kids[0]
                 chain.append(nxt)
-                prev = nxt
+                prev = _kel_chain_tip(nxt)
                 prev_flag = classify_key_event_flag(nxt)
 
             Block.tag_kel_chain_entries(
@@ -1165,7 +1174,7 @@ class Block(object):
                 continue
 
             chain = [root]
-            prev = root
+            prev = _kel_chain_tip(root)
             prev_flag = classify_key_event_flag(root)
             # If root is inception, validate its own shape.
             if (
@@ -1243,7 +1252,7 @@ class Block(object):
                     valid_kids = ranked[:1]
                 nxt = valid_kids[0]
                 chain.append(nxt)
-                prev = nxt
+                prev = _kel_chain_tip(nxt)
                 prev_flag = classify_key_event_flag(nxt)
 
             if not chain:

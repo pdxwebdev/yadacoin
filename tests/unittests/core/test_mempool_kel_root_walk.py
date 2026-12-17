@@ -2067,3 +2067,20 @@ class TestTemplateKelDoesNotDiscardAnnouncement(AsyncTestCase):
         self.assertIn(tmpl, accepted)
         self.assertNotIn(mem, accepted)
         self.assertNotIn(mem, txns)
+
+
+class TestKelChainTipProjection(AsyncTestCase):
+    async def test_fused_tip_expands_to_confirming_half(self):
+        from unittest.mock import MagicMock
+
+        from yadacoin.core.block import _kel_chain_tip
+
+        fused = MagicMock()
+        fused.rotations = [object(), object()]
+        confirming = object()
+        fused.expand_multi_rotation_events.return_value = [object(), confirming]
+        assert _kel_chain_tip(fused) is confirming
+
+        plain = MagicMock()
+        plain.rotations = []
+        assert _kel_chain_tip(plain) is plain
