@@ -873,14 +873,21 @@ class TU(object):  # Transaction Utilities
         sign the transaction hash, which is what keeps a stolen Kn+1 from
         rotating the KEL without Kn+2.
 
-        This is the fused replacement for the two-transaction U/C pair built by
-        ``_send_with_kel``.  It is not yet wired into the spend path — the
-        broadcast, ratchet-anchor update, and fork gating are described in
-        docs/kel_dual_rotation_v8.md.
+        Deprecated test-only helper: it signs a version-8 transaction with
+        secp256k1 keys, which is invalid on production networks.  Use
+        ``yadacoin.core.pqv8.build_pq_multi_rotation_txn`` for real v8
+        transactions.
         """
         import time as _time
 
         from bitcoin.wallet import P2PKHBitcoinAddress
+        from yadacoin.core.config import Config
+
+        if getattr(Config(), "network", "") != "regnet":
+            raise ValueError(
+                "legacy build_multi_rotation_txn is regnet test-only; "
+                "use yadacoin.core.pqv8.build_pq_multi_rotation_txn"
+            )
         from coincurve import PrivateKey as CcPrivateKey
 
         from yadacoin.core.chain import CHAIN

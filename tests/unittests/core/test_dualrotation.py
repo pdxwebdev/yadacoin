@@ -884,3 +884,18 @@ class TestBuildMultiRotationTxnWithInputs(AsyncTestCase):
         )
         self.assertTrue(txn.inputs)
         txn.validate_rotations_structure()
+
+
+class TestLegacyBuilderProductionGuard(AsyncTestCase):
+    async def asyncSetUp(self):
+        yadacoin.core.config.CONFIG = Config()
+        Config().network = "mainnet"
+
+    async def test_legacy_builder_rejects_production_network(self):
+        keys = _key_chain(4)
+        tip = MockTip("1TipPublicKeyHashTipPublicKeyHashTipPub")
+        with self.assertRaises(ValueError) as ctx:
+            await TU.build_multi_rotation_txn(
+                tip, keys, outputs=[{"to": "1Recipient", "value": 1.0}]
+            )
+        self.assertIn("build_pq_multi_rotation_txn", str(ctx.exception))
