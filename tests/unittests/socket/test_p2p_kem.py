@@ -133,3 +133,18 @@ def test_ml_dsa_only_handshake_signature_helpers():
     _, other = pqcrypto.pq_keypair_from_seed(bytes([78]) * 32)
     assert not rpc._verify_auth(signature, transcript, b"", other, True)
     assert not rpc._verify_auth(signature, transcript + "x", b"", public_key, True)
+
+
+def test_client_kem_offer_is_gated_to_fork():
+    from types import SimpleNamespace
+
+    from yadacoin.core.chain import CHAIN
+    from yadacoin.tcpsocket.node import NodeSocketClient
+
+    rpc = object.__new__(NodeSocketClient)
+    rpc.config = SimpleNamespace(
+        LatestBlock=SimpleNamespace(block=SimpleNamespace(index=CHAIN.ML_KEM_FORK - 1))
+    )
+    assert rpc._kem_offer_active() is False
+    rpc.config.LatestBlock.block.index = CHAIN.ML_KEM_FORK
+    assert rpc._kem_offer_active() is True

@@ -4894,6 +4894,13 @@ class NodeSocketClient(RPCSocketClient, NodeRPC):
         super(NodeSocketClient, self).__init__()
         self.config = Config()
 
+    def _kem_offer_active(self) -> bool:
+        try:
+            height = int(self.config.LatestBlock.block.index)
+        except (AttributeError, TypeError, ValueError):
+            return False
+        return CHAIN.ml_kem_fork_active(height)
+
     async def connect(self, peer: Peer):
         try:
             stream = await super(NodeSocketClient, self).connect(peer)
@@ -4910,7 +4917,7 @@ class NodeSocketClient(RPCSocketClient, NodeRPC):
             stream._ecdh_priv = _ecdh_priv
             _kem_priv = None
             _kem_pub = ""
-            if SessionCipher.kem_available():
+            if SessionCipher.kem_available() and self._kem_offer_active():
                 _kem_priv, _kem_pub = SessionCipher.generate_kem_keypair()
             stream._kem_priv = _kem_priv
             stream._kem_pub_sent = _kem_pub
