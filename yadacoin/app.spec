@@ -63,6 +63,8 @@ a = Analysis(['app.py'],
                         ('..\\winlibs\\libsecp256k1.dll', 'coincurve',)] + crypto_binaries,
               datas=[
 		('../static', 'static/'),
+		(os.path.join(repo_root, 'VERSION'), '.'),
+		(os.path.join(repo_root, 'MIN_VERSION'), '.'),
 		(mnemonic_wordlist, 'mnemonic/wordlist/'),
 	     ] + plugin_datas,
              hiddenimports=['eccsnacks', 'chardet', 'Crypto.PublicKey._nist_ecc', 'Crypto.PublicKey.ECC', 'cryptography.hazmat.primitives.asymmetric.mldsa', 'cryptography.hazmat.primitives.asymmetric.mlkem', 'cryptography.hazmat.bindings._rust'] + crypto_hidden + plugin_hidden + node_dashboard_hidden,
