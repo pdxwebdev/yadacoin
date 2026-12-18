@@ -247,8 +247,13 @@ jobs:
       - name: Smoke-test frozen executable
         shell: bash
         run: |
-          set -euo pipefail
+          set +e
           ./dist/YadaCoin/YadaCoin.exe --help > frozen_help.txt 2>&1
+          code=$?
+          set -e
+          cat frozen_help.txt || true
+          echo "frozen exit=$code"
+          test "$code" -eq 0
           test -s frozen_help.txt
 
       - name: Zip the contents of dist directory
