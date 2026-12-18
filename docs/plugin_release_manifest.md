@@ -1,6 +1,6 @@
-# YadaCoin 14.0.0 Plugin Release Manifest
+# YadaCoin 14.0.1 Plugin Release Manifest
 
-Core repository: `feat/quadruple-implementation`, tag `v14.0.0`.
+Core repository: `feat/quadruple-implementation`, tag `v14.0.1`.
 
 | Plugin | Branch | Commit | Worktree | Remote |
 | --- | --- | --- | --- | --- |
@@ -14,7 +14,7 @@ Core repository: `feat/quadruple-implementation`, tag `v14.0.0`.
 | passwordrotation | feat/quadruple-implementation | 0bc3eb7 | clean | https://github.com/pdxwebdev/passwordrotation.git |
 | yadacoinpool_plugin | feat/quadruple-implementation | 35f426d | clean | https://github.com/pdxwebdev/yadacoinpool-plugin.git |
 
-All plugin repositories are tagged `v14.0.0` and pushed to origin.
+All plugin repositories are tagged `v14.0.1` and pushed to origin.
 
 Release rule: deploy each plugin from its pinned commit above; do not use a
 floating checkout or detached HEAD.
