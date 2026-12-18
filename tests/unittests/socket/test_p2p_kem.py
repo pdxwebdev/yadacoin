@@ -44,6 +44,12 @@ def test_auth_transcript_binds_kem_material():
     )
     assert legacy != hybrid
     assert "kem-pub" in hybrid and "kem-ct" in hybrid
+    assert (
+        NodeRPC._auth_transcript(
+            "c", "s", "ctip", "stip", "challenge", client_kem_pub="kem-pub"
+        )
+        == legacy
+    )
     changed = NodeRPC._auth_transcript(
         "c",
         "s",

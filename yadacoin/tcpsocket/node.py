@@ -2747,7 +2747,7 @@ class NodeRPC(BaseRPC):
             server_kel_tip_pkh or "",
             challenge or "",
         ]
-        if client_kem_pub or server_kem_ct:
+        if client_kem_pub and server_kem_ct:
             fields.extend([client_kem_pub, server_kem_ct])
         auth_scheme = auth_scheme if isinstance(auth_scheme, str) else ""
         if auth_scheme:
