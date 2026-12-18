@@ -18,10 +18,9 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 # Plugins ship in the image at /app/plugins, same path existing nodes already use.
 # A /plugins volume is optional and must not replace this directory.
-ARG YADA_PLUGIN_TAG
 COPY . .
 RUN mkdir -p /app/plugins && \
-    YADA_PLUGIN_TAG="${YADA_PLUGIN_TAG}" YADA_PLUGINS_DIR=/app/plugins sh scripts/sync-plugins.sh && \
+    YADA_PLUGINS_DIR=/app/plugins sh scripts/sync-plugins.sh && \
     for req in /app/plugins/*/requirements.txt; do \
       [ -f "$req" ] || continue; \
       pip install -r "$req"; \

@@ -26,7 +26,7 @@ while IFS="$(printf '\t')" read -r name url; do
   [ -n "${name:-}" ] || continue
   case "$name" in \#*) continue ;; esac
   if [ -d "$dest/$name/.git" ] || [ -f "$dest/$name/.git" ]; then
-    git -C "$dest/$name" fetch --tags --force --quiet || true
+    git -C "$dest/$name" fetch --tags --force --prune --prune-tags --quiet || true
     checkout_tag "$dest/$name"
     continue
   fi
@@ -35,7 +35,7 @@ while IFS="$(printf '\t')" read -r name url; do
   esac
   tmp=$(mktemp -d)
   if git clone --depth 1 "$url" "$tmp/$name" && [ -f "$tmp/$name/handlers.py" ]; then
-    git -C "$tmp/$name" fetch --tags --force --quiet || true
+    git -C "$tmp/$name" fetch --tags --force --prune --prune-tags --quiet || true
     checkout_tag "$tmp/$name"
     rm -rf "$dest/$name"
     mv "$tmp/$name" "$dest/$name"
