@@ -4,7 +4,7 @@ Status as of the `feat/quadruple-implementation` branch.
 
 ## Code gates
 
-- [x] `VERSION` is `14.0.3`; `MIN_VERSION` remains `11.0.27` until activation.
+- [x] `VERSION` is `14.0.4`; `MIN_VERSION` remains `11.0.27` until activation.
 - [x] All production activation heights are at or below `627000`.
 - [x] PQ-only v8: single ML-DSA transaction signatures (no per-input signatures), PQ KEL
   keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
@@ -22,19 +22,20 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] Tokens are permits-only with one-time nonces, expiry, ML-DSA owner proof,
   issuer/minter pause, recipient KEL inception, caps, and takedown exemption.
 - [x] `yadacoin.core` unit coverage: **100.00%**.
-- [x] Full unit suite: **3,612 passed**.
-- [x] In-process integration scenarios: **29 passed**.
+- [x] Full unit suite: **3,639 passed**.
+- [x] In-process integration scenarios: **31 passed**.
 - [x] Browser client transition (Playwright): v7 password inception before the
   fork, node-reported activation height, then v8 `yada1` site registration;
   scroller node-pay route after the fork, born-v8 rotate, peer propagation,
   explorer fork-block rendering, node-announce funded 12.5 collateral and
   mined broadcast, mined PQ derived-child rotation, and lab UI browser run:
-  **8 passed**.
+  **10 passed**.
 - [x] Live regnet `h-1 / h / h+1` rehearsal: v7 coinbase at `h-1`, PQ block key
   and v8 coinbase at `h` and `h+1`: **1 passed**.
 - [x] Four-node v8 regnet convergence soak over 30 blocks (TCP propagation).
 - [x] Extended four-node soak: 80 blocks, converged at 624507 in 190.8s, PQ tip.
 - [x] Four-node token activity: signed v8 token create mined and applied on all nodes.
+- [x] Full-cluster fork transition regnet tests: **2 passed, 1 xfailed** (strict expected xfail).
 - [ ] 24h soak with sustained token activity.
 - [x] Live `h-1 / h / h+1` regnet rehearsal.
 - [x] Live post-fork four-node handshake confirms every peer uses X25519+ML-KEM-768.

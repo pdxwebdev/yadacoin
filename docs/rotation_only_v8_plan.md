@@ -98,20 +98,23 @@ Files: `tests/integration/scenarios/*`, `tests/integration/engine.py`,
 
 ## 5. Validation evidence (branch state)
 
-- Unit suite: `3635 passed` with `yadacoin.core` 100% coverage (16,702 stmts).
+- Unit suite: `3639 passed` with `yadacoin.core` 100% coverage (16,749 stmts).
 - Plugin tests: 31 passed; passwordrotation TS typecheck + v8/signing validators;
   wallet `npm run test:pq` 4 passed.
 - Integration: PQ vectors, scenario DSL, runner 31 passed.
 - Live regnet: canonical multi-rotation endpoint, single-rotation wallet
   initialization mined with rotation-only stored doc, client transition (3),
   PQ QR browser scan, node announcement, derived child, activation/soak (2),
-  and remaining browser suite (smoke/scroller/explorer/lab) all passed.
+  remaining browser suite (smoke/scroller/explorer/lab), P2P KEM (2),
+  transaction endpoint (4), PQ spend (1), and full-cluster fork transition
+  (2 passed, 1 strict xfailed) all passed.
 - Mongo query/index migration uses wildcard KEL indexes plus a partial unique
   `rotations.prev_public_key_hash` + `rotations.public_key_hash` slot index
   (`kel_slot_unique_v2`).
 
 ## 6. Release/deployment state
 
-Local implementation and client/plugin changes are committed on the feature
-branches. Core version remains `14.0.3`; release bump/tag, remote push, and
-controlled-node deployment have not been performed yet.
+Core `v14.0.4`, plugin releases, wallet app, and architecture docs are
+committed, tagged, and pushed. Controlled-node deployment and the remaining
+release gates (24h soak, independent audit, public testnet rehearsal) are still
+pending.
