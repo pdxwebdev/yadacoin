@@ -33,7 +33,11 @@ def test_crossing_branch_announcement_fork_converges(regnet):
 def test_migration_fork_marker_present_no_truncation_on_restart(regnet):
     start = START
     fork = start + 5
-    cluster = regnet(start_height=start, forks={"KEL_PROTOCOL_REVERIFY_FORK": fork})
+    cluster = regnet(
+        start_height=start,
+        forks={"KEL_PROTOCOL_REVERIFY_FORK": fork},
+        window=5000,
+    )
     cluster.start()
     cluster.mine(count=20)
     before = cluster.wait_converged()
@@ -58,7 +62,9 @@ def test_migration_marker_absent_truncates_on_restart(regnet):
     start = START
     start_fork = start + 5
     cluster = regnet(
-        start_height=start, forks={"KEL_PROTOCOL_REVERIFY_FORK": start_fork}
+        start_height=start,
+        forks={"KEL_PROTOCOL_REVERIFY_FORK": start_fork},
+        window=5000,
     )
     cluster.start()
     cluster.mine(count=20)

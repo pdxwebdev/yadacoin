@@ -2084,3 +2084,148 @@ class TestKelChainTipProjection(AsyncTestCase):
         plain = MagicMock()
         plain.rotations = []
         assert _kel_chain_tip(plain) is plain
+
+
+class TestKelHeightGating(AsyncTestCase):
+    async def test_kel_txn_allowed_at_height_rules(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.branchannouncement import BranchAnnouncement
+        from yadacoin.core.chain import CHAIN
+        from yadacoin.core.keyeventlog import kel_txn_allowed_at_height
+
+        self.assertTrue(kel_txn_allowed_at_height(None, None))
+        self.assertTrue(kel_txn_allowed_at_height(None, "bad"))
+
+        branch = SimpleNamespace(relationship=BranchAnnouncement("C", "D"))
+        self.assertFalse(
+            kel_txn_allowed_at_height(branch, CHAIN.KEL_BRANCH_ANNOUNCEMENT_FORK - 1)
+        )
+        self.assertTrue(
+            kel_txn_allowed_at_height(branch, CHAIN.KEL_BRANCH_ANNOUNCEMENT_FORK)
+        )
+
+        typed = SimpleNamespace(
+            relationship=BranchAnnouncement("C", "D", type="livestream")
+        )
+        self.assertFalse(
+            kel_txn_allowed_at_height(typed, CHAIN.KEL_BRANCH_TYPE_FORK - 1)
+        )
+        self.assertTrue(kel_txn_allowed_at_height(typed, CHAIN.KEL_BRANCH_TYPE_FORK))
+
+        ident = SimpleNamespace(
+            relationship=BranchAnnouncement("C", "D", identity_announcement="id-txn")
+        )
+        self.assertFalse(
+            kel_txn_allowed_at_height(ident, CHAIN.KEL_BRANCH_IDENTITY_FORK - 1)
+        )
+        self.assertTrue(
+            kel_txn_allowed_at_height(ident, CHAIN.KEL_BRANCH_IDENTITY_FORK)
+        )
+        self.assertTrue(kel_txn_allowed_at_height(SimpleNamespace(relationship=""), 1))
+
+    async def test_mempool_confirming_extension_handles_bad_latest_block(self):
+        from yadacoin.core.keyeventlog import mempool_confirming_extension
+
+        cfg = MagicMock()
+        cfg.LatestBlock = None
+        cfg.mongo = None
+        self.assertIsNone(await mempool_confirming_extension(MagicMock(), config=cfg))
+
+
+class TestPreforkBranchAnnouncementDeferral(AsyncTestCase):
+    async def test_prefork_branch_pair_deferred_and_coinbase_preserved(self):
+        from yadacoin.core.block import Block
+        from yadacoin.core.branchannouncement import BranchAnnouncement
+        from yadacoin.core.chain import CHAIN
+
+        branch_u = _kel_txn(
+            "U",
+            "C",
+            "D",
+            prev="T",
+            relationship=BranchAnnouncement("C", "D"),
+            outputs_to="C",
+            sig="branch-u",
+        )
+        branch_c = _kel_txn(
+            "C", "D", "E", prev="U", relationship="", outputs_to="D", sig="branch-c"
+        )
+        other = _kel_txn(
+            "OU", "OC", "OD", prev="X", relationship="", outputs_to="OC", sig="other"
+        )
+        coinbase = _kel_txn(
+            "CBU", "CBC", "CBD", prev="C", relationship="", outputs_to="CBC", sig="cb"
+        )
+        coinbase.coinbase = True
+        coinbase.template_kel = True
+        coinbase_c = _kel_txn(
+            "CBC",
+            "CBD",
+            "CBE",
+            prev="CBU",
+            relationship="",
+            outputs_to="CBD",
+            sig="cb-c",
+        )
+        coinbase_c.template_kel = True
+
+        async def fake_root(txn):
+            return txn.transaction_signature in ("cb", "other"), None
+
+        txns = [branch_u, branch_c, other, coinbase, coinbase_c]
+        with patch(
+            "yadacoin.core.keyeventlog.is_mempool_kel_root",
+            new=AsyncMock(side_effect=fake_root),
+        ), patch("yadacoin.core.keyeventlog.verify_kel_step", return_value=None), patch(
+            "yadacoin.core.keyeventlog.KeyEvent.verify_fields", return_value=None
+        ), patch(
+            "yadacoin.core.keyeventlog.KeyEvent.verify_confirming", return_value=None
+        ), patch(
+            "yadacoin.core.block.Config"
+        ) as cfg_cls:
+            cfg = MagicMock()
+            cfg.app_log = MagicMock()
+            cfg.mongo.async_db.miner_transactions.delete_one = AsyncMock()
+            cfg.mongo.async_db.failed_transactions.insert_one = AsyncMock()
+            cfg_cls.return_value = cfg
+            accepted, rejected = await Block.select_kel_chains_for_block(
+                txns, block_index=CHAIN.KEL_BRANCH_ANNOUNCEMENT_FORK - 1
+            )
+
+        self.assertEqual(rejected, [])
+        self.assertIn(coinbase, accepted)
+        self.assertIn(coinbase_c, accepted)
+        self.assertIn(other, accepted)
+        self.assertNotIn(branch_u, txns)
+        self.assertNotIn(branch_c, txns)
+        cfg.mongo.async_db.miner_transactions.delete_one.assert_not_awaited()
+
+    async def test_prefork_only_branch_pair_defers_without_validation(self):
+        from yadacoin.core.block import Block
+        from yadacoin.core.branchannouncement import BranchAnnouncement
+        from yadacoin.core.chain import CHAIN
+
+        branch_u = _kel_txn(
+            "U",
+            "C",
+            "D",
+            prev="T",
+            relationship=BranchAnnouncement("C", "D"),
+            outputs_to="C",
+            sig="only-u",
+        )
+        branch_c = _kel_txn(
+            "C", "D", "E", prev="U", relationship="", outputs_to="D", sig="only-c"
+        )
+        txns = [branch_u, branch_c]
+        with patch("yadacoin.core.block.Config") as cfg_cls:
+            cfg = MagicMock()
+            cfg.app_log = MagicMock()
+            cfg_cls.return_value = cfg
+            accepted, rejected = await Block.select_kel_chains_for_block(
+                txns, block_index=CHAIN.KEL_BRANCH_ANNOUNCEMENT_FORK - 1
+            )
+        self.assertEqual(accepted, [])
+        self.assertEqual(rejected, [])
+        self.assertEqual(txns, [])

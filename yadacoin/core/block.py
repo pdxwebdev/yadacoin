@@ -960,6 +960,7 @@ class Block(object):
             is_mempool_kel_root,
             is_recovers_inception,
             kel_successor_flag_allowed,
+            kel_txn_allowed_at_height,
             verify_kel_step,
         )
 
@@ -975,6 +976,58 @@ class Block(object):
 
         if not kel_candidates:
             return [], []
+
+        if block_index is not None:
+            blocked = [
+                t
+                for t in kel_candidates
+                if not kel_txn_allowed_at_height(t, block_index)
+            ]
+            if blocked:
+                blocked_sigs = set()
+                blocked_by_slot = {}
+                for t in blocked:
+                    blocked_sigs.add(t.transaction_signature)
+                    blocked_by_slot[
+                        (
+                            getattr(t, "public_key_hash", "") or "",
+                            getattr(t, "prerotated_key_hash", "") or "",
+                        )
+                    ] = t.transaction_signature
+                # Defer each blocked branch announcement's direct confirming
+                # child too (it hash-links to that announcement).  Never defer
+                # further KEL descendants: a stale pre-fork announcement can
+                # occupy the same slot as the next coinbase template, and
+                # following its prev links would strip the real coinbase.
+                for t in kel_candidates:
+                    if t.transaction_signature in blocked_sigs:
+                        continue
+                    if getattr(t, "coinbase", False) or getattr(
+                        t, "template_kel", False
+                    ):
+                        continue
+                    slot = (
+                        getattr(t, "prev_public_key_hash", "") or "",
+                        getattr(t, "public_key_hash", "") or "",
+                    )
+                    if slot in blocked_by_slot:
+                        blocked_sigs.add(t.transaction_signature)
+                for t in kel_candidates:
+                    if t.transaction_signature in blocked_sigs:
+                        config.app_log.info(
+                            "select_kel_chains_for_block: deferring pre-fork KEL "
+                            f"txn {t.transaction_signature[:24]}... "
+                            f"(block {block_index} below fork height)"
+                        )
+                        if t in txns:
+                            txns.remove(t)
+                kel_candidates = [
+                    t
+                    for t in kel_candidates
+                    if t.transaction_signature not in blocked_sigs
+                ]
+                if not kel_candidates:
+                    return [], []
 
         # Index children by prev_public_key_hash for forward walks.
         children_of = {}

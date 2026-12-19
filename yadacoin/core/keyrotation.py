@@ -3045,7 +3045,7 @@ class NodeKeyRotationManager:
 
         return await self._queue_reanchor(block=block)
 
-    async def _resolve_mining_kel_tip(self, k0_pub_hex: str):
+    async def _resolve_mining_kel_tip(self, k0_pub_hex: str, block_index=None):
         """Return ``(tip_txn, source)`` for coinbase parenting.
 
         Prefer on-chain hash-link tip (canonical for peers; avoids max-counter
@@ -3100,7 +3100,9 @@ class NodeKeyRotationManager:
             )
 
         try:
-            extended = await mempool_confirming_extension(latest, config=config)
+            extended = await mempool_confirming_extension(
+                latest, config=config, block_index=block_index
+            )
         except Exception as exc:
             config.app_log.warning(
                 "NodeKeyRotationManager: mempool KEL extension lookup failed: %s",
@@ -3151,7 +3153,9 @@ class NodeKeyRotationManager:
             .public_key.format(compressed=True)
             .hex()
         )
-        latest, tip_source = await self._resolve_mining_kel_tip(k0_pub_hex)
+        latest, tip_source = await self._resolve_mining_kel_tip(
+            k0_pub_hex, block_index=getattr(block, "index", None)
+        )
         config.app_log.debug(
             "NodeKeyRotationManager: mining tip source=%s pkh=%s counter=%s",
             tip_source,

@@ -23,7 +23,6 @@ from yadacoin.core.chain import CHAIN
 from yadacoin.core.config import Config
 from yadacoin.core.dualrotation import (
     all_rotation_hash_values,
-    document_kel_field,
     document_kel_fields,
     mongo_field_clauses,
 )
@@ -282,6 +281,35 @@ def is_identity_announcement_inception(txn: Transaction) -> bool:
 
     rel = getattr(txn, "relationship", None)
     return isinstance(rel, (IdentityAnnouncement, RotationAnnouncement))
+
+
+def kel_txn_allowed_at_height(txn, block_index) -> bool:
+    """Return whether a KEL transaction may enter a block at *block_index*.
+
+    BranchAnnouncement transactions are consensus-rejected before their fork
+    heights (transaction.py verify_branch_announcement_payload).  They can be
+    queued in the mempool and advertised during P2P handshakes before the fork,
+    so block-generation KEL walks and coinbase parenting must ignore them until
+    the target height allows them rather than treating them as invalid chains.
+    """
+    if block_index is None:
+        return True
+    try:
+        height = int(block_index)
+    except (TypeError, ValueError):
+        return True
+    rel = getattr(txn, "relationship", None)
+    if isinstance(rel, BranchAnnouncement):
+        if height < CHAIN.KEL_BRANCH_ANNOUNCEMENT_FORK:
+            return False
+        if getattr(rel, "branch_type", "") and height < CHAIN.KEL_BRANCH_TYPE_FORK:
+            return False
+        if (
+            getattr(rel, "identity_announcement", "")
+            and height < CHAIN.KEL_BRANCH_IDENTITY_FORK
+        ):
+            return False
+    return True
 
 
 def is_branch_announcement(txn: Transaction) -> bool:
@@ -730,8 +758,15 @@ def walk_unique_confirming_extension(base_tip, candidates):
     return chain[-1]
 
 
-async def mempool_confirming_extension(base_tip, config=None, candidates=None):
+async def mempool_confirming_extension(
+    base_tip, config=None, candidates=None, block_index=None
+):
     """Mempool confirming tip that uniquely extends *base_tip*, or None."""
+    if block_index is None and config is not None:
+        try:
+            block_index = int(config.LatestBlock.block.index) + 1
+        except Exception:
+            block_index = None
     if candidates is None:
         config = config or Config()
         try:
@@ -766,6 +801,10 @@ async def mempool_confirming_extension(base_tip, config=None, candidates=None):
             candidates = loaded
         except Exception:
             return None
+    if block_index is not None and candidates:
+        candidates = [
+            txn for txn in candidates if kel_txn_allowed_at_height(txn, block_index)
+        ]
     try:
         return walk_unique_confirming_extension(base_tip, candidates)
     except Exception:
