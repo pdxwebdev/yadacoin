@@ -116,13 +116,14 @@ def test_rotation_structure_and_signature_failures():
     keys = [pq_kel_key("rotation-helper", "", i) for i in range(4)]
     txn = _txn()
     txn.rotations = [
-        TxnElement(keys[0][2], keys[1][2], keys[2][2]),
+        TxnElement(keys[0][2], keys[1][2], keys[2][2], prev_public_key_hash="tip"),
         TxnElement(
             keys[1][2],
             keys[2][2],
             keys[3][2],
             public_key=keys[1][1].hex(),
             signature="s",
+            prev_public_key_hash=keys[0][2],
         ),
     ]
     txn.public_key_hash = "different"

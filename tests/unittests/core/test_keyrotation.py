@@ -5109,3 +5109,10 @@ class TestOwnIdentityPasswordBox(unittest.TestCase):
         mgr._k0 = {"private_key": _BOX_PRIV.hex(), "chain_code": _BOX_CC}
         priv_hex2, pub2 = mgr._own_password_box_keys()
         self.assertEqual((priv_hex2, pub2), (priv_hex, pub))
+
+
+class TestDocKelFieldHelper(unittest.TestCase):
+    def test_non_dict_doc_returns_empty(self):
+        from yadacoin.core.keyrotation import _doc_kel_field
+
+        self.assertEqual(_doc_kel_field(None, "public_key_hash"), "")

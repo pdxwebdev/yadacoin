@@ -47,6 +47,9 @@ def _key_chain(count=4, seed=None):
     return keys
 
 
+_TIP_PKH = "1TipPublicKeyHashTipPublicKeyHashTipPub"
+
+
 def _elements(keys, reveals=True):
     from bitcoin.wallet import P2PKHBitcoinAddress
     from coincurve import PrivateKey as CcPrivateKey
@@ -58,6 +61,7 @@ def _elements(keys, reveals=True):
         return str(P2PKHBitcoinAddress.from_pubkey(pub)), pub.hex()
 
     elements = []
+    previous_key_hash = _TIP_PKH
     for index in range(len(keys) - 2):
         public_key_hash, public_key = _addr(index)
         elements.append(
@@ -67,8 +71,10 @@ def _elements(keys, reveals=True):
                 twice_prerotated_key_hash=_addr(index + 2)[0],
                 public_key=public_key if (index and reveals) else "",
                 signature=f"sig{index}" if (index and reveals) else "",
+                prev_public_key_hash=previous_key_hash,
             )
         )
+        previous_key_hash = public_key_hash
     return elements
 
 
@@ -104,6 +110,7 @@ class TestKELRotationElement(unittest.TestCase):
         self.assertEqual(
             element.to_dict(),
             {
+                "prev_public_key_hash": "",
                 "public_key_hash": "A",
                 "prerotated_key_hash": "B",
                 "twice_prerotated_key_hash": "C",
@@ -166,8 +173,30 @@ class TestKELRotationElement(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             element.validate(1)
+        element.prev_public_key_hash = "Z"
         element.signature = "sig"
         self.assertTrue(element.validate(1))
+        element.prev_public_key_hash = ""
+        with self.assertRaises(ValueError):
+            element.validate(1)
+
+    def test_to_dict_includes_prev_link_on_every_element(self):
+        first = KELRotationElement(
+            public_key_hash="A",
+            prerotated_key_hash="B",
+            twice_prerotated_key_hash="C",
+            prev_public_key_hash="Z",
+        )
+        second = KELRotationElement(
+            public_key_hash="B",
+            prerotated_key_hash="C",
+            twice_prerotated_key_hash="D",
+            prev_public_key_hash="A",
+        )
+        self.assertEqual(first.to_dict()["prev_public_key_hash"], "Z")
+        self.assertEqual(second.to_dict()["prev_public_key_hash"], "A")
+        # prev_public_key_hash stays out of the hash preimage fragment
+        self.assertNotIn("prev_public_key_hash", first.to_string())
 
     def test_missing_hash_field_rejected(self):
         element = KELRotationElement(public_key_hash="A", prerotated_key_hash="B")
@@ -268,6 +297,18 @@ class TestValidateRotations(unittest.TestCase):
             validate_rotations(self._linked(2), max_rotations=4, reveals_keys=False)
         self.assertIn("must not carry public_key", str(ctx.exception))
 
+    def test_broken_prev_public_key_hash_link_rejected(self):
+        rotations = self._linked(2)
+        rotations[1].prev_public_key_hash = "wrong-tip"
+        with self.assertRaises(ValueError) as ctx:
+            validate_rotations(rotations, max_rotations=4)
+        self.assertIn("prev_public_key_hash", str(ctx.exception))
+
+    def test_single_rotation_allowed_with_explicit_minimum(self):
+        self.assertTrue(
+            validate_rotations(self._linked(1), max_rotations=4, min_rotations=1)
+        )
+
     def test_repeated_key_hash_rejected(self):
         rotations = self._linked(3)
         rotations[2].public_key_hash = rotations[0].public_key_hash
@@ -327,7 +368,7 @@ class TestTransactionRotations(AsyncTestCase):
             public_key_hash=elements[0].public_key_hash,
             prerotated_key_hash=elements[0].prerotated_key_hash,
             twice_prerotated_key_hash=elements[0].twice_prerotated_key_hash,
-            prev_public_key_hash="1TipPublicKeyHashTipPublicKeyHashTipPub",
+            prev_public_key_hash=_TIP_PKH,
             rotations=elements,
             **kwargs,
         )
@@ -337,11 +378,99 @@ class TestTransactionRotations(AsyncTestCase):
         serialized = txn.to_dict()
         self.assertEqual(len(serialized["rotations"]), 2)
         self.assertEqual(serialized["version"], CHAIN.MULTI_ROTATION_TXN_VERSION)
+        for field in (
+            "public_key_hash",
+            "prerotated_key_hash",
+            "twice_prerotated_key_hash",
+            "prev_public_key_hash",
+        ):
+            self.assertNotIn(field, serialized)
+            self.assertIn(field, serialized["rotations"][0])
+            self.assertIn(field, serialized["rotations"][1])
         restored = Transaction.from_dict(serialized)
         self.assertEqual(
             [e.to_dict() for e in restored.rotations],
             [e.to_dict() for e in elements],
         )
+        self.assertEqual(restored.public_key_hash, elements[0].public_key_hash)
+        self.assertEqual(
+            restored.prev_public_key_hash, elements[0].prev_public_key_hash
+        )
+        self.assertEqual(await txn.generate_hash(), await restored.generate_hash())
+
+    async def test_v8_to_dict_omits_root_kel_fields_for_non_kel_txn(self):
+        txn = Transaction(txn_time=int(time.time()), version=8)
+        serialized = txn.to_dict()
+        for field in (
+            "public_key_hash",
+            "prerotated_key_hash",
+            "twice_prerotated_key_hash",
+            "prev_public_key_hash",
+        ):
+            self.assertNotIn(field, serialized)
+        self.assertEqual(Transaction.from_dict(serialized).rotations, [])
+
+    async def test_legacy_root_form_with_rotations_is_accepted(self):
+        elements, txn = self._txn()
+        legacy = dict(txn.to_dict())
+        legacy.update(
+            {
+                "public_key_hash": elements[0].public_key_hash,
+                "prerotated_key_hash": elements[0].prerotated_key_hash,
+                "twice_prerotated_key_hash": elements[0].twice_prerotated_key_hash,
+                "prev_public_key_hash": elements[0].prev_public_key_hash,
+            }
+        )
+        for element in legacy["rotations"]:
+            element.pop("prev_public_key_hash", None)
+        restored = Transaction.from_dict(legacy)
+        self.assertEqual(
+            restored.prev_public_key_hash, elements[0].prev_public_key_hash
+        )
+        self.assertEqual(
+            restored.rotations[1].prev_public_key_hash,
+            elements[0].public_key_hash,
+        )
+        self.assertEqual(await txn.generate_hash(), await restored.generate_hash())
+
+    async def test_legacy_root_mismatch_is_rejected(self):
+        elements, txn = self._txn()
+        legacy = dict(txn.to_dict())
+        legacy["public_key_hash"] = "1MismatchMismatchMismatchMismatchMismat"
+        with self.assertRaises(InvalidTransactionException):
+            Transaction.from_dict(legacy)
+
+    async def test_legacy_root_only_single_step_is_migrated(self):
+        txn = Transaction(
+            txn_time=123,
+            version=8,
+            public_key=self._signer_pub(_key_chain(1)),
+            public_key_hash="A",
+            prerotated_key_hash="B",
+            twice_prerotated_key_hash="C",
+            prev_public_key_hash="Z",
+        )
+        legacy = {
+            "time": 123,
+            "version": 8,
+            "public_key": txn.public_key,
+            "public_key_hash": "A",
+            "prerotated_key_hash": "B",
+            "twice_prerotated_key_hash": "C",
+            "prev_public_key_hash": "Z",
+            "inputs": [],
+            "outputs": [],
+            "fee": 0,
+            "masternode_fee": 0,
+            "hash": "h",
+        }
+        restored = Transaction.from_dict(legacy)
+        self.assertEqual(len(restored.rotations), 1)
+        self.assertEqual(restored.rotations[0].prev_public_key_hash, "Z")
+        self.assertEqual(
+            restored.to_dict()["rotations"][0]["prev_public_key_hash"], "Z"
+        )
+        self.assertNotIn("public_key_hash", restored.to_dict())
 
     async def test_legacy_transaction_has_no_rotations_key(self):
         txn = Transaction(txn_time=int(time.time()), version=7)
@@ -899,3 +1028,231 @@ class TestLegacyBuilderProductionGuard(AsyncTestCase):
                 tip, keys, outputs=[{"to": "1Recipient", "value": 1.0}]
             )
         self.assertIn("build_pq_multi_rotation_txn", str(ctx.exception))
+
+
+class TestRotationSchemaHelpers(unittest.TestCase):
+    def test_validate_prev_type_and_later_signature_branch(self):
+        element = KELRotationElement("A", "B", "C")
+        element.prev_public_key_hash = 5
+        with self.assertRaises(ValueError) as ctx:
+            element.validate(0)
+        self.assertIn("prev_public_key_hash", str(ctx.exception))
+
+        later = KELRotationElement("A", "B", "C", "02aa", "", "Z")
+        with self.assertRaises(ValueError) as ctx:
+            later.validate(1)
+        self.assertIn("signature", str(ctx.exception))
+
+    def test_first_rotation_dict_branches(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.dualrotation import first_rotation_dict
+
+        self.assertIsNone(first_rotation_dict({}))
+        self.assertEqual(first_rotation_dict({"rotations": [{"a": 1}]}), {"a": 1})
+        self.assertIsNone(first_rotation_dict({"rotations": [object()]}))
+        element = KELRotationElement("A", "B", "C")
+        self.assertEqual(
+            first_rotation_dict(SimpleNamespace(rotations=[element])),
+            element.to_dict(),
+        )
+        self.assertIsNone(first_rotation_dict(SimpleNamespace(rotations=[])))
+        self.assertIsNone(first_rotation_dict(SimpleNamespace(rotations=[object()])))
+
+    def test_document_kel_field_branches(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.dualrotation import document_kel_field
+
+        canonical = {"rotations": [{"public_key_hash": "ROT"}]}
+        self.assertEqual(document_kel_field(canonical, "public_key_hash"), "ROT")
+        self.assertEqual(
+            document_kel_field(
+                {"rotations": [{"public_key_hash": None}], "public_key_hash": "ROOT"},
+                "public_key_hash",
+            ),
+            "ROOT",
+        )
+        self.assertEqual(
+            document_kel_field({"public_key_hash": None}, "public_key_hash"), ""
+        )
+        self.assertIsNone(document_kel_field({}, "public_key_hash", None))
+
+        obj = SimpleNamespace(
+            rotations=[KELRotationElement("A", "B", "C", prev_public_key_hash="TIP")],
+            public_key_hash="ROOT",
+        )
+        self.assertEqual(document_kel_field(obj, "public_key_hash"), "A")
+        self.assertEqual(document_kel_field(obj, "prev_public_key_hash"), "TIP")
+        self.assertEqual(
+            document_kel_field(SimpleNamespace(rotations=[{"a": 1}]), "missing", "d"),
+            "d",
+        )
+        self.assertEqual(
+            document_kel_field(
+                SimpleNamespace(public_key_hash="ROOT"), "public_key_hash", "d"
+            ),
+            "ROOT",
+        )
+        self.assertEqual(
+            document_kel_field(SimpleNamespace(), "public_key_hash", "d"), "d"
+        )
+
+    def test_all_rotation_hash_values_branches(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.dualrotation import all_rotation_hash_values
+
+        doc = {
+            "rotations": [
+                {"public_key_hash": "A"},
+                {"public_key_hash": ""},
+                "ignored",
+            ],
+            "public_key_hash": "R",
+        }
+        self.assertEqual(
+            list(all_rotation_hash_values(doc, "public_key_hash")), ["A", "R"]
+        )
+        self.assertEqual(
+            list(all_rotation_hash_values({"public_key_hash": "R"}, "public_key_hash")),
+            ["R"],
+        )
+        obj = SimpleNamespace(
+            rotations=[{"public_key_hash": "D"}, KELRotationElement("E", "F", "G")],
+            public_key_hash="OR",
+        )
+        self.assertEqual(
+            list(all_rotation_hash_values(obj, "public_key_hash")),
+            ["D", "E", "OR"],
+        )
+
+    def test_mongo_transaction_match_branches(self):
+        from yadacoin.core.dualrotation import (
+            mongo_field_clauses,
+            mongo_transaction_match,
+        )
+
+        self.assertEqual(mongo_transaction_match("", {}), {})
+        self.assertEqual(
+            mongo_field_clauses("", "public_key_hash", "P"),
+            [{"rotations.public_key_hash": "P"}, {"public_key_hash": "P"}],
+        )
+        prefix = mongo_transaction_match(
+            "transactions", {"public_key_hash": "P", "counter": 2}
+        )
+        elem = prefix["transactions"]["$elemMatch"]
+        self.assertEqual(elem["counter"], 2)
+        self.assertIn({"public_key_hash": "P"}, elem["$or"])
+        self.assertIn(
+            {"rotations": {"$elemMatch": {"public_key_hash": "P"}}}, elem["$or"]
+        )
+        prefix_other = mongo_transaction_match("transactions", {"counter": 2})
+        self.assertEqual(prefix_other, {"transactions": {"$elemMatch": {"counter": 2}}})
+        self.assertEqual(mongo_transaction_match("", {"counter": 2}), {"counter": 2})
+        combined = mongo_transaction_match("", {"public_key_hash": "P", "counter": 2})
+        self.assertEqual(combined["$and"][0], {"counter": 2})
+        self.assertIn({"public_key_hash": "P"}, combined["$and"][1]["$or"])
+        root_match = mongo_transaction_match("", {"public_key_hash": "P"})
+        self.assertEqual(
+            root_match,
+            {
+                "$or": [
+                    {"public_key_hash": "P"},
+                    {"rotations": {"$elemMatch": {"public_key_hash": "P"}}},
+                ]
+            },
+        )
+
+    def test_document_kel_fields_branches(self):
+        from types import SimpleNamespace
+
+        from yadacoin.core.dualrotation import document_kel_fields
+
+        doc = {
+            "rotations": [
+                {
+                    "public_key_hash": "A",
+                    "prerotated_key_hash": "B",
+                    "twice_prerotated_key_hash": "C",
+                    "prev_public_key_hash": "Z",
+                },
+                {
+                    "public_key_hash": "B",
+                    "prerotated_key_hash": "C",
+                    "twice_prerotated_key_hash": "D",
+                    "prev_public_key_hash": "A",
+                },
+            ]
+        }
+        self.assertEqual(document_kel_fields(doc)["public_key_hash"], "A")
+        self.assertEqual(document_kel_fields(doc, "B")["prerotated_key_hash"], "C")
+        self.assertIsNone(document_kel_fields(doc, "MISSING"))
+
+        mixed = {"rotations": [KELRotationElement("A", "B", "C")]}
+        self.assertEqual(document_kel_fields(mixed)["public_key_hash"], "A")
+        self.assertEqual(document_kel_fields(mixed, "A")["public_key_hash"], "A")
+        self.assertIsNone(document_kel_fields(mixed, "NOPE"))
+
+        legacy = {
+            "public_key_hash": "L",
+            "prerotated_key_hash": "M",
+            "twice_prerotated_key_hash": "N",
+            "prev_public_key_hash": "K",
+        }
+        self.assertEqual(document_kel_fields(legacy, "L")["prerotated_key_hash"], "M")
+        self.assertIsNone(document_kel_fields(legacy, "OTHER"))
+        self.assertEqual(document_kel_fields(legacy)["prev_public_key_hash"], "K")
+        self.assertEqual(document_kel_fields({})["public_key_hash"], "")
+
+        obj = SimpleNamespace(
+            rotations=[KELRotationElement("A", "B", "C", prev_public_key_hash="Z")],
+            public_key_hash="ROOT",
+            prerotated_key_hash="RP",
+            twice_prerotated_key_hash="RT",
+            prev_public_key_hash="RZ",
+        )
+        self.assertEqual(document_kel_fields(obj, "A")["prev_public_key_hash"], "Z")
+        self.assertIsNone(document_kel_fields(obj, "NOPE"))
+
+        root_obj = SimpleNamespace(
+            public_key_hash="ROOT",
+            prerotated_key_hash="RP",
+            twice_prerotated_key_hash="RT",
+            prev_public_key_hash="RZ",
+        )
+        self.assertEqual(
+            document_kel_fields(root_obj, "ROOT")["public_key_hash"], "ROOT"
+        )
+        self.assertIsNone(document_kel_fields(root_obj, "NOPE"))
+        self.assertEqual(document_kel_fields(root_obj)["prerotated_key_hash"], "RP")
+
+    def test_constructor_normalizes_missing_rotation_prev_links(self):
+        from yadacoin.core.transaction import Transaction
+
+        elements = [
+            KELRotationElement("A", "B", "C"),
+            KELRotationElement("B", "C", "D", public_key="02bb", signature="s"),
+        ]
+        txn = Transaction(
+            txn_time=1,
+            version=8,
+            prev_public_key_hash="TIP",
+            rotations=elements,
+        )
+        self.assertEqual(txn.rotations[0].prev_public_key_hash, "TIP")
+        self.assertEqual(txn.rotations[1].prev_public_key_hash, "A")
+        self.assertEqual(txn.prev_public_key_hash, "TIP")
+
+    def test_from_dict_invalid_version_string_is_tolerated(self):
+        from yadacoin.core.transaction import Transaction
+
+        txn = Transaction.from_dict(
+            {
+                "version": "not-a-number",
+                "hash": "h",
+                "inputs": [],
+                "outputs": [],
+            }
+        )
+        self.assertEqual(txn.version, "not-a-number")

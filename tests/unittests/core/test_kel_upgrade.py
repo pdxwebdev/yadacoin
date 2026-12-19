@@ -21,13 +21,14 @@ def _pq(index):
     return public_key.hex(), encode_pq_address(public_key)
 
 
-def _element(pkh, prerotated, twice, public_key="", signature=""):
+def _element(pkh, prerotated, twice, public_key="", signature="", prev=""):
     return KELRotationElement(
         public_key_hash=pkh,
         prerotated_key_hash=prerotated,
         twice_prerotated_key_hash=twice,
         public_key=public_key,
         signature=signature,
+        prev_public_key_hash=prev,
     )
 
 
@@ -53,7 +54,14 @@ def test_secp_to_pq_upgrade_rotation_is_allowed():
     _, pq4_addr = _pq(4)
     rotations = [
         _element(secp_addr, pq2_addr, pq3_addr),
-        _element(pq2_addr, pq3_addr, pq4_addr, public_key=pq2_pub, signature="s"),
+        _element(
+            pq2_addr,
+            pq3_addr,
+            pq4_addr,
+            public_key=pq2_pub,
+            signature="s",
+            prev=secp_addr,
+        ),
     ]
     assert validate_rotations(rotations, max_rotations=2)
 
@@ -65,7 +73,14 @@ def test_pq_inception_rotation_is_allowed():
     _, pq5_addr = _pq(5)
     rotations = [
         _element(pq2_addr, pq3_addr, pq4_addr),
-        _element(pq3_addr, pq4_addr, pq5_addr, public_key=pq3_pub, signature="s"),
+        _element(
+            pq3_addr,
+            pq4_addr,
+            pq5_addr,
+            public_key=pq3_pub,
+            signature="s",
+            prev=pq2_addr,
+        ),
     ]
     assert validate_rotations(rotations, max_rotations=2)
 
@@ -77,7 +92,14 @@ def test_pq_to_secp_downgrade_rotation_is_rejected():
     _, pq4_addr = _pq(4)
     rotations = [
         _element(pq2_addr, pq3_addr, pq4_addr),
-        _element(pq3_addr, pq4_addr, secp_addr, public_key=pq3_pub, signature="s"),
+        _element(
+            pq3_addr,
+            pq4_addr,
+            secp_addr,
+            public_key=pq3_pub,
+            signature="s",
+            prev=pq2_addr,
+        ),
     ]
     with pytest.raises(PQAddressError, match="secp precommitment after PQ"):
         validate_rotations(rotations, max_rotations=2)
@@ -90,7 +112,14 @@ def test_revealed_key_must_match_precommitted_hash():
     _, pq4_addr = _pq(4)
     rotations = [
         _element(secp_addr, pq2_addr, pq3_addr),
-        _element(pq2_addr, pq3_addr, pq4_addr, public_key=secp_pub, signature="s"),
+        _element(
+            pq2_addr,
+            pq3_addr,
+            pq4_addr,
+            public_key=secp_pub,
+            signature="s",
+            prev=secp_addr,
+        ),
     ]
     with pytest.raises(ValueError, match="does not hash to public_key_hash"):
         validate_rotations(rotations, max_rotations=2)

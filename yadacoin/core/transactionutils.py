@@ -911,7 +911,9 @@ class TU(object):  # Transaction Utilities
             formatted = key.public_key.format(compressed=True)
             return formatted.hex(), str(P2PKHBitcoinAddress.from_pubkey(formatted))
 
+        tip_pkh = getattr(tip, "public_key_hash", None) or ""
         elements = []
+        previous_key_hash = tip_pkh
         for index in range(rotations):
             public_key, public_key_hash = _material(index)
             _pre_key, prerotated_key_hash = _material(index + 1)
@@ -921,13 +923,13 @@ class TU(object):  # Transaction Utilities
                 prerotated_key_hash=prerotated_key_hash,
                 twice_prerotated_key_hash=twice_prerotated_key_hash,
                 public_key="" if index == 0 else public_key,
+                prev_public_key_hash=previous_key_hash,
             )
             elements.append(element)
-
-        tip_pkh = getattr(tip, "public_key_hash", None) or ""
+            previous_key_hash = public_key_hash
+        first = elements[0]
         tip_counter = getattr(tip, "counter", None)
         inception = getattr(tip, "inception_public_key_hash", None) or tip_pkh
-        first = elements[0]
         txn_inputs = list(inputs or [])
 
         # Same shape as the legacy unconfirmed half: change (or a zero-value
@@ -972,10 +974,6 @@ class TU(object):  # Transaction Utilities
             outputs=out_list,
             fee=float(fee),
             masternode_fee=float(masternode_fee),
-            prerotated_key_hash=first.prerotated_key_hash,
-            twice_prerotated_key_hash=first.twice_prerotated_key_hash,
-            public_key_hash=first.public_key_hash,
-            prev_public_key_hash=tip_pkh,
             relationship=relationship,
             relationship_hash=relationship_hash,
             counter=(int(tip_counter) + 1) if tip_counter is not None else None,
@@ -1065,7 +1063,17 @@ class TU(object):  # Transaction Utilities
             {"$match": {"transactions.inception_public_key_hash": inception_pkh}},
             {"$sort": {"transactions.counter": -1}},
             {"$limit": 1},
-            {"$project": {"_id": 0, "pkh": "$transactions.public_key_hash"}},
+            {
+                "$project": {
+                    "_id": 0,
+                    "pkh": {
+                        "$ifNull": [
+                            "$transactions.rotations.0.public_key_hash",
+                            "$transactions.public_key_hash",
+                        ]
+                    },
+                }
+            },
         ]
         rows = await config.mongo.async_db.blocks.aggregate(pipeline).to_list(
             length=None
@@ -1115,13 +1123,16 @@ class TU(object):  # Transaction Utilities
                     sig = d.get("id")
                     if sig in reachable_sigs:
                         continue
-                    prev = d.get("prev_public_key_hash") or ""
+                    from yadacoin.core.dualrotation import document_kel_field
+
+                    prev = document_kel_field(d, "prev_public_key_hash") or ""
                     rel = d.get("relationship")
                     root = not prev or (isinstance(rel, dict) and "recovers" in rel)
                     if root or prev in reachable_pkhs:
                         reachable_sigs.add(sig)
-                        if d.get("public_key_hash"):
-                            reachable_pkhs.add(d["public_key_hash"])
+                        pkh = document_kel_field(d, "public_key_hash") or ""
+                        if pkh:
+                            reachable_pkhs.add(pkh)
                         changed = True
             for d in entries:
                 if d.get("id") in reachable_sigs:

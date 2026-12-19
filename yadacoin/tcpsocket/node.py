@@ -24,6 +24,7 @@ from yadacoin.core.block import Block
 from yadacoin.core.blockchain import Blockchain
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.config import Config
+from yadacoin.core.dualrotation import document_kel_field
 from yadacoin.core.identity import Identity
 from yadacoin.core.keyeventlog import (
     KELExceptionPredecessorNotYetInMempool,
@@ -58,6 +59,18 @@ from yadacoin.tcpsocket.base import (
     RPCSocketServer,
     SessionCipher,
 )
+
+
+def _node_doc_kel_field(doc, field: str) -> str:
+    if not isinstance(doc, dict):
+        return ""
+    value = document_kel_field(doc, field)
+    if value:
+        return value
+    txn = doc.get("txn")
+    if isinstance(txn, dict):
+        return document_kel_field(txn, field) or ""
+    return ""
 
 
 class NodeServerDisconnectTracker:
@@ -180,6 +193,10 @@ class NodeRPC(BaseRPC):
                 "public_key": k0_pub,
                 "public_key_hash": {"$exists": True, "$ne": ""},
             },
+            {
+                "public_key": k0_pub,
+                "rotations.public_key_hash": {"$exists": True, "$ne": ""},
+            },
         ]
         if main_inception_pkh:
             # Later main rotations (and BranchAnnouncement) are signed by K_n,
@@ -188,6 +205,12 @@ class NodeRPC(BaseRPC):
                 {
                     "inception_public_key_hash": main_inception_pkh,
                     "public_key_hash": {"$exists": True, "$ne": ""},
+                }
+            )
+            or_clauses.append(
+                {
+                    "inception_public_key_hash": main_inception_pkh,
+                    "rotations.public_key_hash": {"$exists": True, "$ne": ""},
                 }
             )
 
@@ -873,27 +896,15 @@ class NodeRPC(BaseRPC):
 
     @staticmethod
     def _branch_doc_pkh(d):
-        return (
-            (d or {}).get("public_key_hash")
-            or ((d or {}).get("txn") or {}).get("public_key_hash")
-            or ""
-        )
+        return _node_doc_kel_field(d, "public_key_hash")
 
     @staticmethod
     def _branch_doc_pre(d):
-        return (
-            (d or {}).get("prerotated_key_hash")
-            or ((d or {}).get("txn") or {}).get("prerotated_key_hash")
-            or ""
-        )
+        return _node_doc_kel_field(d, "prerotated_key_hash")
 
     @staticmethod
     def _branch_doc_prev(d):
-        return (
-            ((d or {}).get("txn") or {}).get("prev_public_key_hash")
-            or (d or {}).get("prev_public_key_hash")
-            or ""
-        )
+        return _node_doc_kel_field(d, "prev_public_key_hash")
 
     @staticmethod
     def _branch_doc_ctr(d):
@@ -1070,7 +1081,7 @@ class NodeRPC(BaseRPC):
         doc = await self.config.mongo.async_db.key_event_log.find_one(
             {"branch_peer": peer_branch_key},
             sort=[("counter", -1)],
-            projection={"public_key_hash": 1, "txn": 1},
+            projection={"public_key_hash": 1, "rotations": 1, "txn": 1},
         )
         if not doc:
             return ""
@@ -3654,12 +3665,25 @@ class NodeRPC(BaseRPC):
         if not _has_kel and _peer_k0:
             _has_kel = bool(
                 await self.config.mongo.async_db.miner_transactions.find_one(
-                    {"public_key": _peer_k0, "prev_public_key_hash": ""}
+                    {
+                        "public_key": _peer_k0,
+                        "$or": [
+                            {"rotations.0.prev_public_key_hash": ""},
+                            {"prev_public_key_hash": ""},
+                        ],
+                    }
                 )
                 or await self.config.mongo.async_db.blocks.find_one(
                     {
-                        "transactions.public_key": _peer_k0,
-                        "transactions.prev_public_key_hash": "",
+                        "transactions": {
+                            "$elemMatch": {
+                                "public_key": _peer_k0,
+                                "$or": [
+                                    {"rotations.0.prev_public_key_hash": ""},
+                                    {"prev_public_key_hash": ""},
+                                ],
+                            }
+                        }
                     }
                 )
             )

@@ -62,8 +62,16 @@ def _fund_p0_from_coinbase(cluster, node):
     assert coin is not None, "no coinbase output"
 
     rotations = [
-        KELRotationElement(master_addr, p1[2], p2[2]),
-        KELRotationElement(p1[2], p2[2], p3[2], p1[1].hex()),
+        KELRotationElement(
+            master_addr, p1[2], p2[2], prev_public_key_hash=""
+        ),
+        KELRotationElement(
+            p1[2],
+            p2[2],
+            p3[2],
+            p1[1].hex(),
+            prev_public_key_hash=master_addr,
+        ),
     ]
     inception = Transaction(
         txn_time=int(time.time()),
@@ -174,7 +182,8 @@ def test_node_announcement_v8_from_ui(regnet, monkeypatch):
         deadline = time.time() + 60
         while time.time() < deadline:
             doc = cluster.db(4)["miner_transactions"].find_one(
-                {"id": txid}, projection={"version": 1, "public_key_hash": 1}
+                {"id": txid},
+                projection={"version": 1, "public_key_hash": 1, "rotations": 1},
             )
             if doc:
                 break
@@ -182,7 +191,9 @@ def test_node_announcement_v8_from_ui(regnet, monkeypatch):
         else:
             raise AssertionError("announcement not found in mempool")
         assert doc["version"] == 8, doc
-        assert doc["public_key_hash"].startswith("yada1"), doc
+        from yadacoin.core.dualrotation import document_kel_field
+
+        assert document_kel_field(doc, "public_key_hash").startswith("yada1"), doc
 
         cluster.mine(count=2, timeout=120)
         deadline = time.time() + 60

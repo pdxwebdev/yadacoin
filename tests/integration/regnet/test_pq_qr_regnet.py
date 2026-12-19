@@ -108,3 +108,65 @@ def test_pq_v8_spend_from_coinbase_funding(regnet, monkeypatch):
         for b in db.blocks.find({"index": {"$gte": V8}})
         for t in b.get("transactions", [])
     ), "PQ v8 spend was not mined"
+
+
+def test_pq_v8_single_rotation_wallet_init_is_mined(regnet, monkeypatch):
+    from yadacoin.core import pqcrypto
+    from yadacoin.core.pqaddress import encode_pq_address
+    from yadacoin.core.pqkeychain import pq_kel_key
+    from yadacoin.core.pqv8 import build_pq_v8_transaction
+
+    monkeypatch.setattr(harness, "NODE_INDICES", (4,))
+    monkeypatch.setattr(harness, "MINING_NODE", 4)
+    cluster = regnet(start_height=START, forks=FORKS, window=5000)
+    cluster.start()
+    cluster.mine(count=2, timeout=120)
+    node = cluster.nodes[4]
+    db = cluster.db(4)
+    sf = (harness.REGNET_DIR / "second_factor4").read_text().strip()
+    seed = b"wallet-init-seed".ljust(32, b"\x00")
+    priv, pub = pqcrypto.pq_keypair_from_seed(seed)
+    address = encode_pq_address(pub)
+    _p1, _pub1, pre = pq_kel_key(seed, sf, 1)
+    _p2, _pub2, twice = pq_kel_key(seed, sf, 2)
+
+    init = asyncio.run(
+        build_pq_v8_transaction(
+            inputs=[],
+            outputs=[{"to": pre, "value": 0}],
+            private_key=priv,
+            public_key=pub,
+            txn_time=int(time.time()),
+            public_key_hash=address,
+            prerotated_key_hash=pre,
+            twice_prerotated_key_hash=twice,
+            prev_public_key_hash="",
+        )
+    )
+    assert init.to_dict()["rotations"][0]["prev_public_key_hash"] == ""
+    assert "public_key_hash" not in init.to_dict()
+    response = cluster.post_json(
+        4, "/transaction?username_signature=probe", init.to_dict()
+    )
+    assert not (
+        isinstance(response, dict) and response.get("status") is False
+    ), response
+    cluster.mine(count=2, timeout=120)
+    stored = None
+    for block in db.blocks.find({"index": {"$gte": V8}}):
+        for txn in block.get("transactions", []):
+            if isinstance(txn, dict) and txn.get("id") == init.transaction_signature:
+                stored = txn
+                break
+        if stored:
+            break
+    assert stored is not None, "single-rotation wallet init was not mined"
+    assert stored.get("version") == 8
+    for field in (
+        "public_key_hash",
+        "prerotated_key_hash",
+        "twice_prerotated_key_hash",
+        "prev_public_key_hash",
+    ):
+        assert field not in stored, (field, stored)
+    assert stored["rotations"][0]["public_key_hash"] == address

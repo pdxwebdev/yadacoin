@@ -201,7 +201,9 @@ def test_password_client_switches_to_v8_at_fork(regnet, monkeypatch):
         assert offchain, "client did not POST an off-chain site transaction"
         root = offchain[0]["txn"]
         assert root["version"] == 8
-        assert root["public_key_hash"].startswith("yada1")
+        assert "public_key_hash" not in root
+        assert root["rotations"][0]["public_key_hash"].startswith("yada1")
+        assert root["rotations"][0]["prev_public_key_hash"].startswith("yada1")
         assert root["public_key"] == root["pq_public_key"]
         assert not errors, errors
         browser.close()
@@ -228,7 +230,8 @@ def test_password_client_born_v8(regnet, monkeypatch):
 
         inception = _create_vault_and_incept(page, node, "browser.bornv8")
         assert inception["version"] == 8
-        assert inception["public_key_hash"].startswith("yada1")
+        assert "public_key_hash" not in inception
+        assert inception["rotations"][0]["public_key_hash"].startswith("yada1")
         assert inception["public_key"] == inception["pq_public_key"]
         assert _wait_mempool_username(cluster, 4, "browser.bornv8")
 

@@ -488,7 +488,9 @@ class IdentityAnnouncement:
         def _matches_tx(tx):
             if isinstance(tx, dict):
                 rel = (tx.get("relationship") or {}).get("identity") or {}
-                pkh = tx.get("public_key_hash")
+                from yadacoin.core.dualrotation import document_kel_field
+
+                pkh = document_kel_field(tx, "public_key_hash")
                 tx_id = tx.get("id") or ""
                 rel_pq = rel.get("pq_public_key", "") if isinstance(rel, dict) else ""
             else:
@@ -531,7 +533,12 @@ class IdentityAnnouncement:
                 if _matches_tx(tx):
                     return True
 
-        query = {"transactions.public_key_hash": public_key_hash}
+        query = {
+            "$or": [
+                {"transactions.rotations.0.public_key_hash": public_key_hash},
+                {"transactions.public_key_hash": public_key_hash},
+            ]
+        }
         if require_pq:
             query["transactions.relationship.identity.pq_public_key"] = {
                 "$exists": True,
@@ -540,7 +547,7 @@ class IdentityAnnouncement:
         if below_index is not None:
             query["index"] = {"$lt": int(below_index)}
         cursor = config.mongo.async_db.blocks.find(
-            query, {"index": 1, "transactions.$": 1}
+            query, {"index": 1, "transactions": 1}
         )
         async for doc in cursor:
             if int(doc.get("index", -1)) in fork_indices:
@@ -550,7 +557,12 @@ class IdentityAnnouncement:
                     return True
 
         if use_mempool:
-            query = {"public_key_hash": public_key_hash}
+            query = {
+                "$or": [
+                    {"rotations.0.public_key_hash": public_key_hash},
+                    {"public_key_hash": public_key_hash},
+                ]
+            }
             if require_pq:
                 query["relationship.identity.pq_public_key"] = {
                     "$exists": True,

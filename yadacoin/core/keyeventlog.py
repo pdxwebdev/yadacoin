@@ -21,6 +21,12 @@ from bitcoin.wallet import P2PKHBitcoinAddress
 from yadacoin.core.branchannouncement import BranchAnnouncement
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.config import Config
+from yadacoin.core.dualrotation import (
+    all_rotation_hash_values,
+    document_kel_field,
+    document_kel_fields,
+    mongo_field_clauses,
+)
 from yadacoin.core.locationrecovery import verify_proof as verify_recovery_proof
 from yadacoin.core.recoveryannouncement import (
     RecoveryAnnouncement,
@@ -126,6 +132,17 @@ class KeyEventLogQueryFields(Enum):
     PREROTATED_KEY_HASH = "prerotated_key_hash"
     PUBLIC_KEY_HASH = "public_key_hash"
     PREV_PUBLIC_KEY_HASH = "prev_public_key_hash"
+
+
+def _blocks_kel_or(enum_name, value):
+    """Match a KEL hash on canonical rotations[] or a legacy tx root."""
+    field = BlocksQueryFields[enum_name].value.split(".", 1)[1]
+    return {"$or": mongo_field_clauses("transactions", field, value)}
+
+
+def _mempool_kel_or(enum_name, value):
+    field = MempoolQueryFields[enum_name].value
+    return {"$or": mongo_field_clauses("", field, value)}
 
 
 class KeyEventException(Exception):
@@ -725,7 +742,17 @@ async def mempool_confirming_extension(base_tip, config=None, candidates=None):
                 return None
             loaded = []
             cursor = coll.find(
-                {"prev_public_key_hash": {"$exists": True, "$nin": [None, ""]}}
+                {
+                    "$or": [
+                        {"prev_public_key_hash": {"$exists": True, "$nin": [None, ""]}},
+                        {
+                            "rotations.0.prev_public_key_hash": {
+                                "$exists": True,
+                                "$nin": [None, ""],
+                            }
+                        },
+                    ]
+                }
             )
             async for doc in cursor:
                 if not isinstance(doc, dict):
@@ -901,15 +928,15 @@ class KeyEvent:
             cursor = config.mongo.async_db.blocks.aggregate(
                 [
                     {
-                        "$match": {
-                            BlocksQueryFields.PUBLIC_KEY_HASH.value: self.txn.prev_public_key_hash
-                        }
+                        "$match": _blocks_kel_or(
+                            "PUBLIC_KEY_HASH", self.txn.prev_public_key_hash
+                        )
                     },
                     {"$unwind": "$transactions"},
                     {
-                        "$match": {
-                            BlocksQueryFields.PUBLIC_KEY_HASH.value: self.txn.prev_public_key_hash
-                        }
+                        "$match": _blocks_kel_or(
+                            "PUBLIC_KEY_HASH", self.txn.prev_public_key_hash
+                        )
                     },
                     {"$limit": 1},
                 ]
@@ -924,9 +951,7 @@ class KeyEvent:
         #    from batch_txns, which can represent block-level data.
         if use_mempool:
             mempool_doc = await config.mongo.async_db.miner_transactions.find_one(
-                {
-                    MempoolQueryFields.PUBLIC_KEY_HASH.value: self.txn.prev_public_key_hash
-                }
+                _mempool_kel_or("PUBLIC_KEY_HASH", self.txn.prev_public_key_hash)
             )
             if mempool_doc:
                 delegator_in_mempool = True
@@ -1224,9 +1249,9 @@ class KeyEvent:
                     if use_mempool:
                         # Confirming entries may chain off an unconfirmed mempool parent.
                         parent = await self.config.mongo.async_db.miner_transactions.find_one(
-                            {
-                                MempoolQueryFields.PUBLIC_KEY_HASH.value: self.txn.prev_public_key_hash
-                            }
+                            _mempool_kel_or(
+                                "PUBLIC_KEY_HASH", self.txn.prev_public_key_hash
+                            )
                         )
                         if parent:
                             return
@@ -1290,9 +1315,9 @@ class KeyEvent:
                         # Also allow parent already in the mempool (e.g. inception
                         # not yet mined — practical for long block times).
                         parent = await self.config.mongo.async_db.miner_transactions.find_one(
-                            {
-                                MempoolQueryFields.PUBLIC_KEY_HASH.value: self.txn.prev_public_key_hash
-                            }
+                            _mempool_kel_or(
+                                "PUBLIC_KEY_HASH", self.txn.prev_public_key_hash
+                            )
                         )
                         if parent:
                             return
@@ -1361,15 +1386,17 @@ class KeyEvent:
             res = config.mongo.async_db.blocks.aggregate(
                 [
                     {
-                        "$match": {
-                            BlocksQueryFields.PUBLIC_KEY_HASH.value: prev,
-                        }
+                        "$match": _blocks_kel_or(
+                            "PUBLIC_KEY_HASH",
+                            prev,
+                        )
                     },
                     {"$unwind": "$transactions"},
                     {
-                        "$match": {
-                            BlocksQueryFields.PUBLIC_KEY_HASH.value: prev,
-                        }
+                        "$match": _blocks_kel_or(
+                            "PUBLIC_KEY_HASH",
+                            prev,
+                        )
                     },
                     {"$limit": 1},
                 ]
@@ -1382,15 +1409,18 @@ class KeyEvent:
                     {
                         "$match": {
                             "$or": [
-                                {
-                                    BlocksQueryFields.TWICE_PREROTATED_KEY_HASH.value: self.txn.prerotated_key_hash,
-                                },
-                                {
-                                    BlocksQueryFields.PREROTATED_KEY_HASH.value: self.txn.public_key_hash,
-                                },
-                                {
-                                    BlocksQueryFields.PREROTATED_KEY_HASH.value: prev,
-                                },
+                                _blocks_kel_or(
+                                    "TWICE_PREROTATED_KEY_HASH",
+                                    self.txn.prerotated_key_hash,
+                                ),
+                                _blocks_kel_or(
+                                    "PREROTATED_KEY_HASH",
+                                    self.txn.public_key_hash,
+                                ),
+                                _blocks_kel_or(
+                                    "PREROTATED_KEY_HASH",
+                                    prev,
+                                ),
                             ]
                         }
                     },
@@ -1398,15 +1428,18 @@ class KeyEvent:
                     {
                         "$match": {
                             "$or": [
-                                {
-                                    BlocksQueryFields.TWICE_PREROTATED_KEY_HASH.value: self.txn.prerotated_key_hash,
-                                },
-                                {
-                                    BlocksQueryFields.PREROTATED_KEY_HASH.value: self.txn.public_key_hash,
-                                },
-                                {
-                                    BlocksQueryFields.PREROTATED_KEY_HASH.value: prev,
-                                },
+                                _blocks_kel_or(
+                                    "TWICE_PREROTATED_KEY_HASH",
+                                    self.txn.prerotated_key_hash,
+                                ),
+                                _blocks_kel_or(
+                                    "PREROTATED_KEY_HASH",
+                                    self.txn.public_key_hash,
+                                ),
+                                _blocks_kel_or(
+                                    "PREROTATED_KEY_HASH",
+                                    prev,
+                                ),
                             ]
                         }
                     },
@@ -1473,12 +1506,14 @@ class KeyEvent:
         doc = await config.mongo.async_db.miner_transactions.find_one(
             {
                 "$or": [
-                    {
-                        MempoolQueryFields.TWICE_PREROTATED_KEY_HASH.value: self.txn.prerotated_key_hash,
-                    },
-                    {
-                        MempoolQueryFields.PREROTATED_KEY_HASH.value: self.txn.public_key_hash,
-                    },
+                    _mempool_kel_or(
+                        "TWICE_PREROTATED_KEY_HASH",
+                        self.txn.prerotated_key_hash,
+                    ),
+                    _mempool_kel_or(
+                        "PREROTATED_KEY_HASH",
+                        self.txn.public_key_hash,
+                    ),
                 ]
             }
         )
@@ -1585,13 +1620,13 @@ class KeyEvent:
         twice = self.txn.twice_prerotated_key_hash or ""
         or_clauses = []
         if pkh:
-            or_clauses.append({BlocksQueryFields.PREV_PUBLIC_KEY_HASH.value: pkh})
+            or_clauses.append(_blocks_kel_or("PREV_PUBLIC_KEY_HASH", pkh))
         if pre:
-            or_clauses.append({BlocksQueryFields.PUBLIC_KEY_HASH.value: pre})
-            or_clauses.append({BlocksQueryFields.PREV_PUBLIC_KEY_HASH.value: pre})
+            or_clauses.append(_blocks_kel_or("PUBLIC_KEY_HASH", pre))
+            or_clauses.append(_blocks_kel_or("PREV_PUBLIC_KEY_HASH", pre))
         if twice:
-            or_clauses.append({BlocksQueryFields.PREV_PUBLIC_KEY_HASH.value: twice})
-            or_clauses.append({BlocksQueryFields.PREROTATED_KEY_HASH.value: twice})
+            or_clauses.append(_blocks_kel_or("PREV_PUBLIC_KEY_HASH", twice))
+            or_clauses.append(_blocks_kel_or("PREROTATED_KEY_HASH", twice))
         if not or_clauses and not batch_txns and not extra_blocks:
             return None
 
@@ -2602,7 +2637,7 @@ class KeyEventLog:
 
         if not onchain_only:
             mempool_cursor = config.mongo.async_db.miner_transactions.find(
-                {MempoolQueryFields.PREV_PUBLIC_KEY_HASH.value: public_key_hash}
+                _mempool_kel_or("PREV_PUBLIC_KEY_HASH", public_key_hash)
             )
             async for doc in mempool_cursor:
                 txn = Transaction.from_dict(doc)
@@ -2612,17 +2647,9 @@ class KeyEventLog:
 
         cursor = config.mongo.async_db.blocks.aggregate(
             [
-                {
-                    "$match": {
-                        BlocksQueryFields.PREV_PUBLIC_KEY_HASH.value: public_key_hash
-                    }
-                },
+                {"$match": _blocks_kel_or("PREV_PUBLIC_KEY_HASH", public_key_hash)},
                 {"$unwind": "$transactions"},
-                {
-                    "$match": {
-                        BlocksQueryFields.PREV_PUBLIC_KEY_HASH.value: public_key_hash
-                    }
-                },
+                {"$match": _blocks_kel_or("PREV_PUBLIC_KEY_HASH", public_key_hash)},
             ]
         )
         rows = await cursor.to_list(length=None)
@@ -2678,23 +2705,15 @@ class KeyEventLog:
         """Collect every address field that appears on KEL entries in *log*."""
         addresses = set()
         for txn in log or []:
-            if isinstance(txn, dict):
-                getters = (
-                    txn.get("public_key_hash"),
-                    txn.get("prerotated_key_hash"),
-                    txn.get("twice_prerotated_key_hash"),
-                    txn.get("prev_public_key_hash"),
-                )
-            else:
-                getters = (
-                    getattr(txn, "public_key_hash", None),
-                    getattr(txn, "prerotated_key_hash", None),
-                    getattr(txn, "twice_prerotated_key_hash", None),
-                    getattr(txn, "prev_public_key_hash", None),
-                )
-            for val in getters:
-                if isinstance(val, str) and val:
-                    addresses.add(val)
+            for field in (
+                "public_key_hash",
+                "prerotated_key_hash",
+                "twice_prerotated_key_hash",
+                "prev_public_key_hash",
+            ):
+                for val in all_rotation_hash_values(txn, field):
+                    if isinstance(val, str) and val:
+                        addresses.add(val)
         return frozenset(addresses)
 
     @staticmethod
@@ -3060,11 +3079,11 @@ class KeyEventLog:
         result = config.mongo.async_db.blocks.aggregate(
             [
                 {
-                    "$match": {BlocksQueryFields.PUBLIC_KEY_HASH.value: address},
+                    "$match": _blocks_kel_or("PUBLIC_KEY_HASH", address),
                 },
                 {"$unwind": "$transactions"},
                 {
-                    "$match": {BlocksQueryFields.PUBLIC_KEY_HASH.value: address},
+                    "$match": _blocks_kel_or("PUBLIC_KEY_HASH", address),
                 },
             ]
         )
@@ -3075,7 +3094,7 @@ class KeyEventLog:
             if onchain_only:
                 return None
             result_mempool = await config.mongo.async_db.miner_transactions.find_one(
-                {MempoolQueryFields.PUBLIC_KEY_HASH.value: address},
+                _mempool_kel_or("PUBLIC_KEY_HASH", address),
             )
             if not result_mempool:
                 return None
@@ -3180,11 +3199,11 @@ class KeyEventLog:
             result = config.mongo.async_db.blocks.aggregate(
                 [
                     {
-                        "$match": {BlocksQueryFields.PUBLIC_KEY_HASH.value: address},
+                        "$match": _blocks_kel_or("PUBLIC_KEY_HASH", address),
                     },
                     {"$unwind": "$transactions"},
                     {
-                        "$match": {BlocksQueryFields.PUBLIC_KEY_HASH.value: address},
+                        "$match": _blocks_kel_or("PUBLIC_KEY_HASH", address),
                     },
                 ]
             )
@@ -3243,7 +3262,7 @@ class KeyEventLog:
             if not onchain_only:
                 result_mempool = (
                     await config.mongo.async_db.miner_transactions.find_one(
-                        {MempoolQueryFields.PUBLIC_KEY_HASH.value: address},
+                        _mempool_kel_or("PUBLIC_KEY_HASH", address),
                     )
                 )
                 if result_mempool:
@@ -3428,12 +3447,12 @@ class KeyEventLog:
         self_id = getattr(txn, "transaction_signature", None)
 
         child_or = [
-            {BlocksQueryFields.PUBLIC_KEY_HASH.value: pre},
-            {BlocksQueryFields.PREV_PUBLIC_KEY_HASH.value: pkh},
-            {BlocksQueryFields.PREV_PUBLIC_KEY_HASH.value: pre},
+            _blocks_kel_or("PUBLIC_KEY_HASH", pre),
+            _blocks_kel_or("PREV_PUBLIC_KEY_HASH", pkh),
+            _blocks_kel_or("PREV_PUBLIC_KEY_HASH", pre),
         ]
         if twice:
-            child_or.append({BlocksQueryFields.PREV_PUBLIC_KEY_HASH.value: twice})
+            child_or.append(_blocks_kel_or("PREV_PUBLIC_KEY_HASH", twice))
 
         child_cursor = config.mongo.async_db.blocks.aggregate(
             [
@@ -3446,7 +3465,8 @@ class KeyEventLog:
         child_rows = await child_cursor.to_list(length=1)
         if child_rows:
             child = child_rows[0].get("transactions") or {}
-            if child.get("id") != self_id and child.get("public_key_hash") != pkh:
+            child_pkhs = set(all_rotation_hash_values(child, "public_key_hash"))
+            if child.get("id") != self_id and pkh not in child_pkhs:
                 return False
 
         if not prev:
@@ -3456,15 +3476,17 @@ class KeyEventLog:
         parent_cursor = config.mongo.async_db.blocks.aggregate(
             [
                 {
-                    "$match": {
-                        BlocksQueryFields.PUBLIC_KEY_HASH.value: prev,
-                    }
+                    "$match": _blocks_kel_or(
+                        "PUBLIC_KEY_HASH",
+                        prev,
+                    )
                 },
                 {"$unwind": "$transactions"},
                 {
-                    "$match": {
-                        BlocksQueryFields.PUBLIC_KEY_HASH.value: prev,
-                    }
+                    "$match": _blocks_kel_or(
+                        "PUBLIC_KEY_HASH",
+                        prev,
+                    )
                 },
                 {"$limit": 1},
             ]
@@ -3474,9 +3496,12 @@ class KeyEventLog:
             # Parent address never mined as a KEL entry — not a legal tip.
             return False
         parent = parent_rows[0].get("transactions") or {}
-        if parent.get("prerotated_key_hash") != pkh:
+        parent_fields = document_kel_fields(parent, prev)
+        if parent_fields is None:
             return False
-        parent_twice = parent.get("twice_prerotated_key_hash") or ""
+        if parent_fields["prerotated_key_hash"] != pkh:
+            return False
+        parent_twice = parent_fields["twice_prerotated_key_hash"] or ""
         if parent_twice and parent_twice != pre:
             return False
         return True
@@ -3527,15 +3552,17 @@ class KeyEventLog:
         seed_cursor = config.mongo.async_db.blocks.aggregate(
             [
                 {
-                    "$match": {
-                        BlocksQueryFields.PUBLIC_KEY_HASH.value: address,
-                    }
+                    "$match": _blocks_kel_or(
+                        "PUBLIC_KEY_HASH",
+                        address,
+                    )
                 },
                 {"$unwind": "$transactions"},
                 {
-                    "$match": {
-                        BlocksQueryFields.PUBLIC_KEY_HASH.value: address,
-                    }
+                    "$match": _blocks_kel_or(
+                        "PUBLIC_KEY_HASH",
+                        address,
+                    )
                 },
                 {"$limit": 1},
             ]
@@ -3621,15 +3648,18 @@ class KeyEventLog:
         tagged = await config.mongo.async_db.blocks.find_one(
             {
                 "$or": [
-                    {
-                        BlocksQueryFields.PUBLIC_KEY_HASH.value: address,
-                    },
-                    {
-                        BlocksQueryFields.PREROTATED_KEY_HASH.value: address,
-                    },
-                    {
-                        BlocksQueryFields.TWICE_PREROTATED_KEY_HASH.value: address,
-                    },
+                    _blocks_kel_or(
+                        "PUBLIC_KEY_HASH",
+                        address,
+                    ),
+                    _blocks_kel_or(
+                        "PREROTATED_KEY_HASH",
+                        address,
+                    ),
+                    _blocks_kel_or(
+                        "TWICE_PREROTATED_KEY_HASH",
+                        address,
+                    ),
                 ],
                 "transactions.inception_public_key_hash": {"$exists": True},
             },
@@ -3639,10 +3669,13 @@ class KeyEventLog:
             tagged_txns = [
                 t
                 for t in tagged["transactions"]
-                if (
-                    t.get("public_key_hash") == address
-                    or t.get("prerotated_key_hash") == address
-                    or t.get("twice_prerotated_key_hash") == address
+                if any(
+                    address in set(all_rotation_hash_values(t, field))
+                    for field in (
+                        "public_key_hash",
+                        "prerotated_key_hash",
+                        "twice_prerotated_key_hash",
+                    )
                 )
                 and t.get("inception_public_key_hash")
             ]
@@ -3709,9 +3742,9 @@ class KeyEventLog:
             tagged_mempool = await config.mongo.async_db.miner_transactions.find_one(
                 {
                     "$or": [
-                        {MempoolQueryFields.PUBLIC_KEY_HASH.value: address},
-                        {MempoolQueryFields.PREROTATED_KEY_HASH.value: address},
-                        {MempoolQueryFields.TWICE_PREROTATED_KEY_HASH.value: address},
+                        _mempool_kel_or("PUBLIC_KEY_HASH", address),
+                        _mempool_kel_or("PREROTATED_KEY_HASH", address),
+                        _mempool_kel_or("TWICE_PREROTATED_KEY_HASH", address),
                     ],
                     "inception_public_key_hash": {"$exists": True, "$ne": ""},
                 }
@@ -3763,11 +3796,11 @@ class KeyEventLog:
             result = config.mongo.async_db.blocks.aggregate(
                 [
                     {
-                        "$match": {BlocksQueryFields.PUBLIC_KEY_HASH.value: address},
+                        "$match": _blocks_kel_or("PUBLIC_KEY_HASH", address),
                     },
                     {"$unwind": "$transactions"},
                     {
-                        "$match": {BlocksQueryFields.PUBLIC_KEY_HASH.value: address},
+                        "$match": _blocks_kel_or("PUBLIC_KEY_HASH", address),
                     },
                 ]
             )
@@ -3813,7 +3846,7 @@ class KeyEventLog:
                     return None
                 result_mempool = (
                     await config.mongo.async_db.miner_transactions.find_one(
-                        {MempoolQueryFields.PUBLIC_KEY_HASH.value: address},
+                        _mempool_kel_or("PUBLIC_KEY_HASH", address),
                     )
                 )
                 if not result_mempool:
@@ -3920,11 +3953,9 @@ class KeyEventLog:
                 "prerotated_key_hash",
                 "twice_prerotated_key_hash",
             ):
-                address = getattr(txn, field, None) or (
-                    txn.get(field) if isinstance(txn, dict) else None
-                )
-                if address:
-                    await KeyEventLog._stamp_output_inception(address, inc)
+                for address in all_rotation_hash_values(txn, field):
+                    if address:
+                        await KeyEventLog._stamp_output_inception(address, inc)
         return inception
 
     @staticmethod
@@ -3933,40 +3964,46 @@ class KeyEventLog:
             return None
         config = Config()
         fields = (
-            ("public_key_hash", "__txn_public_key_hash"),
-            ("prerotated_key_hash", "__txn_prerotated_key_hash"),
-            ("twice_prerotated_key_hash", "__txn_twice_prerotated_key_hash"),
+            "public_key_hash",
+            "prerotated_key_hash",
+            "twice_prerotated_key_hash",
         )
         projection = {
-            "transactions.public_key_hash": 1,
-            "transactions.prerotated_key_hash": 1,
-            "transactions.twice_prerotated_key_hash": 1,
-            "transactions.inception_public_key_hash": 1,
+            "transactions": 1,
         }
-        for field, hint in fields:
-            query = {
-                f"transactions.{field}": address,
-                "transactions.inception_public_key_hash": {"$gt": ""},
-            }
-            try:
-                doc = await config.mongo.async_db.blocks.find_one(
-                    query, projection, hint=hint
-                )
-            except Exception:
+        for field in fields:
+            queries = (
+                {
+                    f"transactions.rotations.0.{field}": address,
+                    "transactions.inception_public_key_hash": {"$gt": ""},
+                },
+                {
+                    f"transactions.{field}": address,
+                    "transactions.inception_public_key_hash": {"$gt": ""},
+                },
+            )
+            for query in queries:
                 doc = await config.mongo.async_db.blocks.find_one(query, projection)
-            inception = KeyEventLog._inception_on_matching_txn(
-                (doc or {}).get("transactions") or [], field, address
-            )
-            if inception:
-                return inception
-        for field, _hint in fields:
-            doc = await config.mongo.async_db.miner_transactions.find_one(
-                {field: address, "inception_public_key_hash": {"$gt": ""}}
-            )
-            if isinstance(doc, dict) and doc.get(field) == address:
-                inception = doc.get("inception_public_key_hash")
+                inception = KeyEventLog._inception_on_matching_txn(
+                    (doc or {}).get("transactions") or [], field, address
+                )
                 if inception:
                     return inception
+        for field in fields:
+            doc = await config.mongo.async_db.miner_transactions.find_one(
+                {
+                    "$or": [
+                        {f"rotations.0.{field}": address},
+                        {field: address},
+                    ],
+                    "inception_public_key_hash": {"$gt": ""},
+                }
+            )
+            if isinstance(doc, dict):
+                if address in set(all_rotation_hash_values(doc, field)):
+                    inception = doc.get("inception_public_key_hash")
+                    if inception:
+                        return inception
         return None
 
     @staticmethod
@@ -3974,7 +4011,7 @@ class KeyEventLog:
         for txn in transactions or []:
             if not isinstance(txn, dict):
                 continue
-            if txn.get(field) != address:
+            if address not in set(all_rotation_hash_values(txn, field)):
                 continue
             inception = txn.get("inception_public_key_hash")
             if inception:
@@ -4010,13 +4047,13 @@ class KeyEventLog:
         )
         async for block in config.mongo.async_db.blocks.find(
             {"index": {"$gte": min_index}},
-            {f"transactions.{field}": 1 for field in fields},
+            {"transactions": 1},
         ):
             for txn in block.get("transactions") or []:
                 for field in fields:
-                    val = txn.get(field)
-                    if val:
-                        addresses.add(val)
+                    for val in all_rotation_hash_values(txn, field):
+                        if val:
+                            addresses.add(val)
         return addresses
 
     @staticmethod

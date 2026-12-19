@@ -27,6 +27,11 @@ from coincurve.utils import verify_signature
 import yadacoin.core.config
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.config import Config
+from yadacoin.core.dualrotation import (
+    document_kel_field,
+    document_kel_fields,
+    mongo_field_clauses,
+)
 from yadacoin.core.keyeventlog import (
     DoesNotSpendEntirelyToPrerotatedKeyHashException,
     KELExceptionPreviousKeyHashReferenceMissing,
@@ -737,8 +742,8 @@ class Block(object):
         doc = await mongo.blocks.find_one(
             {
                 "$or": [
-                    {"transactions.public_key_hash": prev},
-                    {"transactions.prerotated_key_hash": prev},
+                    *mongo_field_clauses("transactions", "public_key_hash", prev),
+                    *mongo_field_clauses("transactions", "prerotated_key_hash", prev),
                 ]
             },
             sort=[("index", -1)],
@@ -747,8 +752,8 @@ class Block(object):
             return None
         for raw in doc.get("transactions") or []:
             if prev in (
-                raw.get("public_key_hash"),
-                raw.get("prerotated_key_hash"),
+                document_kel_field(raw, "public_key_hash"),
+                document_kel_field(raw, "prerotated_key_hash"),
             ):
                 return Transaction.from_dict(raw)
         return None
@@ -1947,12 +1952,18 @@ class Block(object):
                         parent_cursor = self.config.mongo.async_db.blocks.find(
                             {
                                 "index": {"$lt": self.index},
-                                "transactions.public_key_hash": prev_pkh,
+                                "$or": mongo_field_clauses(
+                                    "transactions", "public_key_hash", prev_pkh
+                                ),
                             },
                             {
                                 "index": 1,
                                 "transactions": {
-                                    "$elemMatch": {"public_key_hash": prev_pkh}
+                                    "$elemMatch": {
+                                        "$or": mongo_field_clauses(
+                                            "", "public_key_hash", prev_pkh
+                                        )
+                                    }
                                 },
                             },
                         )
@@ -1962,14 +1973,17 @@ class Block(object):
                                 continue
                             if parent_doc.get("transactions"):
                                 pt = parent_doc["transactions"][0]
+                                matched = document_kel_fields(
+                                    pt, prev_pkh
+                                ) or document_kel_fields(pt)
                                 parent_fields = {
-                                    "public_key_hash": pt.get("public_key_hash") or "",
-                                    "prerotated_key_hash": pt.get("prerotated_key_hash")
-                                    or "",
-                                    "twice_prerotated_key_hash": pt.get(
+                                    "public_key_hash": matched["public_key_hash"],
+                                    "prerotated_key_hash": matched[
+                                        "prerotated_key_hash"
+                                    ],
+                                    "twice_prerotated_key_hash": matched[
                                         "twice_prerotated_key_hash"
-                                    )
-                                    or "",
+                                    ],
                                     "transaction_signature": pt.get("id"),
                                 }
                                 break
@@ -2033,12 +2047,14 @@ class Block(object):
                                 if already_extended:
                                     break
                         if not already_extended:
-                            child_or = [
-                                {"transactions.prev_public_key_hash": parent_pkh},
-                            ]
+                            child_or = mongo_field_clauses(
+                                "transactions", "prev_public_key_hash", parent_pkh
+                            )
                             if parent_pre:
-                                child_or.append(
-                                    {"transactions.public_key_hash": parent_pre}
+                                child_or.extend(
+                                    mongo_field_clauses(
+                                        "transactions", "public_key_hash", parent_pre
+                                    )
                                 )
                             child_cursor = self.config.mongo.async_db.blocks.find(
                                 {
@@ -2057,8 +2073,13 @@ class Block(object):
                                         continue
                                     if self_sig and ct.get("id") == self_sig:
                                         continue
-                                    t_pkh = ct.get("public_key_hash") or ""
-                                    t_prev = ct.get("prev_public_key_hash") or ""
+                                    t_pkh = (
+                                        document_kel_field(ct, "public_key_hash") or ""
+                                    )
+                                    t_prev = (
+                                        document_kel_field(ct, "prev_public_key_hash")
+                                        or ""
+                                    )
                                     if t_prev == parent_pkh or (
                                         parent_pre and t_pkh == parent_pre
                                     ):

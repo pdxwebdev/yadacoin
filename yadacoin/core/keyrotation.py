@@ -10,6 +10,7 @@ For commercial license inquiries, contact: info@yadacoin.io
 
 Full license terms: see LICENSE.txt in this repository.
 """
+
 from __future__ import annotations
 
 
@@ -74,6 +75,7 @@ from coincurve.keys import PrivateKey
 
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.config import Config
+from yadacoin.core.dualrotation import document_kel_field
 from yadacoin.core.keyeventlog import KeyEventLog
 from yadacoin.enums.peertypes import PEER_TYPES
 
@@ -259,6 +261,19 @@ async def _peer_identity_announcement_txn_id(config, username_signature: str) ->
         return ""
     txn = (found or {}).get("txn") or {}
     return (txn.get("id") or "").strip()
+
+
+def _doc_kel_field(doc, field: str) -> str:
+    """Read a KEL scalar from a key_event_log row or its embedded txn."""
+    if not isinstance(doc, dict):
+        return ""
+    value = document_kel_field(doc, field)
+    if value:
+        return value
+    txn = doc.get("txn")
+    if isinstance(txn, dict):
+        return document_kel_field(txn, field) or ""
+    return ""
 
 
 class NodeKeyRotationManager:
@@ -1173,12 +1188,14 @@ class NodeKeyRotationManager:
                 public_key_hash=p0[2],
                 prerotated_key_hash=p1[2],
                 twice_prerotated_key_hash=p2[2],
+                prev_public_key_hash=next_secp_address,
             ),
             KELRotationElement(
                 public_key_hash=p1[2],
                 prerotated_key_hash=p2[2],
                 twice_prerotated_key_hash=p3[2],
                 public_key=p1[1].hex(),
+                prev_public_key_hash=p0[2],
             ),
         ]
         successor = Transaction(
@@ -1186,10 +1203,6 @@ class NodeKeyRotationManager:
             version=CHAIN.MULTI_ROTATION_TXN_VERSION,
             public_key=p0[1].hex(),
             pq_public_key=p0[1].hex(),
-            public_key_hash=p0[2],
-            prerotated_key_hash=p1[2],
-            twice_prerotated_key_hash=p2[2],
-            prev_public_key_hash=next_secp_address,
             inception_public_key_hash=inception_public_key_hash,
             inputs=[],
             outputs=[Output(p1[2], 0.0)],
@@ -1404,7 +1417,7 @@ class NodeKeyRotationManager:
         # Prefer new field; fall back to legacy full-pubkey anchor via pkh on doc
         return (
             bridge.get("branch_inception_public_key_hash")
-            or bridge.get("public_key_hash")
+            or _doc_kel_field(bridge, "public_key_hash")
             or ""
         )
 
@@ -1453,7 +1466,7 @@ class NodeKeyRotationManager:
             return out
         out["branch_inception_pkh"] = (
             bridge.get("branch_inception_public_key_hash")
-            or bridge.get("public_key_hash")
+            or _doc_kel_field(bridge, "public_key_hash")
             or cached.get("branch_inception_public_key_hash")
             or ""
         )
@@ -1525,7 +1538,7 @@ class NodeKeyRotationManager:
         if old:
             old_inception = (
                 old.get("branch_inception_public_key_hash")
-                or old.get("public_key_hash")
+                or _doc_kel_field(old, "public_key_hash")
                 or old.get("branch_commit")
                 or ""
             )
@@ -1585,25 +1598,13 @@ class NodeKeyRotationManager:
             return None
 
         def _pkh(d):
-            return (
-                d.get("public_key_hash")
-                or (d.get("txn") or {}).get("public_key_hash")
-                or ""
-            )
+            return _doc_kel_field(d, "public_key_hash")
 
         def _pre(d):
-            return (
-                d.get("prerotated_key_hash")
-                or (d.get("txn") or {}).get("prerotated_key_hash")
-                or ""
-            )
+            return _doc_kel_field(d, "prerotated_key_hash")
 
         def _prev(d):
-            return (
-                (d.get("txn") or {}).get("prev_public_key_hash")
-                or d.get("prev_public_key_hash")
-                or ""
-            )
+            return _doc_kel_field(d, "prev_public_key_hash")
 
         def _ctr(d):
             try:
@@ -2108,7 +2109,7 @@ class NodeKeyRotationManager:
             root_depth = bridge_doc.get("root_depth", 0) or 0
             branch_inception_pkh = (
                 bridge_doc.get("branch_inception_public_key_hash")
-                or bridge_doc.get("public_key_hash")
+                or _doc_kel_field(bridge_doc, "public_key_hash")
                 or bridge_doc.get("branch_commit")
                 or ""
             )
@@ -2151,8 +2152,8 @@ class NodeKeyRotationManager:
             if tip and not main_inception_pkh:
                 main_inception_pkh = tip.get("inception_public_key_hash") or ""
 
-            tip_pkh = (tip or {}).get("public_key_hash") or ""
-            tip_pre = (tip or {}).get("prerotated_key_hash") or ""
+            tip_pkh = _doc_kel_field(tip, "public_key_hash")
+            tip_pre = _doc_kel_field(tip, "prerotated_key_hash")
             tip_counter = int((tip or {}).get("counter") or 0)
             epoch_len = await self.config.mongo.async_db.key_event_log.count_documents(
                 {
@@ -2178,7 +2179,7 @@ class NodeKeyRotationManager:
                 counter = 0
                 prev_pkh = (
                     (tip or {}).get("prev_pkh")
-                    or ((tip or {}).get("txn") or {}).get("prev_public_key_hash")
+                    or _doc_kel_field(tip, "prev_public_key_hash")
                     or kp0_address
                 )
                 if tip and tip_pkh == kp0_address:
@@ -2313,8 +2314,8 @@ class NodeKeyRotationManager:
         )
         branch_inception_pkh = state.get("branch_inception_public_key_hash") or ""
         tip = await self._peer_branch_tip_by_hash_link(branch_inception_pkh)
-        tip_pkh = (tip or {}).get("public_key_hash") or ""
-        tip_pre = (tip or {}).get("prerotated_key_hash") or ""
+        tip_pkh = _doc_kel_field(tip, "public_key_hash")
+        tip_pre = _doc_kel_field(tip, "prerotated_key_hash")
         try:
             tip_counter = int((tip or {}).get("counter") or 0)
         except (TypeError, ValueError):
@@ -2426,7 +2427,7 @@ class NodeKeyRotationManager:
             if bridge:
                 inception = (
                     bridge.get("branch_inception_public_key_hash")
-                    or bridge.get("public_key_hash")
+                    or _doc_kel_field(bridge, "public_key_hash")
                     or ""
                 )
                 tip = (
@@ -2434,7 +2435,7 @@ class NodeKeyRotationManager:
                     if inception
                     else None
                 )
-                tip_pkh = (tip or {}).get("public_key_hash") or ""
+                tip_pkh = _doc_kel_field(tip, "public_key_hash")
                 try:
                     tip_counter = int((tip or {}).get("counter") or 0)
                 except (TypeError, ValueError):
@@ -3322,12 +3323,14 @@ class NodeKeyRotationManager:
                 public_key_hash=p0[2],
                 prerotated_key_hash=p1[2],
                 twice_prerotated_key_hash=p2[2],
+                prev_public_key_hash="",
             ),
             KELRotationElement(
                 public_key_hash=p1[2],
                 prerotated_key_hash=p2[2],
                 twice_prerotated_key_hash=p3[2],
                 public_key=p1[1].hex(),
+                prev_public_key_hash=p0[2],
             ),
         ]
         txn = Transaction(
@@ -3335,10 +3338,6 @@ class NodeKeyRotationManager:
             version=CHAIN.MULTI_ROTATION_TXN_VERSION,
             public_key=p0[1].hex(),
             pq_public_key=p0[1].hex(),
-            public_key_hash=p0[2],
-            prerotated_key_hash=p1[2],
-            twice_prerotated_key_hash=p2[2],
-            prev_public_key_hash="",
             inception_public_key_hash=p0[2],
             relationship=announcement or "",
             relationship_hash=relationship_hash,

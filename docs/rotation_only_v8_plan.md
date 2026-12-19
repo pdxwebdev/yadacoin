@@ -1,0 +1,117 @@
+# Rotation-only v8 JSON schema refactor plan
+
+Status: implemented. Canonical v8 serialization is rotation-only; legacy root
+fields are accepted on input and rejected on mismatch. Single-element rotations
+represent standalone one-step v8 KEL events (wallet inception, off-chain
+password branch), while fused advances use two elements.
+
+## 1. Schema contract
+
+Canonical v8 JSON root keeps only the transaction envelope:
+
+```text
+version, time, id/signature, public_key, pq_public_key, inputs, outputs,
+fee, masternode_fee, relationship, relationship_hash, counter,
+inception_public_key_hash, rotations[]
+```
+
+Remove from the v8 root:
+
+- `public_key_hash`
+- `prerotated_key_hash`
+- `twice_prerotated_key_hash`
+- `prev_public_key_hash`
+
+Move them into each `rotations[]` element:
+
+```json
+{
+  "public_key_hash": "Kn+1",
+  "prerotated_key_hash": "Kn+2",
+  "twice_prerotated_key_hash": "Kn+3",
+  "prev_public_key_hash": "Kn",
+  "public_key": "...",
+  "signature": "..."
+}
+```
+
+`prev_public_key_hash` links element 0 to the KEL tip and each later element to
+the previous element's `public_key_hash`; every element serializes it
+explicitly. Hash preimages are unchanged for fused vectors: the internal root
+mirror is derived from `rotations[0]`. A single-element rotation has no extra
+rotation-string fragment in the preimage (its fields are already in the mirrored
+scalars), preserving legacy root-only single-step hashes.
+
+## 2. Compatibility decisions
+
+- v7 serialization remains exactly as-is.
+- v8 `to_dict()` emits the rotation-only schema.
+- v8 `from_dict()` accepts both new and legacy root-field forms during
+  migration, validates consistency when both exist, and reconstructs internal
+  `Transaction` attributes from `rotations[0]`.
+- Any v8 transaction with `prerotated`, `twice_prerotated`, or `prev` fields
+  must have a `rotations` array.
+- Mongo queries and indexes that currently query top-level
+  `transactions.public_key_hash` / `prerotated_key_hash` /
+  `twice_prerotated_key_hash` / `prev_public_key_hash` must be updated to match
+  `transactions.rotations.*` (with legacy `$or` compatibility during rollout).
+- PQ wallet-init / off-chain single-step v8 transactions are rotation-bearing:
+  `rotations` contains one element with all four hash fields. Empty `rotations`
+  is reserved for non-KEL v8 transactions (coinbase, plain PQ spend).
+
+## 3. Parallel workstreams
+
+### Agent A — Core model and storage
+Files: `yadacoin/core/transaction.py`, `dualrotation.py`, `keyeventlog.py`,
+`block.py`, `mongo.py`, core unit tests.
+
+- Add `prev_public_key_hash` to rotation element serialization/validation.
+- Make v8 `to_dict` rotation-only; make `from_dict` reconstruct/verify root fields.
+- Update KEL/block/Mongo queries and indexes.
+- Unit tests: v7 compatibility, v8 canonical serialization, legacy input
+  migration, mismatch rejection, hash/signature stability.
+
+### Agent B — Builders and clients
+Files: `pqv8.py`, `keyrotation.py`,
+`plugins/passwordrotation/packages/core/src/pq.ts`,
+`plugins/fileannouncement/service.py`, `plugins/nodeapi/node_announce.py`,
+`yadakeyeventwallet/src/shared/pqTx.js`, client vector tests.
+
+- Emit rotation-only v8 transactions with `prev_public_key_hash` in elements.
+- Keep transaction hash/signature parity with Agent A vectors.
+- Update `yadakeyeventwallet` PQ init/send paths and rebuild browser bundle.
+
+### Agent C — Tests, regnet, and docs
+Files: `tests/integration/scenarios/*`, `tests/integration/engine.py`,
+`tests/integration/regnet/test_pq*`, `docs/kel_dual_rotation_v8.md`,
+`plugins/yadaarchdocs/site/content/02-v8-consensus.md`,
+`07-clients-hardware.md`, manifest.
+
+- Update JSON fixtures/scenarios for rotation-only v8.
+- Add regnet compatibility test: old root-field v8 input vs new rotation-only output.
+- Update docs diagrams/tables to root envelope + nested commitments.
+- Add rejection test for malformed/mismatched legacy root fields.
+
+### Agent D — Release/deployment (after A–C)
+- Bump core patch version/tag (likely `v14.0.4`), refresh independent plugin tags.
+- Rebuild/sync wallet UI, deploy controlled nodes, rerun activation/soak/Playwright gates.
+
+## 5. Validation evidence (branch state)
+
+- Unit suite: `3635 passed` with `yadacoin.core` 100% coverage (16,702 stmts).
+- Plugin tests: 31 passed; passwordrotation TS typecheck + v8/signing validators;
+  wallet `npm run test:pq` 4 passed.
+- Integration: PQ vectors, scenario DSL, runner 31 passed.
+- Live regnet: canonical multi-rotation endpoint, single-rotation wallet
+  initialization mined with rotation-only stored doc, client transition (3),
+  PQ QR browser scan, node announcement, derived child, activation/soak (2),
+  and remaining browser suite (smoke/scroller/explorer/lab) all passed.
+- Mongo query/index migration uses wildcard KEL indexes plus a partial unique
+  `rotations.prev_public_key_hash` + `rotations.public_key_hash` slot index
+  (`kel_slot_unique_v2`).
+
+## 6. Release/deployment state
+
+Local implementation and client/plugin changes are committed on the feature
+branches. Core version remains `14.0.3`; release bump/tag, remote push, and
+controlled-node deployment have not been performed yet.

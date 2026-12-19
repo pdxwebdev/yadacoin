@@ -279,3 +279,75 @@ def test_v8_can_spend_v7_secp_output_without_input_signature():
             AsyncMock(return_value=True),
         ):
             asyncio.run(child.verify(block=block))
+
+
+def test_pq_v8_builder_canonical_single_and_explicit_rotations():
+    from yadacoin.core.dualrotation import KELRotationElement
+    from yadacoin.core.pqkeychain import pq_kel_key
+
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([9]) * 32)
+    address = encode_pq_address(public_key)
+    _p, _pub, pre = pq_kel_key("seed", "sf", 1)
+    _p2, _pub2, twice = pq_kel_key("seed", "sf", 2)
+
+    single = asyncio.run(
+        build_pq_v8_transaction(
+            inputs=[],
+            outputs=[],
+            private_key=private_key,
+            public_key=public_key,
+            public_key_hash=address,
+            prerotated_key_hash=pre,
+            twice_prerotated_key_hash=twice,
+            prev_public_key_hash="1Prev",
+        )
+    )
+    assert len(single.rotations) == 1
+    serialized = single.to_dict()
+    assert "public_key_hash" not in serialized
+    assert serialized["rotations"][0]["prev_public_key_hash"] == "1Prev"
+    asyncio.run(single._verify_multi_rotation(single.hash, None, True))
+    restored = __import__(
+        "yadacoin.core.transaction", fromlist=["Transaction"]
+    ).Transaction.from_dict(serialized)
+    assert asyncio.run(restored.generate_hash()) == single.hash
+    assert restored.rotations[0].prev_public_key_hash == "1Prev"
+
+    derived = asyncio.run(
+        build_pq_v8_transaction(
+            inputs=[],
+            outputs=[],
+            private_key=private_key,
+            public_key=public_key,
+            prerotated_key_hash=pre,
+            twice_prerotated_key_hash=twice,
+        )
+    )
+    assert derived.rotations[0].public_key_hash == address
+
+    explicit_rotations = [
+        KELRotationElement(
+            public_key_hash=address,
+            prerotated_key_hash=pre,
+            twice_prerotated_key_hash=twice,
+            prev_public_key_hash="",
+        ),
+        KELRotationElement(
+            public_key_hash=pre,
+            prerotated_key_hash=twice,
+            twice_prerotated_key_hash=address,
+            public_key=public_key.hex(),
+            prev_public_key_hash=address,
+        ),
+    ]
+    multi = asyncio.run(
+        build_pq_v8_transaction(
+            inputs=[],
+            outputs=[],
+            private_key=private_key,
+            public_key=public_key,
+            rotations=explicit_rotations,
+        )
+    )
+    assert len(multi.rotations) == 2
+    assert all("prev_public_key_hash" in e for e in multi.to_dict()["rotations"])
