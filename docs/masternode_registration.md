@@ -38,13 +38,74 @@ flowchart TD
     T --> U([Node is active\nas masternode])
 ```
 
+
+## v14 / Post-Quantum Fork: Existing Masternode Operators
+
+The v8/KEL transition fork is at **block 627000** (mainnet). Existing dynamic
+masternode registrations remain valid automatically: registrations and
+collateral are loaded from historical blocks, so you **do not need to
+re-register your masternode** merely because of the fork.
+
+However, every masternode **must upgrade its node before block 627000**:
+
+1. Update the node software to core **v14.0.3** (or later published v14 patch)
+   and the matching independently versioned plugins.
+2. Ensure the node's Python runtime has `cryptography>=49,<51` with both ML-DSA
+   and ML-KEM enabled. Run the preflight inside the node environment:
+   ```bash
+   python -c "from cryptography.hazmat.backends.openssl.backend import backend; from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem; print(backend.mldsa_supported(), backend.mlkem_supported())"
+   ```
+   Both must print `True`. For Docker deployments, pull the v14 image and
+   recreate the container; for `/etc/yadacoin` bind-mount deployments, update
+   the checked-out tag and restart `yada-node`.
+3. Back up the node config, MongoDB, and any local compose/custom files before
+   restarting. Do not mount an empty volume over `/app/plugins`.
+4. Restart the node and verify P2P health. At/after 627000, the node requires
+   ML-KEM-768 session keys and ML-DSA-65 mutual auth; unupgraded peers are
+   disconnected by design.
+5. Do **not** spend or sweep the 5,000 YDA collateral UTXO; spending it
+   deactivates the masternode. Keep the collateral address key safe.
+
+### What changes after the fork
+
+- New/updated node announcements at/after block 627000 are built as **v8 PQ
+  transactions** using the node's ML-DSA-65 KEL transition and the collateral
+  output. Existing pre-fork v7 announcements remain recognized.
+- Block templates and block signatures are PQ-only from the fork onward; a
+  node without ML-DSA cannot mine or validate v8 blocks.
+- Masternode reward outputs support both existing secp identities and PQ
+  identities (`yada1` addresses).
+- P2P handshakes use X25519 + ML-KEM-768 hybrid session keys and ML-DSA-65 auth.
+  Pre-fork X25519 remains only for pre-fork compatibility.
+
+### If you need to announce again after the fork
+
+Use the existing `/node-announce` form as before (local access / SSH tunnel).
+After the fork it submits a v8 transaction and may need the node's KEL tip to
+be transitioned to v8 first; if the node is not yet upgraded, the form returns
+an activation/PQ error rather than submitting a malformed transaction.
+The 5,000 YDA collateral rule and dedicated collateral address rule are
+unchanged.
+
+```mermaid
+flowchart TD
+    A["Existing masternode (registration + collateral intact)"] --> B["Upgrade node to v14.0.3+<br/>and matching plugin tags"]
+    B --> C{"ML-DSA & ML-KEM available?"}
+    C -->|"no"| D["Upgrade Python cryptography / OpenSSL / image<br/>verify preflight"]
+    C -->|"yes"| E["Restart node before 627000"]
+    E --> F["Verify P2P auth + sync + height"]
+    F --> G{"Need to re-announce?"}
+    G -->|"no"| H["Keep collateral UTXO unspent<br/>operate normally"]
+    G -->|"yes, after fork"| I["/node-announce submits v8 PQ tx<br/>with 5000 YDA collateral"]
+```
+
 ---
 
 ## Prerequisites
 
 Before you begin, make sure:
 
-1. **Your node is fully synced** — the blockchain must be at or above block height 591000.
+1. **Your node is fully synced** — the blockchain must be at or above block height 591000, and for v14+ the node and plugins must be upgraded before block 627000.
 2. **Your node is running in NODE mode** — `config.json` must include `"node"` in the `modes` array.
 3. **Your node has a configured identity** — `username`, `public_key`, and `username_signature` must be set in your peer config.
 4. **Your node's wallet has at least 5000 YDA** — open `config.json` and find the `address` field. That is the wallet address that must be funded.
@@ -183,7 +244,7 @@ Review all fields, then click **"Announce Node"**.
 
 What happens on submission:
 
-1. The server builds a **version 7 transaction** containing your node announcement data in the transaction's `relationship` field.
+1. The server builds a **version 7 transaction before the v8 fork** (or a v8 PQ transaction after block 627000) containing your node announcement data in the transaction's `relationship` field.
 2. The transaction sends **5000 YDA** from your node's wallet to the collateral address.
 3. The transaction is signed with your node's private key, verified, and inserted into the mempool.
 4. The transaction is broadcast to connected peers.
@@ -211,7 +272,9 @@ Once confirmed, the network will recognize your node as an active dynamic master
 | `This endpoint is only accessible from the local machine`             | POST submitted from a remote IP             | Use SSH port forwarding: `ssh -L 8000:localhost:8000 user@your-node-ip` |
 | `Authentication required`                                             | No valid JWT token or wallet session        | Unlock your wallet using the WIF/private key from `config.json`         |
 | `Node not configured`                                                 | Node is not running in NODE mode            | Add `"node"` to the `modes` array in `config.json` and restart          |
-| `Node announcements are not active until block height 591000`         | Chain is not yet synced to the fork height  | Wait for your node to sync                                              |
+| `Node announcements are not active until block height 591000`         | Chain is not yet synced to the activation height | Wait for your node to sync                                              |
+| `v8 activation pending` / `PQ key generation failed` | Node is pre-fork or ML-DSA/ML-KEM is unavailable | Upgrade runtime/plugins and wait for block 627000 |
+| `ML-KEM required at this height` | Peer/node missing ML-KEM post-fork | Upgrade node and all peers before 627000 |
 | `Insufficient funds`                                                  | Node wallet has less than 5000 YDA          | Send YDA to the `address` in `config.json`                              |
 | `collateral_address must be different from the node's wallet address` | Same address used for both                  | Generate a new address and use it as the collateral address             |
 | `HTTPS requires SSL configured`                                       | SSL not set up but HTTPS was selected       | Configure SSL in `config.json` or switch to HTTP                        |
