@@ -128,7 +128,7 @@ console.log(JSON.stringify({ address, keyHex: Buffer.from(key.secretKey).toStrin
         while time.time() < deadline:
             try:
                 urllib.request.urlopen(
-                    f"https://127.0.0.1:{port}/wallet/pq-scanner-test.html",
+                    f"https://127.0.0.1:{port}/wallet/tests/pq-scanner-test.html",
                     timeout=2,
                     context=ssl_ctx,
                 ).read()
@@ -142,7 +142,7 @@ console.log(JSON.stringify({ address, keyHex: Buffer.from(key.secretKey).toStrin
             browser = pw.chromium.launch()
             context = browser.new_context(ignore_https_errors=True)
             page = context.new_page()
-            page.goto(f"https://127.0.0.1:{port}/wallet/pq-scanner-test.html")
+            page.goto(f"https://127.0.0.1:{port}/wallet/tests/pq-scanner-test.html")
             page.evaluate("(urls) => window.__setPQFrames(urls)", qr_urls)
             result = page.evaluate("() => window.__runPQScan()")
             parsed = page.evaluate(
