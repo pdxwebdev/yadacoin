@@ -78,6 +78,19 @@ BROWSER_TESTS = [
         "tags": ["keyrotation", "v8", "mobile", "playwright"],
     },
     {
+        "id": "browser-pq-qr-scan",
+        "title": "PQ QR: browser scanner reassembly",
+        "description": (
+            "Fed 23 YADA-PQ1 frames through the real jsQR/capture path and "
+            "verify the app reassembles the ML-DSA key and yada1 address."
+        ),
+        "nodeid": (
+            "tests/integration/regnet/test_pq_qr_scanner_browser.py::"
+            "test_pq_frames_scan_through_real_browser_capture"
+        ),
+        "tags": ["pq", "qr", "playwright"],
+    },
+    {
         "id": "browser-explorer-fork-block",
         "title": "Explorer: render the fork block on mobile",
         "description": (
