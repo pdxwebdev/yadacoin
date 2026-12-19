@@ -16,6 +16,7 @@ operator	git@github.com:pdxwebdev/operator.git
 passwordrotation	git@github.com:pdxwebdev/passwordrotation.git
 product	git@github.com:pdxwebdev/product.git
 yadaaiagent	git@github.com:pdxwebdev/yadaaiagent.git
+yadaarchdocs	git@github.com:pdxwebdev/yadaarchdocs.git
 yadacoinpool	git@github.com:pdxwebdev/yadacoinpool-plugin.git
 yadacoinwallet	git@github.com:pdxwebdev/yadacoinwallet.git
 yadanodeinfo	git@github.com:pdxwebdev/yadanodeinfo.git

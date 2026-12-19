@@ -4,7 +4,7 @@ Status as of the `feat/quadruple-implementation` branch.
 
 ## Code gates
 
-- [x] `VERSION` is `14.0.2`; `MIN_VERSION` remains `11.0.27` until activation.
+- [x] `VERSION` is `14.0.3`; `MIN_VERSION` remains `11.0.27` until activation.
 - [x] All production activation heights are at or below `627000`.
 - [x] PQ-only v8: single ML-DSA transaction signatures (no per-input signatures), PQ KEL
   keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
