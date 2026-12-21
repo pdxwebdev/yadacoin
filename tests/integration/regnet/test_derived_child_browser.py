@@ -114,7 +114,7 @@ def test_derived_child_pq_contract_from_browser(regnet, monkeypatch):
         derived = page.request.post(
             f"{node.url}/key-rotation/derived-child-key",
             data={
-                "pq_public_key": signer[1].hex(),
+                "public_key": signer[1].hex(),
                 "second_factor": second_factor,
                 "pq_signature": signature,
             },

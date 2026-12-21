@@ -72,7 +72,16 @@ def test_v8_coinbase_is_single_pq_transaction(monkeypatch):
     coinbase = asyncio.run(block.pay_masternodes([], None, 100))
     assert coinbase.version == CHAIN.MULTI_ROTATION_TXN_VERSION
     assert coinbase.public_key == public_key.hex()
-    assert coinbase.pq_public_key == public_key.hex()
+    # Post-fork coinbases are non-KEL v8 transactions: no rotations array and
+    # no scalar KEL fields (docs/quadruple_implementation_plan.md:194).
+    assert coinbase.rotations == []
+    assert coinbase.public_key_hash == ""
+    assert coinbase.prerotated_key_hash == ""
+    assert coinbase.twice_prerotated_key_hash == ""
+    assert coinbase.prev_public_key_hash == ""
+    assert getattr(coinbase, "inception_public_key_hash", None) in (None, "")
+    assert "rotations" not in coinbase.to_dict()
+    assert coinbase.to_dict()["public_key"] == public_key.hex()
     assert coinbase.inputs == []
     assert coinbase.outputs[0].to == encode_pq_address(public_key)
     assert pqcrypto.mldsa_verify(

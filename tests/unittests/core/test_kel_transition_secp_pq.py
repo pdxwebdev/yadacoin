@@ -30,7 +30,6 @@ def _base(version, pub, public_key_hash, pre, twice, prev, inception, to):
         txn_time=1700000000,
         version=version,
         public_key=pub,
-        pq_public_key=pub if version == 8 else "",
         public_key_hash=public_key_hash,
         prerotated_key_hash=pre,
         twice_prerotated_key_hash=twice,
@@ -438,13 +437,12 @@ def test_create_pq_inception_builds_v8_kel():
     manager._pq_seed = bytes([0x81]) * 32
     manager._second_factor = "sf"
     manager._pq_private_key = None
-    manager.pq_public_key = ""
+    manager.ml_dsa_public_key = ""
     manager._inception_txn_id = ""
     manager.config = SimpleNamespace(
         username="pq.example.com",
         modes=[],
         peer=None,
-        pq_public_key="",
         kel_anchor_public_key="",
         kel_anchor_address="",
         app_log=MagicMock(),
@@ -466,7 +464,8 @@ def test_create_pq_inception_builds_v8_kel():
     with patch("yadacoin.core.transaction.Transaction.verify", AsyncMock()):
         txn = asyncio.run(manager._create_pq_inception(k0, "sf"))
     assert txn.version == 8
-    assert len(txn.pq_public_key) // 2 == 1952
+    assert len(txn.rotations[0].public_key) // 2 == 1952
+    assert txn.to_dict()["public_key"] == txn.rotations[0].public_key
     assert txn.public_key_hash.startswith("yada1")
     assert len(txn.rotations) == 2
     assert manager._inception_txn_id == txn.transaction_signature
@@ -482,7 +481,6 @@ def test_pq_username_signature_verifies():
     announcement = IdentityAnnouncement(
         username=username,
         username_signature=pqcrypto.mldsa_sign(username.encode("utf-8"), private_key),
-        pq_public_key=public_key.hex(),
     )
     assert announcement.verify_username_signature(public_key.hex())
     assert not announcement.verify_username_signature(
@@ -516,7 +514,7 @@ def test_pq_inception_guard_broadcast_and_selector():
 
     manager._pq_seed = bytes([0x82]) * 32
     manager._pq_private_key = None
-    manager.pq_public_key = ""
+    manager.ml_dsa_public_key = ""
     manager._inception_txn_id = ""
     manager.config.username = ""
     manager.config.app_log = MagicMock()

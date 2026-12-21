@@ -11,7 +11,7 @@ from yadacoin.core.pqaddress import encode_pq_address
 SEED = "8c06ee4bc939e523fc4de0ea63d1dc928a54cee406e5602ca02c7c31a7956ea3"
 PUB_PREFIX = "98c5f49d86a609a6c2a6"
 ADDRESS = "yada1qye9hk9jm7kevwxyplwyy8dla8gh5zm6n5qfhnh68rypneqwguryxd6p5v6"
-TX_HASH = "3d4fb5ffb88fa120b025493de32521526cc006b734c133cb6236be560f19f413"
+TX_HASH = "f280b01881acb58a88ea0fa6ef185477bb12750a096cbccc4671838d65255a3b"
 
 
 def test_python_pq_vector():
@@ -39,7 +39,6 @@ def test_python_pq_vector():
         + ""
         + ""
         + ""
-        + f"|pq:{pk}|"
     )
     assert hashlib.sha256(preimage.encode()).hexdigest() == TX_HASH
 

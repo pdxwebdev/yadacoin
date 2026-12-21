@@ -22,7 +22,7 @@ def _manager(commitments=None, signatures=None, latest=0):
         app_log=MagicMock(),
     )
     manager._pq_private_key = None
-    manager.pq_public_key = ""
+    manager.ml_dsa_public_key = ""
     manager._pq_seed = None
     manager._branch_pq_keys = {}
     manager._second_factor = "sf"
@@ -65,7 +65,7 @@ def test_pq_migration_key_and_pair(monkeypatch):
 
     private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([41]) * 32)
     manager._pq_private_key = private_key
-    manager.pq_public_key = public_key.hex()
+    manager.ml_dsa_public_key = public_key.hex()
     assert manager._pq_migration_key() == public_key.hex()
     assert manager._pq_migration_keypair() == (private_key, public_key)
     assert manager.node_pq_keypair() == (private_key, public_key)
@@ -90,10 +90,10 @@ def test_main_and_branch_pq_keypairs(monkeypatch):
     assert manager._branch_pq_keypair("peer") is None
     manager._pq_seed = bytes([43]) * 32
     pair = manager._branch_pq_keypair("peer")
-    assert pair and manager._branch_pq_public_key(pair) == pair[1].hex()
+    assert pair and manager._branch_public_key(pair) == pair[1].hex()
     assert manager._branch_pq_keypair("peer") is pair
     assert manager._branch_pq_keypair_for_signing("peer") == pair
-    assert manager._branch_pq_public_key(None) == ""
+    assert manager._branch_public_key(None) == ""
 
 
 def test_sign_is_always_secp_even_with_pq_pair():

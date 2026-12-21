@@ -26,7 +26,7 @@ def _pq_migration_material(config):
         return "", False
     manager = getattr(config, "kel_manager", None)
     private_key = getattr(manager, "_pq_private_key", None)
-    public_hex = getattr(manager, "pq_public_key", "") if manager else ""
+    public_hex = getattr(manager, "ml_dsa_public_key", "") if manager else ""
     if not private_key or not public_hex:
         raise RuntimeError("YADACOIN_PQ_ENROLL=1 but this node has no ML-DSA key")
     return public_hex, (private_key, bytes.fromhex(public_hex))
@@ -922,7 +922,7 @@ class TU(object):  # Transaction Utilities
                 public_key_hash=public_key_hash,
                 prerotated_key_hash=prerotated_key_hash,
                 twice_prerotated_key_hash=twice_prerotated_key_hash,
-                public_key="" if index == 0 else public_key,
+                public_key=public_key,
                 prev_public_key_hash=previous_key_hash,
             )
             elements.append(element)

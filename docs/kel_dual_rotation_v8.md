@@ -1,6 +1,18 @@
 # KEL multi-rotation transactions (transaction version 8)
 
 Status: **implemented; v8 wire/JSON schema is rotation-only.** Branch:
+
+> **Current v8 schema update (2026-12-20):** v8 transactions are flat rather
+> than rotation-array-based. The root carries the primary signer `public_key`
+> and KEL hashes (`prev_public_key_hash`, `public_key_hash`,
+> `prerotated_key_hash`, `twice_prerotated_key_hash`). The optional confirming
+> half uses `confirming_*` fields (including `confirming_public_key` and
+> `confirming_signature`), which are serialized as empty strings for
+> single-step events. `pq_public_key` and the `|pq:<key>|` hash suffix were
+> removed; PQ keys are carried in `public_key` (or branch relationship
+> `public_key`) and ML-DSA verification is selected when the key is 1952 bytes.
+> Sections below describe the earlier rotation-array design.
+
 `feat/quadruple-implementation`. This document retains the design rationale and
 is updated for the canonical rotation-only schema.
 

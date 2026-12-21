@@ -19,7 +19,7 @@ def test_encode_decode_roundtrip():
     decoded = pqaddress.decode_pq_address(address)
     assert decoded["version"] == pqaddress.PQ_ADDRESS_VERSION
     assert decoded["hrp"] == "yada"
-    assert decoded["key_hash"] == pqaddress.pq_public_key_hash(public_key).hex()
+    assert decoded["key_hash"] == pqaddress.ml_dsa_public_key_hash(public_key).hex()
     assert pqaddress.verify_pq_address(address, public_key)
     assert not pqaddress.verify_pq_address(address, synthetic_public_key(2))
 
@@ -27,8 +27,8 @@ def test_encode_decode_roundtrip():
 def test_hash_is_domain_separated_sha256():
     public_key = synthetic_public_key()
     expected = hashlib.sha256(b"yadacoin/pq-address/v1\x00" + public_key).hexdigest()
-    assert pqaddress.pq_public_key_hash(public_key).hex() == expected
-    assert pqaddress.pq_public_key_hash(public_key.hex()).hex() == expected
+    assert pqaddress.ml_dsa_public_key_hash(public_key).hex() == expected
+    assert pqaddress.ml_dsa_public_key_hash(public_key.hex()).hex() == expected
 
 
 def test_uppercase_is_accepted_but_mixed_case_is_not():
@@ -51,11 +51,11 @@ def test_bad_checksum_and_payload_are_rejected():
 
 def test_wrong_key_and_payload_types_are_rejected():
     with pytest.raises(pqaddress.PQAddressError):
-        pqaddress.pq_public_key_hash(b"short")
+        pqaddress.ml_dsa_public_key_hash(b"short")
     with pytest.raises(pqaddress.PQAddressError):
-        pqaddress.pq_public_key_hash(None)
+        pqaddress.ml_dsa_public_key_hash(None)
     with pytest.raises(pqaddress.PQAddressError):
-        pqaddress.pq_public_key_hash("zz")
+        pqaddress.ml_dsa_public_key_hash("zz")
     with pytest.raises(pqaddress.PQAddressError):
         pqaddress.encode_pq_address(synthetic_public_key(), version=2)
     with pytest.raises(pqaddress.PQAddressError):
@@ -90,7 +90,7 @@ def test_address_key_type_and_upgrade_sequence():
 
 def test_pqaddress_error_paths():
     pub = synthetic_public_key()
-    hash_bytes = pqaddress.pq_public_key_hash(pub)
+    hash_bytes = pqaddress.ml_dsa_public_key_hash(pub)
     payload = bytes([pqaddress.PQ_ADDRESS_VERSION]) + hash_bytes
     with pytest.raises(pqaddress.PQAddressError):
         pqaddress._convert_bits([256], 8, 5, True)

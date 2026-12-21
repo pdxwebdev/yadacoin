@@ -496,10 +496,7 @@ class Block(object):
 
         new_coinbase.public_key = triplet.signer_public_key
         self.public_key = triplet.signer_public_key
-        if index >= CHAIN.KEL_MULTI_ROTATION_FORK:
-            new_coinbase.pq_public_key = triplet.signer_public_key
-            new_coinbase.template_kel = False
-        else:
+        if index < CHAIN.KEL_MULTI_ROTATION_FORK:
             new_coinbase.prerotated_key_hash = triplet.coinbase_prerotated
             new_coinbase.twice_prerotated_key_hash = triplet.coinbase_twice_prerotated
             new_coinbase.public_key_hash = triplet.coinbase_public_key_hash
@@ -511,6 +508,10 @@ class Block(object):
                     triplet.coinbase_inception_public_key_hash
                 )
             new_coinbase.template_kel = True
+        # Post-fork coinbases are non-KEL v8 transactions (no rotations and no
+        # scalar KEL fields) per docs/quadruple_implementation_plan.md:194.
+        # Attaching a rotations[0] inception here collided with the miner's
+        # own inception/rotation txns in the same block.
         self_output.to = triplet.coinbase_prerotated
 
         new_coinbase.hash = await new_coinbase.generate_hash()
@@ -1870,13 +1871,20 @@ class Block(object):
         if self.index >= CHAIN.PQ_SIGNATURE_FORK:  # pragma: no cover - live regnet
             for txn in self.transactions:
                 if txn.requires_pq_signature():
-                    expected_pq = await txn.pq_committed_public_key(
-                        batch_txns=self.transactions,
-                        block=self,
-                    )
+                    try:
+                        txn_pq_raw = bytes.fromhex(txn.public_key or "")
+                    except (TypeError, ValueError):
+                        txn_pq_raw = b""
+                    if len(txn_pq_raw) == 1952:
+                        expected_pq = txn_pq_raw
+                    else:
+                        expected_pq = await txn.pq_committed_public_key(
+                            batch_txns=self.transactions,
+                            block=self,
+                        )
                     if expected_pq is None:
                         raise Exception(
-                            "KEL transaction has no ML-DSA identity commitment"
+                            "KEL transaction has no ML-DSA public key"
                         )
                     txn_public_bytes = bytes.fromhex(txn.public_key)
                     if (

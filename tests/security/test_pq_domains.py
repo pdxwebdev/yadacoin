@@ -4,7 +4,7 @@ from yadacoin.core import pqcrypto
 from yadacoin.core.pqaddress import (
     decode_pq_address,
     encode_pq_address,
-    pq_public_key_hash,
+    ml_dsa_public_key_hash,
 )
 from yadacoin.core.pqkeychain import pq_kel_key, pq_kel_seed
 
@@ -30,7 +30,7 @@ def test_pq_key_and_address_shapes():
     assert address == encode_pq_address(public_key)
     decoded = decode_pq_address(address)
     assert decoded["version"] == 1
-    assert decoded["key_hash"] == pq_public_key_hash(public_key).hex()
+    assert decoded["key_hash"] == ml_dsa_public_key_hash(public_key).hex()
 
 
 def test_pq_address_version_is_not_secp():

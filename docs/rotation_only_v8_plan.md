@@ -118,3 +118,11 @@ Core `v14.0.4`, plugin releases, wallet app, and architecture docs are
 committed, tagged, and pushed. Controlled-node deployment and the remaining
 release gates (24h soak, independent audit, public testnet rehearsal) are still
 pending.
+
+
+## 7. Flat v8 schema update (2026-12-20)
+
+The rotation-array wire format in this plan was superseded by the fixed flat
+envelope: root `public_key` + primary KEL hashes and optional `confirming_*`
+fields (blank strings when absent). `pq_public_key` and the `|pq:` hash suffix
+were removed; v7 uses `public_key` for secp or 1952-byte ML-DSA keys.

@@ -6037,6 +6037,18 @@ class TestTemplateKelAndSameKelSpend(AsyncTestCase):
 class TestTagKelAndEnsureKelGaps(AsyncTestCase):
     """Cover tag_kel_chain_entries and ensure_kel_tags edge branches."""
 
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        if self._testMethodName not in (
+            "test_find_kel_parent_from_mongo",
+            "test_find_kel_parent_scans_extra_blocks",
+        ):
+            patcher = mock.patch.object(
+                Block, "_find_kel_parent", new=AsyncMock(return_value=None)
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_tag_kel_empty_chain(self):
         Block.tag_kel_chain_entries([])
         Block.tag_kel_chain_entries(None)

@@ -143,10 +143,14 @@ def test_pq_v8_single_rotation_wallet_init_is_mined(regnet, monkeypatch):
             prev_public_key_hash="",
         )
     )
-    assert init.to_dict()["rotations"][0]["prev_public_key_hash"] == ""
-    assert "public_key_hash" not in init.to_dict()
+    flat = init.to_dict()
+    assert "rotations" not in flat
+    assert flat["public_key_hash"] == address
+    assert flat["prerotated_key_hash"] == pre
+    assert flat["twice_prerotated_key_hash"] == twice
+    assert flat["prev_public_key_hash"] == ""
     response = cluster.post_json(
-        4, "/transaction?username_signature=probe", init.to_dict()
+        4, "/transaction?username_signature=probe", flat
     )
     assert not (
         isinstance(response, dict) and response.get("status") is False
@@ -162,11 +166,13 @@ def test_pq_v8_single_rotation_wallet_init_is_mined(regnet, monkeypatch):
             break
     assert stored is not None, "single-rotation wallet init was not mined"
     assert stored.get("version") == 8
+    assert "rotations" not in stored
     for field in (
         "public_key_hash",
         "prerotated_key_hash",
         "twice_prerotated_key_hash",
         "prev_public_key_hash",
     ):
-        assert field not in stored, (field, stored)
-    assert stored["rotations"][0]["public_key_hash"] == address
+        assert field in stored, (field, stored)
+    assert stored["public_key_hash"] == address
+    assert stored["prev_public_key_hash"] == ""

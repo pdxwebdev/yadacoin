@@ -98,7 +98,9 @@ class KELRotationElement:
             data["signature"] = self.signature
         return data
 
-    def to_string(self, include_signature: bool = True) -> str:
+    def to_string(
+        self, include_signature: bool = True, include_public_key: bool = True
+    ) -> str:
         """Deterministic preimage fragment for this element.
 
         Field names are included so a value can never shift between fields
@@ -106,9 +108,11 @@ class KELRotationElement:
 
         ``include_signature`` is False when building the transaction hash:
         element signatures sign that hash, so they cannot be part of it.
+        ``include_public_key`` is False for element 0 in that preimage because
+        the signer public key is already the leading transaction-hash field.
         """
         parts = [f"{field}={getattr(self, field)}" for field in self.HASH_FIELDS]
-        if self.public_key:
+        if self.public_key and include_public_key:
             parts.append(f"public_key={self.public_key}")
         if self.signature and include_signature:
             parts.append(f"signature={self.signature}")
@@ -157,11 +161,15 @@ class KELRotationElement:
                 "(an entry cannot prerotate to itself)"
             )
         if index == 0:
-            # Element 0 is the transaction's own signer; its key material and
-            # signature live in the top-level public_key/transaction_signature.
-            if self.public_key or self.signature:
+            # Element 0 carries the transaction signer's public_key; its
+            # signature remains the top-level transaction_signature/id.
+            if reveals_key and not self.public_key:
                 raise ValueError(
-                    "rotation[0] must not carry public_key or signature; "
+                    "rotation[0] must carry the transaction signer public_key"
+                )
+            if self.signature:
+                raise ValueError(
+                    "rotation[0] must not carry a signature; "
                     "the transaction signature covers the first rotation"
                 )
             return
@@ -218,7 +226,11 @@ def rotations_to_string(rotations, include_signatures: bool = False) -> str:
     that hash by default.
     """
     return ELEMENT_SEPARATOR.join(
-        el.to_string(include_signature=include_signatures) for el in rotations or []
+        el.to_string(
+            include_signature=include_signatures,
+            include_public_key=(index > 0),
+        )
+        for index, el in enumerate(rotations or [])
     )
 
 
@@ -286,7 +298,7 @@ def validate_rotations(
         )
     if reveals_keys:
         for index, element in enumerate(rotations):
-            if index > 0 and not element.matches_public_key():
+            if not element.matches_public_key():
                 raise ValueError(
                     f"rotation[{index}].public_key does not hash to public_key_hash"
                 )
@@ -334,18 +346,28 @@ def document_kel_field(document, field: str, default=""):
 
 
 def all_rotation_hash_values(document, field: str):
-    """Yield every value of *field* across a transaction's rotations."""
+    """Yield every value of *field* across primary, confirming, and legacy data."""
+    confirming_field = f"confirming_{field}"
     if isinstance(document, dict):
+        value = document.get(field)
+        if value:
+            yield value
+        value = document.get(confirming_field)
+        if value:
+            yield value
         rotations = document.get("rotations") or []
         for element in rotations:
             if isinstance(element, dict):
                 value = element.get(field)
                 if value:
                     yield value
-        value = document.get(field)
-        if value:
-            yield value
         return
+    value = getattr(document, field, None)
+    if value:
+        yield value
+    value = getattr(document, confirming_field, None)
+    if value:
+        yield value
     rotations = getattr(document, "rotations", None) or []
     for element in rotations:
         if isinstance(element, dict):
@@ -354,16 +376,16 @@ def all_rotation_hash_values(document, field: str):
             value = getattr(element, field, None)
         if value:
             yield value
-    value = getattr(document, field, None)
-    if value:
-        yield value
 
 
 def mongo_field_clauses(prefix: str, field: str, value):
-    """``$or`` clauses matching a KEL hash at rotations[*] or the legacy root."""
+    """``$or`` clauses matching a KEL hash on primary, confirming, or legacy."""
     root = f"{prefix}.{field}" if prefix else field
+    confirming = (
+        f"{prefix}.confirming_{field}" if prefix else f"confirming_{field}"
+    )
     rotated = f"{prefix}.rotations.{field}" if prefix else f"rotations.{field}"
-    return [{rotated: value}, {root: value}]
+    return [{root: value}, {confirming: value}, {rotated: value}]
 
 
 def mongo_transaction_match(prefix: str, conditions: dict):
@@ -380,34 +402,24 @@ def mongo_transaction_match(prefix: str, conditions: dict):
     hash_fields = set(KELRotationElement.SERIALIZED_FIELDS)
     hash_conds = {k: v for k, v in conditions.items() if k in hash_fields}
     other_conds = {k: v for k, v in conditions.items() if k not in hash_fields}
+    confirming_conds = {
+        f"confirming_{field}": value for field, value in hash_conds.items()
+    }
+    rotation_or = [
+        dict(hash_conds),
+        dict(confirming_conds),
+        {"rotations": {"$elemMatch": dict(hash_conds)}},
+    ]
     if prefix:
         tx_conditions = dict(other_conds)
         if hash_conds:
-            tx_conditions["$or"] = [
-                dict(hash_conds),
-                {"rotations": {"$elemMatch": dict(hash_conds)}},
-            ]
+            tx_conditions["$or"] = rotation_or
         return {prefix: {"$elemMatch": tx_conditions}}
     if other_conds and hash_conds:
-        return {
-            "$and": [
-                dict(other_conds),
-                {
-                    "$or": [
-                        dict(hash_conds),
-                        {"rotations": {"$elemMatch": dict(hash_conds)}},
-                    ]
-                },
-            ]
-        }
+        return {"$and": [dict(other_conds), {"$or": rotation_or}]}
     if other_conds:
         return dict(other_conds)
-    return {
-        "$or": [
-            dict(hash_conds),
-            {"rotations": {"$elemMatch": dict(hash_conds)}},
-        ]
-    }
+    return {"$or": rotation_or}
 
 
 def document_kel_fields(document, public_key_hash=None):
@@ -418,6 +430,80 @@ def document_kel_fields(document, public_key_hash=None):
     matches; falls back to the first rotation/legacy root when unspecified or
     when the document carries only legacy root fields.
     """
+    def _flat(document):
+        if isinstance(document, dict):
+            return {
+                "prev_public_key_hash": document.get("prev_public_key_hash", "")
+                or "",
+                "public_key_hash": document.get("public_key_hash", "") or "",
+                "prerotated_key_hash": document.get("prerotated_key_hash", "")
+                or "",
+                "twice_prerotated_key_hash": document.get(
+                    "twice_prerotated_key_hash", ""
+                )
+                or "",
+            }
+        return {
+            "prev_public_key_hash": getattr(document, "prev_public_key_hash", "")
+            or "",
+            "public_key_hash": getattr(document, "public_key_hash", "") or "",
+            "prerotated_key_hash": getattr(document, "prerotated_key_hash", "")
+            or "",
+            "twice_prerotated_key_hash": getattr(
+                document, "twice_prerotated_key_hash", ""
+            )
+            or "",
+        }
+
+    def _confirming(document):
+        if isinstance(document, dict):
+            return {
+                "prev_public_key_hash": document.get(
+                    "confirming_prev_public_key_hash", ""
+                )
+                or "",
+                "public_key_hash": document.get("confirming_public_key_hash", "")
+                or "",
+                "prerotated_key_hash": document.get(
+                    "confirming_prerotated_key_hash", ""
+                )
+                or "",
+                "twice_prerotated_key_hash": document.get(
+                    "confirming_twice_prerotated_key_hash", ""
+                )
+                or "",
+            }
+        return {
+            "prev_public_key_hash": getattr(
+                document, "confirming_prev_public_key_hash", ""
+            )
+            or "",
+            "public_key_hash": getattr(document, "confirming_public_key_hash", "")
+            or "",
+            "prerotated_key_hash": getattr(
+                document, "confirming_prerotated_key_hash", ""
+            )
+            or "",
+            "twice_prerotated_key_hash": getattr(
+                document, "confirming_twice_prerotated_key_hash", ""
+            )
+            or "",
+        }
+
+    primary = _flat(document)
+    confirming = _confirming(document)
+    has_flat = bool(primary["public_key_hash"] and not getattr(document, "rotations", None))
+    if isinstance(document, dict) and not document.get("rotations"):
+        has_flat = bool(primary["public_key_hash"])
+    if has_flat:
+        if public_key_hash is None:
+            return primary
+        if primary["public_key_hash"] == public_key_hash:
+            return primary
+        if confirming["public_key_hash"] == public_key_hash:
+            return confirming
+        return None
+
     if isinstance(document, dict):
         rotations = document.get("rotations") or []
     else:

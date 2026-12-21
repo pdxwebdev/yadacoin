@@ -224,7 +224,6 @@ class TestTUSend(TUTestCase):
             public_key_hash=signer[1][2],
             inputs=[],
             outputs=[Output(to=signer[1][2], value=5.0)],
-            pq_public_key=signer[1][1].hex(),
         )
         parent.transaction_signature = "parent-v8"
         self.config.kel_manager = SimpleNamespace(
@@ -308,7 +307,6 @@ class TestTUSend(TUTestCase):
             public_key_hash=confirming.public_key_hash,
             inputs=[],
             outputs=[Output(to=confirming.twice_prerotated_key_hash, value=5.0)],
-            pq_public_key=keys[1][1].hex(),
         )
         parent.transaction_signature = "parent-fused-v8"
 
@@ -479,7 +477,6 @@ class TestTUSend(TUTestCase):
                 public_key_hash=signer[1][2],
                 inputs=[],
                 outputs=[Output(to=to, value=value)],
-                pq_public_key=signer[1][1].hex(),
             )
             txn.transaction_signature = "p"
             return txn

@@ -41,7 +41,6 @@ def _pq_token_txn(seed_byte, name="Endpoint Token"):
         txn_time=int(time.time()),
         version=8,
         public_key=public_key.hex(),
-        pq_public_key=public_key.hex(),
         relationship=operation,
         inputs=[],
         outputs=[],

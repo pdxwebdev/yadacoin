@@ -1,6 +1,7 @@
 """PQ-only version 8 transaction construction and verification."""
 
 from yadacoin.core import pqcrypto
+import hashlib
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.transaction import Input, Output, Transaction
 
@@ -66,6 +67,8 @@ async def build_pq_v8_transaction(
         from yadacoin.core.dualrotation import KELRotationElement
 
         rotation_items = KELRotationElement.from_list(rotations)
+        if rotation_items and not rotation_items[0].public_key:
+            rotation_items[0].public_key = _public_hex(public_key)
     elif public_key_hash or prerotated_key_hash or twice_prerotated_key_hash:
         from yadacoin.core.dualrotation import KELRotationElement
 
@@ -80,6 +83,7 @@ async def build_pq_v8_transaction(
                 prerotated_key_hash=prerotated_key_hash,
                 twice_prerotated_key_hash=twice_prerotated_key_hash,
                 prev_public_key_hash=prev_public_key_hash,
+                public_key=_public_hex(public_key),
             )
         ]
     txn = Transaction(
@@ -90,7 +94,6 @@ async def build_pq_v8_transaction(
         fee=fee,
         version=CHAIN.MULTI_ROTATION_TXN_VERSION,
         prev_public_key_hash=prev_public_key_hash,
-        pq_public_key=_public_hex(public_key),
         inputs=input_items,
         outputs=output_items,
         rotations=rotation_items,
@@ -139,7 +142,6 @@ async def build_pq_v8_coinbase(
         public_key=_public_hex(public_key),
         fee=fee,
         version=CHAIN.MULTI_ROTATION_TXN_VERSION,
-        pq_public_key=_public_hex(public_key),
         inputs=[],
         outputs=output_items,
         coinbase=True,
@@ -193,7 +195,7 @@ async def build_pq_multi_rotation_txn(
                 public_key_hash=current_addr,
                 prerotated_key_hash=next_addr,
                 twice_prerotated_key_hash=twice_addr,
-                public_key=keys[index][1].hex() if index else "",
+                public_key=keys[index][1].hex(),
                 prev_public_key_hash=previous_key_hash,
             )
         )
@@ -240,7 +242,6 @@ async def build_pq_multi_rotation_txn(
         counter=(int(tip_counter) + 1) if tip_counter is not None else None,
         inception_public_key_hash=inception,
         rotations=elements,
-        pq_public_key=keys[0][1].hex(),
     )
     hash_value = await txn.generate_hash()
     txn.sign_pq_transaction(hash_value, keys[0][0], keys[0][1])

@@ -77,7 +77,6 @@ def _fund_p0_from_coinbase(cluster, node):
         txn_time=int(time.time()),
         version=8,
         public_key=master_pub.hex(),
-        pq_public_key=master_pub.hex(),
         public_key_hash=master_addr,
         prerotated_key_hash=p1[2],
         twice_prerotated_key_hash=p2[2],

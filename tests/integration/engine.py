@@ -656,7 +656,6 @@ async def announcement_verify(ctx, step):
             relationship={relationship_key: doc},
             public_key=pq["public_hex"],
             version=version,
-            pq_public_key=pq["public_hex"],
         )
     else:
         txn = Transaction(
@@ -742,7 +741,7 @@ def rotation_build(ctx, step):
                 public_key_hash=public_key_hash,
                 prerotated_key_hash=derive(index + 1)[0],
                 twice_prerotated_key_hash=derive(index + 2)[0],
-                public_key=public_key if index else "",
+                public_key=public_key,
                 signature=signature,
                 prev_public_key_hash=previous_key_hash,
             )
@@ -797,13 +796,22 @@ async def txn_hash(ctx, step):
                 ]
             previous_key_hash = rotation["public_key_hash"]
     first = rotations[0] if rotations else None
+    if version == getattr(CHAIN, "MULTI_ROTATION_TXN_VERSION", 8) and rotations:
+        if not rotations[0].get("public_key"):
+            rotations[0]["public_key"] = identity["public_key"]
+    signer_public_key = (
+        rotations[0].get("public_key")
+        if version == getattr(CHAIN, "MULTI_ROTATION_TXN_VERSION", 8)
+        and rotations
+        else identity["public_key"]
+    )
     parameters = inspect.signature(Transaction.__init__).parameters
     txn_kwargs = {
         "txn_time": int(step.get("time", 0)),
         "transaction_signature": "",
         "relationship": relationship,
         "relationship_hash": relationship_hash,
-        "public_key": identity["public_key"],
+        "public_key": signer_public_key,
         "fee": step.get("fee", 0),
         "version": version,
         "prerotated_key_hash": first["prerotated_key_hash"] if first else "",
@@ -821,8 +829,6 @@ async def txn_hash(ctx, step):
             if version == getattr(CHAIN, "MULTI_ROTATION_TXN_VERSION", 8)
             else None
         )
-    if "pq_public_key" in parameters:
-        txn_kwargs["pq_public_key"] = step.get("pq_public_key", "")
     txn = Transaction(**txn_kwargs)
     value = await txn.generate_hash()
     name = step.get("save_as", "hash")

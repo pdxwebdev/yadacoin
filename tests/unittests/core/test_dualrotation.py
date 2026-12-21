@@ -69,7 +69,7 @@ def _elements(keys, reveals=True):
                 public_key_hash=public_key_hash,
                 prerotated_key_hash=_addr(index + 1)[0],
                 twice_prerotated_key_hash=_addr(index + 2)[0],
-                public_key=public_key if (index and reveals) else "",
+                public_key=public_key if reveals else "",
                 signature=f"sig{index}" if (index and reveals) else "",
                 prev_public_key_hash=previous_key_hash,
             )
@@ -154,15 +154,30 @@ class TestKELRotationElement(unittest.TestCase):
         with self.assertRaises(ValueError):
             KELRotationElement.from_dict(["not", "a", "dict"])
 
-    def test_element_zero_may_not_carry_reveal(self):
-        element = KELRotationElement(
+    def test_element_zero_requires_public_key_and_no_signature(self):
+        missing = KELRotationElement(
+            public_key_hash="A",
+            prerotated_key_hash="B",
+            twice_prerotated_key_hash="C",
+        )
+        with self.assertRaises(ValueError):
+            missing.validate(0)
+        signed = KELRotationElement(
+            public_key_hash="A",
+            prerotated_key_hash="B",
+            twice_prerotated_key_hash="C",
+            public_key="02aa",
+            signature="sig",
+        )
+        with self.assertRaises(ValueError):
+            signed.validate(0)
+        valid = KELRotationElement(
             public_key_hash="A",
             prerotated_key_hash="B",
             twice_prerotated_key_hash="C",
             public_key="02aa",
         )
-        with self.assertRaises(ValueError):
-            element.validate(0)
+        self.assertIsNone(valid.validate(0))
 
     def test_later_element_requires_reveal_and_signature(self):
         element = KELRotationElement(
@@ -376,17 +391,21 @@ class TestTransactionRotations(AsyncTestCase):
     async def test_rotations_round_trip_through_dict(self):
         elements, txn = self._txn()
         serialized = txn.to_dict()
-        self.assertEqual(len(serialized["rotations"]), 2)
+        self.assertNotIn("rotations", serialized)
         self.assertEqual(serialized["version"], CHAIN.MULTI_ROTATION_TXN_VERSION)
-        for field in (
-            "public_key_hash",
-            "prerotated_key_hash",
-            "twice_prerotated_key_hash",
-            "prev_public_key_hash",
-        ):
-            self.assertNotIn(field, serialized)
-            self.assertIn(field, serialized["rotations"][0])
-            self.assertIn(field, serialized["rotations"][1])
+        self.assertEqual(serialized["public_key"], txn.public_key)
+        self.assertEqual(serialized["public_key_hash"], elements[0].public_key_hash)
+        self.assertEqual(
+            serialized["confirming_public_key_hash"], elements[1].public_key_hash
+        )
+        self.assertEqual(
+            serialized["confirming_public_key"], elements[1].public_key
+        )
+        self.assertEqual(serialized["confirming_signature"], elements[1].signature)
+        self.assertEqual(
+            serialized["confirming_prev_public_key_hash"],
+            elements[0].public_key_hash,
+        )
         restored = Transaction.from_dict(serialized)
         self.assertEqual(
             [e.to_dict() for e in restored.rotations],
@@ -398,7 +417,28 @@ class TestTransactionRotations(AsyncTestCase):
         )
         self.assertEqual(await txn.generate_hash(), await restored.generate_hash())
 
-    async def test_v8_to_dict_omits_root_kel_fields_for_non_kel_txn(self):
+    async def test_single_rotation_v8_omits_confirming_fields(self):
+        keys = _key_chain(4)
+        element = _elements(keys)[0]
+        txn = Transaction(
+            txn_time=int(time.time()),
+            version=8,
+            public_key=self._signer_pub(keys),
+            public_key_hash=element.public_key_hash,
+            prerotated_key_hash=element.prerotated_key_hash,
+            twice_prerotated_key_hash=element.twice_prerotated_key_hash,
+            prev_public_key_hash=_TIP_PKH,
+        )
+        serialized = txn.to_dict()
+        self.assertNotIn("rotations", serialized)
+        self.assertEqual(serialized["confirming_public_key_hash"], "")
+        self.assertEqual(serialized["confirming_public_key"], "")
+        self.assertEqual(serialized["confirming_signature"], "")
+        restored = Transaction.from_dict(serialized)
+        self.assertEqual(len(restored.rotations), 1)
+        self.assertEqual(await txn.generate_hash(), await restored.generate_hash())
+
+    async def test_v8_to_dict_keeps_flat_kel_fields_for_non_kel_txn(self):
         txn = Transaction(txn_time=int(time.time()), version=8)
         serialized = txn.to_dict()
         for field in (
@@ -407,20 +447,17 @@ class TestTransactionRotations(AsyncTestCase):
             "twice_prerotated_key_hash",
             "prev_public_key_hash",
         ):
-            self.assertNotIn(field, serialized)
+            self.assertIn(field, serialized)
+            self.assertEqual(serialized[field], "")
         self.assertEqual(Transaction.from_dict(serialized).rotations, [])
 
-    async def test_legacy_root_form_with_rotations_is_accepted(self):
+    async def test_legacy_rotations_array_form_is_accepted(self):
         elements, txn = self._txn()
         legacy = dict(txn.to_dict())
-        legacy.update(
-            {
-                "public_key_hash": elements[0].public_key_hash,
-                "prerotated_key_hash": elements[0].prerotated_key_hash,
-                "twice_prerotated_key_hash": elements[0].twice_prerotated_key_hash,
-                "prev_public_key_hash": elements[0].prev_public_key_hash,
-            }
-        )
+        for key in list(legacy):
+            if key.startswith("confirming_"):
+                legacy.pop(key)
+        legacy["rotations"] = [e.to_dict() for e in elements]
         for element in legacy["rotations"]:
             element.pop("prev_public_key_hash", None)
         restored = Transaction.from_dict(legacy)
@@ -436,6 +473,7 @@ class TestTransactionRotations(AsyncTestCase):
     async def test_legacy_root_mismatch_is_rejected(self):
         elements, txn = self._txn()
         legacy = dict(txn.to_dict())
+        legacy["rotations"] = [e.to_dict() for e in elements]
         legacy["public_key_hash"] = "1MismatchMismatchMismatchMismatchMismat"
         with self.assertRaises(InvalidTransactionException):
             Transaction.from_dict(legacy)
@@ -468,9 +506,10 @@ class TestTransactionRotations(AsyncTestCase):
         self.assertEqual(len(restored.rotations), 1)
         self.assertEqual(restored.rotations[0].prev_public_key_hash, "Z")
         self.assertEqual(
-            restored.to_dict()["rotations"][0]["prev_public_key_hash"], "Z"
+            restored.to_dict()["prev_public_key_hash"], "Z"
         )
-        self.assertNotIn("public_key_hash", restored.to_dict())
+        self.assertNotIn("rotations", restored.to_dict())
+        self.assertEqual(restored.to_dict()["public_key_hash"], "A")
 
     async def test_legacy_transaction_has_no_rotations_key(self):
         txn = Transaction(txn_time=int(time.time()), version=7)
@@ -522,7 +561,7 @@ class TestTransactionRotations(AsyncTestCase):
         elements, txn = self._txn()
         txn.hash = await txn.generate_hash()
         self.assertEqual(txn.hash, await txn.generate_hash())
-        elements[1].public_key = "ff" + elements[1].public_key[2:]
+        txn.confirming_public_key = "ff" + txn.confirming_public_key[2:]
         self.assertNotEqual(txn.hash, await txn.generate_hash())
 
     async def test_v8_hash_differs_from_v7_with_same_scalars(self):
@@ -626,7 +665,14 @@ class TestBuildMultiRotationTxn(AsyncTestCase):
         self.assertEqual(txn.inception_public_key_hash, tip.inception_public_key_hash)
         self.assertTrue(txn.rotations[1].signature)
         self.assertEqual(txn.rotations[0].signature, "")
-        self.assertEqual(txn.rotations[0].public_key, "")
+        from coincurve import PrivateKey as _CcPrivateKey
+
+        self.assertEqual(
+            txn.rotations[0].public_key,
+            _CcPrivateKey(keys[0]["private_key"])
+            .public_key.format(compressed=True)
+            .hex(),
+        )
         # Scalar KEL fields mirror element 0 so existing indexes keep working.
         self.assertEqual(txn.public_key_hash, txn.rotations[0].public_key_hash)
         self.assertEqual(txn.prerotated_key_hash, txn.rotations[0].prerotated_key_hash)
@@ -1110,9 +1156,11 @@ class TestRotationSchemaHelpers(unittest.TestCase):
                 "ignored",
             ],
             "public_key_hash": "R",
+            "confirming_public_key_hash": "C",
         }
         self.assertEqual(
-            list(all_rotation_hash_values(doc, "public_key_hash")), ["A", "R"]
+            list(all_rotation_hash_values(doc, "public_key_hash")),
+            ["R", "C", "A"],
         )
         self.assertEqual(
             list(all_rotation_hash_values({"public_key_hash": "R"}, "public_key_hash")),
@@ -1121,10 +1169,11 @@ class TestRotationSchemaHelpers(unittest.TestCase):
         obj = SimpleNamespace(
             rotations=[{"public_key_hash": "D"}, KELRotationElement("E", "F", "G")],
             public_key_hash="OR",
+            confirming_public_key_hash="OC",
         )
         self.assertEqual(
             list(all_rotation_hash_values(obj, "public_key_hash")),
-            ["D", "E", "OR"],
+            ["OR", "OC", "D", "E"],
         )
 
     def test_mongo_transaction_match_branches(self):
@@ -1136,7 +1185,11 @@ class TestRotationSchemaHelpers(unittest.TestCase):
         self.assertEqual(mongo_transaction_match("", {}), {})
         self.assertEqual(
             mongo_field_clauses("", "public_key_hash", "P"),
-            [{"rotations.public_key_hash": "P"}, {"public_key_hash": "P"}],
+            [
+                {"public_key_hash": "P"},
+                {"confirming_public_key_hash": "P"},
+                {"rotations.public_key_hash": "P"},
+            ],
         )
         prefix = mongo_transaction_match(
             "transactions", {"public_key_hash": "P", "counter": 2}
@@ -1144,6 +1197,7 @@ class TestRotationSchemaHelpers(unittest.TestCase):
         elem = prefix["transactions"]["$elemMatch"]
         self.assertEqual(elem["counter"], 2)
         self.assertIn({"public_key_hash": "P"}, elem["$or"])
+        self.assertIn({"confirming_public_key_hash": "P"}, elem["$or"])
         self.assertIn(
             {"rotations": {"$elemMatch": {"public_key_hash": "P"}}}, elem["$or"]
         )
@@ -1159,6 +1213,7 @@ class TestRotationSchemaHelpers(unittest.TestCase):
             {
                 "$or": [
                     {"public_key_hash": "P"},
+                    {"confirming_public_key_hash": "P"},
                     {"rotations": {"$elemMatch": {"public_key_hash": "P"}}},
                 ]
             },

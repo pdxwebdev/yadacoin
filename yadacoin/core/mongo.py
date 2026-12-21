@@ -265,9 +265,9 @@ class Mongo(object):
             ],
             name="__txn_rel_smart_contract_expiry_txn_time",
         )
-        __txn_kel_wildcard = IndexModel(
+        __txn_kel_wildcard_v2 = IndexModel(
             [("$**", ASCENDING)],
-            name="__txn_kel_wildcard",
+            name="__txn_kel_wildcard_v2",
             wildcardProjection={
                 f"transactions.{field}": 1
                 for field in (
@@ -275,6 +275,10 @@ class Mongo(object):
                     "prerotated_key_hash",
                     "twice_prerotated_key_hash",
                     "prev_public_key_hash",
+                    "confirming_public_key_hash",
+                    "confirming_prerotated_key_hash",
+                    "confirming_twice_prerotated_key_hash",
+                    "confirming_prev_public_key_hash",
                     "rotations.public_key_hash",
                     "rotations.prerotated_key_hash",
                     "rotations.twice_prerotated_key_hash",
@@ -300,19 +304,6 @@ class Mongo(object):
                 ("transactions.counter", DESCENDING),
             ],
             name="__txn_inception_public_key_hash_counter",
-            sparse=True,
-        )
-        __txn_pq_public_key = IndexModel(
-            [("transactions.pq_public_key", ASCENDING)],
-            name="__txn_pq_public_key",
-            sparse=True,
-        )
-        __txn_inception_pq_public_key = IndexModel(
-            [
-                ("transactions.inception_public_key_hash", ASCENDING),
-                ("transactions.pq_public_key", ASCENDING),
-            ],
-            name="__txn_inception_pq_public_key",
             sparse=True,
         )
         __txn_rel_agent = IndexModel(
@@ -407,6 +398,7 @@ class Mongo(object):
                     "__txn_prerotated_key_hash",
                     "__txn_twice_prerotated_key_hash",
                     "__txn_prev_public_key_hash",
+                    "__txn_kel_wildcard",
                 ),
             ),
             (
@@ -416,6 +408,7 @@ class Mongo(object):
                     "__prerotated_key_hash",
                     "__twice_prerotated_key_hash",
                     "__prev_public_key_hash",
+                    "__kel_wildcard",
                 ),
             ),
         ):
@@ -461,11 +454,9 @@ class Mongo(object):
                 __txn_outputs_to_index,
                 __txn_inputs_0,
                 __txn_rel_smart_contract_expiry_txn_time,
-                __txn_kel_wildcard,
+                __txn_kel_wildcard_v2,
                 __txn_inception_public_key_hash,
                 __txn_inception_public_key_hash_counter,
-                __txn_pq_public_key,
-                __txn_inception_pq_public_key,
                 __txn_outputs_inception,
                 __txn_rel_agent,
                 _txn_rel_identity_username,
@@ -593,9 +584,9 @@ class Mongo(object):
         __rel_smart_contract = IndexModel(
             [("relationship.smart_contract", ASCENDING)], name="__rel_smart_contract"
         )
-        __kel_wildcard = IndexModel(
+        __kel_wildcard_v2 = IndexModel(
             [("$**", ASCENDING)],
-            name="__kel_wildcard",
+            name="__kel_wildcard_v2",
             wildcardProjection={
                 field: 1
                 for field in (
@@ -603,6 +594,10 @@ class Mongo(object):
                     "prerotated_key_hash",
                     "twice_prerotated_key_hash",
                     "prev_public_key_hash",
+                    "confirming_public_key_hash",
+                    "confirming_prerotated_key_hash",
+                    "confirming_twice_prerotated_key_hash",
+                    "confirming_prev_public_key_hash",
                     "rotations.public_key_hash",
                     "rotations.prerotated_key_hash",
                     "rotations.twice_prerotated_key_hash",
@@ -613,16 +608,6 @@ class Mongo(object):
         __inception_public_key_hash = IndexModel(
             [("inception_public_key_hash", ASCENDING)],
             name="__inception_public_key_hash",
-            sparse=True,
-        )
-        __pq_public_key = IndexModel(
-            [("pq_public_key", ASCENDING)],
-            name="__pq_public_key",
-            sparse=True,
-        )
-        __inception_pq_public_key = IndexModel(
-            [("inception_public_key_hash", ASCENDING), ("pq_public_key", ASCENDING)],
-            name="__inception_pq_public_key",
             sparse=True,
         )
         __rel_file_id = IndexModel(
@@ -672,10 +657,8 @@ class Mongo(object):
                 __inputs_id,
                 __fee_time,
                 __rel_smart_contract,
-                __kel_wildcard,
+                __kel_wildcard_v2,
                 __inception_public_key_hash,
-                __pq_public_key,
-                __inception_pq_public_key,
                 __rel_file_id,
                 __rel_file_thumbnail_id,
                 __rel_content_takedown_id,

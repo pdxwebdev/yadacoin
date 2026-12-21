@@ -76,7 +76,7 @@ class BranchAnnouncement:
         twice_prerotated_key_hash,
         type="",
         identity_announcement="",
-        pq_public_key="",
+        public_key="",
         **kwargs,
     ):
         if not prerotated_key_hash or not isinstance(prerotated_key_hash, str):
@@ -91,16 +91,16 @@ class BranchAnnouncement:
             )
         self.prerotated_key_hash = prerotated_key_hash
         self.twice_prerotated_key_hash = twice_prerotated_key_hash
-        pq_public_key = (pq_public_key or "").strip().lower()
-        if pq_public_key:
+        public_key = (public_key or "").strip().lower()
+        if public_key:
             try:
-                pq_bytes = bytes.fromhex(pq_public_key)
+                pk_bytes = bytes.fromhex(public_key)
             except ValueError as exc:
-                raise ValueError("pq_public_key must be hex encoded") from exc
-            if len(pq_bytes) != 1952:
-                raise ValueError("pq_public_key must be a 1952-byte ML-DSA-65 public key")
+                raise ValueError("public_key must be hex encoded") from exc
+            if len(pk_bytes) != 1952:
+                raise ValueError("public_key must be a 1952-byte ML-DSA-65 public key")
         self.branch_type = normalize_branch_type(type)
-        self.pq_public_key = pq_public_key
+        self.public_key = public_key
         if identity_announcement is None:
             identity_announcement = ""
         if not isinstance(identity_announcement, str):
@@ -130,8 +130,8 @@ class BranchAnnouncement:
             d["type"] = self.branch_type
         if self.identity_announcement:
             d["identity_announcement"] = self.identity_announcement
-        if self.pq_public_key:
-            d["pq_public_key"] = self.pq_public_key
+        if self.public_key:
+            d["public_key"] = self.public_key
         if self.extra_fields:
             d.update(self.extra_fields)
         return d
@@ -151,8 +151,8 @@ class BranchAnnouncement:
             preimage += self.branch_type
         if self.identity_announcement:
             preimage += self.identity_announcement
-        if self.pq_public_key:
-            preimage += self.pq_public_key
+        if self.public_key:
+            preimage += self.public_key
         return preimage
 
     @staticmethod

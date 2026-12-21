@@ -255,7 +255,6 @@ def test_v8_can_spend_v7_secp_output_without_input_signature():
         txn_time=2,
         version=8,
         public_key=pq_pub.hex(),
-        pq_public_key=pq_pub.hex(),
         inputs=[Input(parent.transaction_signature, input_txn=parent)],
         outputs=[Output(recipient, 2)],
     )
@@ -304,8 +303,12 @@ def test_pq_v8_builder_canonical_single_and_explicit_rotations():
     )
     assert len(single.rotations) == 1
     serialized = single.to_dict()
-    assert "public_key_hash" not in serialized
-    assert serialized["rotations"][0]["prev_public_key_hash"] == "1Prev"
+    assert serialized["public_key_hash"] == address
+    assert serialized["prev_public_key_hash"] == "1Prev"
+    assert "rotations" not in serialized
+    assert serialized["confirming_public_key_hash"] == ""
+    assert serialized["confirming_public_key"] == ""
+    assert serialized["confirming_signature"] == ""
     asyncio.run(single._verify_multi_rotation(single.hash, None, True))
     restored = __import__(
         "yadacoin.core.transaction", fromlist=["Transaction"]
@@ -350,4 +353,9 @@ def test_pq_v8_builder_canonical_single_and_explicit_rotations():
         )
     )
     assert len(multi.rotations) == 2
-    assert all("prev_public_key_hash" in e for e in multi.to_dict()["rotations"])
+    multi_dict = multi.to_dict()
+    assert "rotations" not in multi_dict
+    assert multi_dict["public_key_hash"] == address
+    assert multi_dict["confirming_prev_public_key_hash"] == address
+    assert multi_dict["confirming_public_key_hash"] == pre
+    assert multi_dict["confirming_public_key"] == public_key.hex()

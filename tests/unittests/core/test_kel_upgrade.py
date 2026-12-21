@@ -48,12 +48,12 @@ def test_downgrade_precommitment_is_rejected():
 
 
 def test_secp_to_pq_upgrade_rotation_is_allowed():
-    _, secp_addr = _secp(1)
+    secp_pub, secp_addr = _secp(1)
     pq2_pub, pq2_addr = _pq(2)
     _, pq3_addr = _pq(3)
     _, pq4_addr = _pq(4)
     rotations = [
-        _element(secp_addr, pq2_addr, pq3_addr),
+        _element(secp_addr, pq2_addr, pq3_addr, public_key=secp_pub),
         _element(
             pq2_addr,
             pq3_addr,
@@ -67,12 +67,12 @@ def test_secp_to_pq_upgrade_rotation_is_allowed():
 
 
 def test_pq_inception_rotation_is_allowed():
-    _, pq2_addr = _pq(2)
+    pq2_pub, pq2_addr = _pq(2)
     pq3_pub, pq3_addr = _pq(3)
     _, pq4_addr = _pq(4)
     _, pq5_addr = _pq(5)
     rotations = [
-        _element(pq2_addr, pq3_addr, pq4_addr),
+        _element(pq2_addr, pq3_addr, pq4_addr, public_key=pq2_pub),
         _element(
             pq3_addr,
             pq4_addr,

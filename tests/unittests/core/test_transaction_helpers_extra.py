@@ -21,7 +21,6 @@ def _txn(version=8):
     txn.inputs = []
     txn.outputs = []
     txn.public_key = ""
-    txn.pq_public_key = ""
     txn.transaction_signature = ""
     txn.hash = "ab" * 32
     txn.time = 1700000000
@@ -50,9 +49,9 @@ def test_tx_id_and_commitment_relationship_branch():
     from yadacoin.core.identityannouncement import IdentityAnnouncement
 
     rel = object.__new__(IdentityAnnouncement)
-    rel.pq_public_key = public_key.hex()
     txn = _txn()
     txn.relationship = rel
+    txn.public_key = public_key.hex()
     txn.public_key_hash = "pkh"
 
     async def _empty(*args, **kwargs):
@@ -116,7 +115,13 @@ def test_rotation_structure_and_signature_failures():
     keys = [pq_kel_key("rotation-helper", "", i) for i in range(4)]
     txn = _txn()
     txn.rotations = [
-        TxnElement(keys[0][2], keys[1][2], keys[2][2], prev_public_key_hash="tip"),
+        TxnElement(
+            keys[0][2],
+            keys[1][2],
+            keys[2][2],
+            public_key=keys[0][1].hex(),
+            prev_public_key_hash="tip",
+        ),
         TxnElement(
             keys[1][2],
             keys[2][2],
