@@ -482,7 +482,7 @@ def validate_token_relationship(relationship, version, height):
 
     if int(height) < CHAIN.TOKEN_OPERATIONS_FORK:
         raise TokenOperationException(
-            f"token operations not allowed before fork height {CHAIN.TOKEN_OPERATIONS_FORK}"
+            f"token operations not activated before fork height {CHAIN.TOKEN_OPERATIONS_FORK}"
         )
     if int(version or 0) != CHAIN.MULTI_ROTATION_TXN_VERSION:
         raise TokenOperationException(

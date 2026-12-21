@@ -10,6 +10,7 @@ For commercial license inquiries, contact: info@yadacoin.io
 
 Full license terms: see LICENSE.txt in this repository.
 """
+
 from __future__ import annotations
 
 
@@ -74,6 +75,7 @@ from coincurve.keys import PrivateKey
 
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.config import Config
+from yadacoin.core.dualrotation import document_kel_field
 from yadacoin.core.keyeventlog import KeyEventLog
 from yadacoin.enums.peertypes import PEER_TYPES
 
@@ -261,6 +263,19 @@ async def _peer_identity_announcement_txn_id(config, username_signature: str) ->
     return (txn.get("id") or "").strip()
 
 
+def _doc_kel_field(doc, field: str) -> str:
+    """Read a KEL scalar from a key_event_log row or its embedded txn."""
+    if not isinstance(doc, dict):
+        return ""
+    value = document_kel_field(doc, field)
+    if value:
+        return value
+    txn = doc.get("txn")
+    if isinstance(txn, dict):
+        return document_kel_field(txn, field) or ""
+    return ""
+
+
 class NodeKeyRotationManager:
     """Manages the mandatory KEL lifecycle for a running node.
 
@@ -293,7 +308,7 @@ class NodeKeyRotationManager:
         self._pq_private_key = None
         self._pq_seed: bytes | None = None
         self._branch_pq_keys: dict[str, tuple] = {}
-        self.pq_public_key: str = ""
+        self.ml_dsa_public_key: str = ""
         # Off-chain auth ratchet state.
         # _auth_ratchet_key: the last key written to key_event_log (init from K_n)
         self._auth_ratchet_key: dict | None = None  # {private_key, chain_code}
@@ -463,14 +478,14 @@ class NodeKeyRotationManager:
                 _pq_priv, _pq_pub = pqcrypto.pq_keypair_from_seed(_pq_seed)
                 self._pq_seed = _pq_seed
                 self._pq_private_key = _pq_priv
-                self.pq_public_key = _pq_pub.hex()
-                config.pq_public_key = self.pq_public_key
+                self.ml_dsa_public_key = _pq_pub.hex()
+                config.ml_dsa_public_key = self.ml_dsa_public_key
                 if _pq_active:
                     pqcrypto.register_node_pq_key(_pq_priv, _pq_pub)
                     config.app_log.info(
                         "NodeKeyRotationManager: ML-DSA-65 post-quantum protocol active "
                         "(pub %s…).",
-                        self.pq_public_key[:16],
+                        self.ml_dsa_public_key[:16],
                     )
                 else:
                     config.app_log.info(
@@ -480,7 +495,7 @@ class NodeKeyRotationManager:
             else:  # pragma: no cover - live node startup fallback
                 self._pq_private_key = None
                 self._pq_seed = None
-                self.pq_public_key = ""
+                self.ml_dsa_public_key = ""
                 try:
                     _fork_configured = int(CHAIN.KEL_MULTI_ROTATION_FORK) < int(
                         CHAIN.KEL_ROTATION_PAIR_REMOVAL_FORK
@@ -500,7 +515,7 @@ class NodeKeyRotationManager:
         except Exception as exc:  # pragma: no cover - live node startup fallback
             self._pq_private_key = None
             self._pq_seed = None
-            self.pq_public_key = ""
+            self.ml_dsa_public_key = ""
             try:
                 _fork_configured = int(CHAIN.KEL_MULTI_ROTATION_FORK) < int(
                     CHAIN.KEL_ROTATION_PAIR_REMOVAL_FORK
@@ -913,14 +928,14 @@ class NodeKeyRotationManager:
                     "public_key_hash": prev_address,
                     "prerotated_key_hash": next_address,
                     "txn": ratchet_txn.to_dict(),
-                    "pq_public_key": (
-                        getattr(self, "pq_public_key", "")
+                    "ml_dsa_public_key": (
+                        getattr(self, "ml_dsa_public_key", "")
                         if self._pq_commitments_active()
                         else ""
                     ),
                     "pq_commitment_verified": bool(
                         self._pq_commitments_active()
-                        and getattr(self, "pq_public_key", "")
+                        and getattr(self, "ml_dsa_public_key", "")
                     ),
                     "timestamp": time.time(),
                 },
@@ -989,12 +1004,12 @@ class NodeKeyRotationManager:
                 "FATAL: YADACOIN_PQ_ENROLL=1 before PQ_COMMITMENT_FORK. "
                 "Upgrade the network through the commitment fork before enrolling."
             )
-        if not self.pq_public_key:
+        if not self.ml_dsa_public_key:
             _fatal(
                 "FATAL: YADACOIN_PQ_ENROLL=1 but no ML-DSA key is available. "
                 "Upgrade the node/OpenSSL before enrolling."
             )
-        return self.pq_public_key
+        return self.ml_dsa_public_key
 
     def _pq_migration_keypair(self):
         key = self._pq_migration_key()
@@ -1009,9 +1024,9 @@ class NodeKeyRotationManager:
         process-wide signing key still waits for ``_pq_protocol_active`` so v7
         signatures cannot accidentally become hybrid early.
         """
-        if self._pq_private_key is None or not self.pq_public_key:
+        if self._pq_private_key is None or not self.ml_dsa_public_key:
             return None
-        return self._pq_private_key, bytes.fromhex(self.pq_public_key)
+        return self._pq_private_key, bytes.fromhex(self.ml_dsa_public_key)
 
     def _main_pq_keypair_for_signing(self):
         if not self._pq_protocol_active():
@@ -1173,23 +1188,21 @@ class NodeKeyRotationManager:
                 public_key_hash=p0[2],
                 prerotated_key_hash=p1[2],
                 twice_prerotated_key_hash=p2[2],
+                prev_public_key_hash=next_secp_address,
+                public_key=p0[1].hex(),
             ),
             KELRotationElement(
                 public_key_hash=p1[2],
                 prerotated_key_hash=p2[2],
                 twice_prerotated_key_hash=p3[2],
                 public_key=p1[1].hex(),
+                prev_public_key_hash=p0[2],
             ),
         ]
         successor = Transaction(
             txn_time=int(time.time()),
             version=CHAIN.MULTI_ROTATION_TXN_VERSION,
             public_key=p0[1].hex(),
-            pq_public_key=p0[1].hex(),
-            public_key_hash=p0[2],
-            prerotated_key_hash=p1[2],
-            twice_prerotated_key_hash=p2[2],
-            prev_public_key_hash=next_secp_address,
             inception_public_key_hash=inception_public_key_hash,
             inputs=[],
             outputs=[Output(p1[2], 0.0)],
@@ -1295,7 +1308,7 @@ class NodeKeyRotationManager:
         return pair
 
     @staticmethod
-    def _branch_pq_public_key(pair) -> str:
+    def _branch_public_key(pair) -> str:
         if not pair:
             return ""
         return pair[1].hex()
@@ -1404,7 +1417,7 @@ class NodeKeyRotationManager:
         # Prefer new field; fall back to legacy full-pubkey anchor via pkh on doc
         return (
             bridge.get("branch_inception_public_key_hash")
-            or bridge.get("public_key_hash")
+            or _doc_kel_field(bridge, "public_key_hash")
             or ""
         )
 
@@ -1453,7 +1466,7 @@ class NodeKeyRotationManager:
             return out
         out["branch_inception_pkh"] = (
             bridge.get("branch_inception_public_key_hash")
-            or bridge.get("public_key_hash")
+            or _doc_kel_field(bridge, "public_key_hash")
             or cached.get("branch_inception_public_key_hash")
             or ""
         )
@@ -1525,7 +1538,7 @@ class NodeKeyRotationManager:
         if old:
             old_inception = (
                 old.get("branch_inception_public_key_hash")
-                or old.get("public_key_hash")
+                or _doc_kel_field(old, "public_key_hash")
                 or old.get("branch_commit")
                 or ""
             )
@@ -1585,25 +1598,13 @@ class NodeKeyRotationManager:
             return None
 
         def _pkh(d):
-            return (
-                d.get("public_key_hash")
-                or (d.get("txn") or {}).get("public_key_hash")
-                or ""
-            )
+            return _doc_kel_field(d, "public_key_hash")
 
         def _pre(d):
-            return (
-                d.get("prerotated_key_hash")
-                or (d.get("txn") or {}).get("prerotated_key_hash")
-                or ""
-            )
+            return _doc_kel_field(d, "prerotated_key_hash")
 
         def _prev(d):
-            return (
-                (d.get("txn") or {}).get("prev_public_key_hash")
-                or d.get("prev_public_key_hash")
-                or ""
-            )
+            return _doc_kel_field(d, "prev_public_key_hash")
 
         def _ctr(d):
             try:
@@ -1876,7 +1877,7 @@ class NodeKeyRotationManager:
                 twice_prerotated_key_hash=kp1_address,
                 type=branch_type or "",
                 identity_announcement=identity_txn_id,
-                pq_public_key=(
+                public_key=(
                     _branch_pq_pair[1].hex()
                     if _branch_pq_pair not in (None, False)
                     else ""
@@ -2072,9 +2073,9 @@ class NodeKeyRotationManager:
                         "public_key": kp0_pub_hex,
                         "public_key_hash": kp0_address,
                         "prerotated_key_hash": kp1_address,
-                        "pq_public_key": getattr(branch_rel, "pq_public_key", ""),
+                        "branch_public_key": getattr(branch_rel, "public_key", ""),
                         "pq_commitment_verified": bool(
-                            getattr(branch_rel, "pq_public_key", "")
+                            getattr(branch_rel, "public_key", "")
                         ),
                         "txn": root_txn.to_dict(),
                         "announcement_txn": unconfirmed_txn.to_dict(),
@@ -2108,7 +2109,7 @@ class NodeKeyRotationManager:
             root_depth = bridge_doc.get("root_depth", 0) or 0
             branch_inception_pkh = (
                 bridge_doc.get("branch_inception_public_key_hash")
-                or bridge_doc.get("public_key_hash")
+                or _doc_kel_field(bridge_doc, "public_key_hash")
                 or bridge_doc.get("branch_commit")
                 or ""
             )
@@ -2151,8 +2152,8 @@ class NodeKeyRotationManager:
             if tip and not main_inception_pkh:
                 main_inception_pkh = tip.get("inception_public_key_hash") or ""
 
-            tip_pkh = (tip or {}).get("public_key_hash") or ""
-            tip_pre = (tip or {}).get("prerotated_key_hash") or ""
+            tip_pkh = _doc_kel_field(tip, "public_key_hash")
+            tip_pre = _doc_kel_field(tip, "prerotated_key_hash")
             tip_counter = int((tip or {}).get("counter") or 0)
             epoch_len = await self.config.mongo.async_db.key_event_log.count_documents(
                 {
@@ -2178,7 +2179,7 @@ class NodeKeyRotationManager:
                 counter = 0
                 prev_pkh = (
                     (tip or {}).get("prev_pkh")
-                    or ((tip or {}).get("txn") or {}).get("prev_public_key_hash")
+                    or _doc_kel_field(tip, "prev_public_key_hash")
                     or kp0_address
                 )
                 if tip and tip_pkh == kp0_address:
@@ -2313,8 +2314,8 @@ class NodeKeyRotationManager:
         )
         branch_inception_pkh = state.get("branch_inception_public_key_hash") or ""
         tip = await self._peer_branch_tip_by_hash_link(branch_inception_pkh)
-        tip_pkh = (tip or {}).get("public_key_hash") or ""
-        tip_pre = (tip or {}).get("prerotated_key_hash") or ""
+        tip_pkh = _doc_kel_field(tip, "public_key_hash")
+        tip_pre = _doc_kel_field(tip, "prerotated_key_hash")
         try:
             tip_counter = int((tip or {}).get("counter") or 0)
         except (TypeError, ValueError):
@@ -2426,7 +2427,7 @@ class NodeKeyRotationManager:
             if bridge:
                 inception = (
                     bridge.get("branch_inception_public_key_hash")
-                    or bridge.get("public_key_hash")
+                    or _doc_kel_field(bridge, "public_key_hash")
                     or ""
                 )
                 tip = (
@@ -2434,7 +2435,7 @@ class NodeKeyRotationManager:
                     if inception
                     else None
                 )
-                tip_pkh = (tip or {}).get("public_key_hash") or ""
+                tip_pkh = _doc_kel_field(tip, "public_key_hash")
                 try:
                     tip_counter = int((tip or {}).get("counter") or 0)
                 except (TypeError, ValueError):
@@ -2575,7 +2576,7 @@ class NodeKeyRotationManager:
                 "public_key_hash": txn.public_key_hash,
                 "prerotated_key_hash": txn.prerotated_key_hash,
                 "txn": txn.to_dict(),
-                "pq_public_key": (p0[1].hex() if txn is built["successor"] else ""),
+                "branch_public_key": (p0[1].hex() if txn is built["successor"] else ""),
                 "pq_commitment_verified": txn is built["successor"],
                 "timestamp": time.time(),
             }
@@ -2721,7 +2722,7 @@ class NodeKeyRotationManager:
             "public_key_hash": prev_address,
             "prerotated_key_hash": next_address,
             "txn": txn_dict,
-            "pq_public_key": (
+            "branch_public_key": (
                 self._branch_pq_keypair(identity_announcement)[1].hex()
                 if self._branch_pq_keypair(identity_announcement) is not None
                 else ""
@@ -3044,7 +3045,7 @@ class NodeKeyRotationManager:
 
         return await self._queue_reanchor(block=block)
 
-    async def _resolve_mining_kel_tip(self, k0_pub_hex: str):
+    async def _resolve_mining_kel_tip(self, k0_pub_hex: str, block_index=None):
         """Return ``(tip_txn, source)`` for coinbase parenting.
 
         Prefer on-chain hash-link tip (canonical for peers; avoids max-counter
@@ -3099,7 +3100,9 @@ class NodeKeyRotationManager:
             )
 
         try:
-            extended = await mempool_confirming_extension(latest, config=config)
+            extended = await mempool_confirming_extension(
+                latest, config=config, block_index=block_index
+            )
         except Exception as exc:
             config.app_log.warning(
                 "NodeKeyRotationManager: mempool KEL extension lookup failed: %s",
@@ -3150,7 +3153,9 @@ class NodeKeyRotationManager:
             .public_key.format(compressed=True)
             .hex()
         )
-        latest, tip_source = await self._resolve_mining_kel_tip(k0_pub_hex)
+        latest, tip_source = await self._resolve_mining_kel_tip(
+            k0_pub_hex, block_index=getattr(block, "index", None)
+        )
         config.app_log.debug(
             "NodeKeyRotationManager: mining tip source=%s pkh=%s counter=%s",
             tip_source,
@@ -3298,8 +3303,8 @@ class NodeKeyRotationManager:
             raise RuntimeError("PQ KEL seed is unavailable for inception")
         p0, p1, p2, p3 = keys
         self._pq_private_key = p0[0]
-        self.pq_public_key = p0[1].hex()
-        config.pq_public_key = p0[1].hex()
+        self.ml_dsa_public_key = p0[1].hex()
+        config.ml_dsa_public_key = p0[1].hex()
         config.kel_anchor_public_key = p0[1].hex()
         config.kel_anchor_address = p0[2]
 
@@ -3311,8 +3316,7 @@ class NodeKeyRotationManager:
             announcement = IdentityAnnouncement(
                 username=username,
                 username_signature=username_sig,
-                pq_public_key=p0[1].hex(),
-            )
+                )
             relationship_hash = hashlib.sha256(
                 announcement.to_string().encode("utf-8")
             ).hexdigest()
@@ -3322,23 +3326,21 @@ class NodeKeyRotationManager:
                 public_key_hash=p0[2],
                 prerotated_key_hash=p1[2],
                 twice_prerotated_key_hash=p2[2],
+                prev_public_key_hash="",
+                public_key=p0[1].hex(),
             ),
             KELRotationElement(
                 public_key_hash=p1[2],
                 prerotated_key_hash=p2[2],
                 twice_prerotated_key_hash=p3[2],
                 public_key=p1[1].hex(),
+                prev_public_key_hash=p0[2],
             ),
         ]
         txn = Transaction(
             txn_time=int(time.time()),
             version=CHAIN.MULTI_ROTATION_TXN_VERSION,
             public_key=p0[1].hex(),
-            pq_public_key=p0[1].hex(),
-            public_key_hash=p0[2],
-            prerotated_key_hash=p1[2],
-            twice_prerotated_key_hash=p2[2],
-            prev_public_key_hash="",
             inception_public_key_hash=p0[2],
             relationship=announcement or "",
             relationship_hash=relationship_hash,
@@ -3457,9 +3459,6 @@ class NodeKeyRotationManager:
                 announcement = IdentityAnnouncement(
                     username=username,
                     username_signature=username_sig,
-                    pq_public_key=(
-                        self.pq_public_key if self._pq_commitments_active() else ""
-                    ),
                 )
                 identity_rel_str = announcement.to_string()
                 identity_rel_hash = (

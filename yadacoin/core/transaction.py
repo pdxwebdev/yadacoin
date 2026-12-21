@@ -39,6 +39,9 @@ from yadacoin.core.credentialannouncement import CredentialAnnouncement
 from yadacoin.core.credentialreceipt import CredentialReceipt
 from yadacoin.core.dualrotation import (
     KELRotationElement,
+    document_kel_field,
+    mongo_field_clauses,
+    mongo_transaction_match,
     rotations_to_string,
     validate_rotations,
 )
@@ -128,21 +131,6 @@ class Transaction(object):
     # mutated in place; __init__ always assigns a fresh list.
     rotations = ()
 
-    @staticmethod
-    def _normalize_pq_public_key(value):
-        value = str(value or "").strip().lower()
-        if not value:
-            return ""
-        try:
-            raw = bytes.fromhex(value)
-        except ValueError as exc:
-            raise InvalidTransactionException(
-                "pq_public_key must be hex encoded"
-            ) from exc
-        if len(raw) != 1952:
-            raise InvalidTransactionException("pq_public_key must be 1952 bytes")
-        return value
-
     def __init__(
         self,
         txn_time=0,
@@ -178,7 +166,12 @@ class Transaction(object):
         inception_public_key_hash=None,
         branch_public_key_hash_path=None,
         rotations=None,
-        pq_public_key="",
+        confirming_prev_public_key_hash="",
+        confirming_public_key_hash="",
+        confirming_prerotated_key_hash="",
+        confirming_twice_prerotated_key_hash="",
+        confirming_public_key="",
+        confirming_signature="",
     ):
         self.app_log = getLogger("tornado.application")
         self.config = Config()
@@ -213,7 +206,6 @@ class Transaction(object):
             self.inception_public_key_hash = inception_public_key_hash
         if branch_public_key_hash_path is not None:
             self.branch_public_key_hash_path = branch_public_key_hash_path
-        self.pq_public_key = self._normalize_pq_public_key(pq_public_key)
 
         if version:
             self.version = version
@@ -388,8 +380,114 @@ class Transaction(object):
         self.prev_public_key_hash = (
             prev_public_key_hash if isinstance(prev_public_key_hash, str) else ""
         )
+        self.confirming_prev_public_key_hash = (
+            confirming_prev_public_key_hash
+            if isinstance(confirming_prev_public_key_hash, str)
+            else ""
+        )
+        self.confirming_public_key_hash = (
+            confirming_public_key_hash
+            if isinstance(confirming_public_key_hash, str)
+            else ""
+        )
+        self.confirming_prerotated_key_hash = (
+            confirming_prerotated_key_hash
+            if isinstance(confirming_prerotated_key_hash, str)
+            else ""
+        )
+        self.confirming_twice_prerotated_key_hash = (
+            confirming_twice_prerotated_key_hash
+            if isinstance(confirming_twice_prerotated_key_hash, str)
+            else ""
+        )
+        self.confirming_public_key = (
+            confirming_public_key
+            if isinstance(confirming_public_key, str)
+            else ""
+        )
+        self.confirming_signature = (
+            confirming_signature if isinstance(confirming_signature, str) else ""
+        )
         self.spent_in_txn = spent_in_txn
+        self._legacy_v8_root_only = False
         self.rotations = KELRotationElement.from_list(rotations)
+        if (
+            getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
+            and not self.rotations
+            and (
+                public_key_hash
+                or prerotated_key_hash
+                or twice_prerotated_key_hash
+                or prev_public_key_hash
+                or confirming_public_key_hash
+                or confirming_public_key
+            )
+        ):
+            first = KELRotationElement(
+                public_key_hash=public_key_hash,
+                prerotated_key_hash=prerotated_key_hash,
+                twice_prerotated_key_hash=twice_prerotated_key_hash,
+                prev_public_key_hash=prev_public_key_hash,
+                public_key=public_key,
+            )
+            self.rotations = [first]
+            if (
+                confirming_prev_public_key_hash
+                or confirming_public_key_hash
+                or confirming_prerotated_key_hash
+                or confirming_twice_prerotated_key_hash
+                or confirming_public_key
+                or confirming_signature
+            ):
+                self.rotations.append(
+                    KELRotationElement(
+                        public_key_hash=confirming_public_key_hash,
+                        prerotated_key_hash=confirming_prerotated_key_hash,
+                        twice_prerotated_key_hash=confirming_twice_prerotated_key_hash,
+                        prev_public_key_hash=(
+                            confirming_prev_public_key_hash
+                            or first.public_key_hash
+                        ),
+                        public_key=confirming_public_key,
+                        signature=confirming_signature,
+                    )
+                )
+        if (
+            getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
+            and self.rotations
+        ):
+            first = self.rotations[0]
+            if not first.prev_public_key_hash and self.prev_public_key_hash:
+                first.prev_public_key_hash = self.prev_public_key_hash
+            for index in range(1, len(self.rotations)):
+                if not self.rotations[index].prev_public_key_hash:
+                    self.rotations[index].prev_public_key_hash = self.rotations[
+                        index - 1
+                    ].public_key_hash
+            if not self.public_key_hash:
+                self.public_key_hash = first.public_key_hash
+            if not self.prerotated_key_hash:
+                self.prerotated_key_hash = first.prerotated_key_hash
+            if not self.twice_prerotated_key_hash:
+                self.twice_prerotated_key_hash = first.twice_prerotated_key_hash
+            if not self.prev_public_key_hash:
+                self.prev_public_key_hash = first.prev_public_key_hash
+            if not first.public_key and self.public_key:
+                first.public_key = self.public_key
+            elif first.public_key and not self.public_key:
+                self.public_key = first.public_key
+            if len(self.rotations) > 1:
+                second = self.rotations[1]
+                self.confirming_prev_public_key_hash = (
+                    second.prev_public_key_hash or first.public_key_hash
+                )
+                self.confirming_public_key_hash = second.public_key_hash
+                self.confirming_prerotated_key_hash = second.prerotated_key_hash
+                self.confirming_twice_prerotated_key_hash = (
+                    second.twice_prerotated_key_hash
+                )
+                self.confirming_public_key = second.public_key
+                self.confirming_signature = second.signature
 
     @classmethod
     async def generate(
@@ -414,7 +512,6 @@ class Transaction(object):
         relationship="",
         no_relationship=False,
         exact_match=False,
-        pq_public_key="",
         version=7,
         miner_signature="",
         contract_generated=None,
@@ -486,7 +583,6 @@ class Transaction(object):
         cls_inst.twice_prerotated_key_hash = twice_prerotated_key_hash
         cls_inst.public_key_hash = public_key_hash
         cls_inst.prev_public_key_hash = prev_public_key_hash
-        cls_inst.pq_public_key = cls_inst._normalize_pq_public_key(pq_public_key)
 
         if do_money:
             await cls_inst.do_money()
@@ -668,13 +764,124 @@ class Transaction(object):
         return input_sum
 
     @classmethod
+    def _from_dict_v8_rotations(cls, txn):
+        """Normalize v8 rotations/root fields for canonical and legacy forms.
+
+        Canonical v8 docs carry the four KEL hash fields only inside
+        ``rotations[]``.  During rollout we still accept the legacy root-field
+        form (including a root-only single-step entry with no rotations) and
+        reject a doc where both locations disagree.
+        """
+        version = txn.get("version")
+        try:
+            version = int(version) if version is not None else None
+        except (TypeError, ValueError):
+            version = None
+        raw_rotations = txn.get("rotations")
+        rotations = KELRotationElement.from_list(raw_rotations)
+        root = {
+            field: txn.get(field, "") or ""
+            for field in KELRotationElement.SERIALIZED_FIELDS
+        }
+        root_public_key = txn.get("public_key", "") or ""
+        legacy_root_only = False
+        if version == CHAIN.MULTI_ROTATION_TXN_VERSION:
+            if not rotations:
+                first = None
+                if any(root.values()) or root_public_key:
+                    first = KELRotationElement(
+                        public_key_hash=root["public_key_hash"],
+                        prerotated_key_hash=root["prerotated_key_hash"],
+                        twice_prerotated_key_hash=root["twice_prerotated_key_hash"],
+                        prev_public_key_hash=root["prev_public_key_hash"],
+                        public_key=root_public_key,
+                    )
+                confirming_values = {
+                    "prev_public_key_hash": txn.get(
+                        "confirming_prev_public_key_hash", ""
+                    )
+                    or "",
+                    "public_key_hash": txn.get("confirming_public_key_hash", "")
+                    or "",
+                    "prerotated_key_hash": txn.get(
+                        "confirming_prerotated_key_hash", ""
+                    )
+                    or "",
+                    "twice_prerotated_key_hash": txn.get(
+                        "confirming_twice_prerotated_key_hash", ""
+                    )
+                    or "",
+                    "public_key": txn.get("confirming_public_key", "") or "",
+                    "signature": txn.get("confirming_signature", "") or "",
+                }
+                if any(confirming_values.values()):
+                    if first is None:
+                        first = KELRotationElement()
+                    second = KELRotationElement(
+                        public_key_hash=confirming_values["public_key_hash"],
+                        prerotated_key_hash=confirming_values["prerotated_key_hash"],
+                        twice_prerotated_key_hash=confirming_values[
+                            "twice_prerotated_key_hash"
+                        ],
+                        prev_public_key_hash=(
+                            confirming_values["prev_public_key_hash"]
+                            or first.public_key_hash
+                        ),
+                        public_key=confirming_values["public_key"],
+                        signature=confirming_values["signature"],
+                    )
+                    rotations = [first, second]
+                    legacy_root_only = False
+                elif first is not None and first.public_key_hash:
+                    rotations = [first]
+                    legacy_root_only = True
+            if rotations:
+                first = rotations[0]
+                if not first.public_key and root_public_key:
+                    first.public_key = root_public_key
+                elif (
+                    first.public_key
+                    and root_public_key
+                    and root_public_key != first.public_key
+                ):
+                    raise InvalidTransactionException(
+                        "legacy v8 root public_key does not match "
+                        "rotations[0].public_key"
+                    )
+                if first.public_key and not root_public_key:
+                    root_public_key = first.public_key
+                for index, element in enumerate(rotations):
+                    if not element.prev_public_key_hash:
+                        if index == 0:
+                            element.prev_public_key_hash = root["prev_public_key_hash"]
+                        else:
+                            element.prev_public_key_hash = rotations[
+                                index - 1
+                            ].public_key_hash
+                derived = {
+                    "public_key_hash": rotations[0].public_key_hash,
+                    "prerotated_key_hash": rotations[0].prerotated_key_hash,
+                    "twice_prerotated_key_hash": rotations[0].twice_prerotated_key_hash,
+                    "prev_public_key_hash": rotations[0].prev_public_key_hash,
+                }
+                for field in KELRotationElement.SERIALIZED_FIELDS:
+                    if field in txn and root[field] != derived[field]:
+                        raise InvalidTransactionException(
+                            f"legacy v8 root {field} ({root[field]}) does not "
+                            f"match rotations[0].{field} ({derived[field]})"
+                        )
+                root = derived
+        return rotations, root, root_public_key, legacy_root_only
+
+    @classmethod
     def from_dict(cls, txn):
-        return cls(
+        rotations, root_fields, root_public_key, legacy_root_only = cls._from_dict_v8_rotations(txn)
+        inst = cls(
             txn_time=txn.get("time"),
             transaction_signature=txn.get("id"),
             rid=txn.get("rid", ""),
             relationship=txn.get("relationship", ""),
-            public_key=txn.get("public_key"),
+            public_key=root_public_key,
             dh_public_key=txn.get("dh_public_key"),
             fee=float(txn.get("fee", 0)),
             requester_rid=txn.get("requester_rid", ""),
@@ -690,17 +897,18 @@ class Transaction(object):
             private=txn.get("private", False),
             never_expire=txn.get("never_expire", False),
             masternode_fee=float(txn.get("masternode_fee", 0)),
-            prerotated_key_hash=txn.get("prerotated_key_hash", ""),
-            twice_prerotated_key_hash=txn.get("twice_prerotated_key_hash", ""),
-            public_key_hash=txn.get("public_key_hash", ""),
-            prev_public_key_hash=txn.get("prev_public_key_hash", ""),
+            prerotated_key_hash=root_fields["prerotated_key_hash"],
+            twice_prerotated_key_hash=root_fields["twice_prerotated_key_hash"],
+            public_key_hash=root_fields["public_key_hash"],
+            prev_public_key_hash=root_fields["prev_public_key_hash"],
             spent_in_txn=txn.get("spent_in_txn", ""),
             counter=txn.get("counter", None),
             inception_public_key_hash=txn.get("inception_public_key_hash", None),
             branch_public_key_hash_path=txn.get("branch_public_key_hash_path", None),
-            rotations=txn.get("rotations"),
-            pq_public_key=txn.get("pq_public_key", ""),
+            rotations=rotations,
         )
+        inst._legacy_v8_root_only = legacy_root_only
+        return inst
 
     def in_the_future(self):
         """Tells whether the transaction is too far away in the future"""
@@ -872,26 +1080,42 @@ class Transaction(object):
         if isinstance(tx, dict):
             tx_id = tx.get("id") or ""
             inception = tx.get("inception_public_key_hash") or ""
-            public_key_hash = tx.get("public_key_hash") or ""
-            direct = cls._pq_key_from_bytes(tx.get("pq_public_key", ""))
+            public_key_hash = document_kel_field(tx, "public_key_hash") or ""
+            direct = None
+            for element in tx.get("rotations") or []:
+                if isinstance(element, dict):
+                    direct = cls._pq_key_from_bytes(element.get("public_key", ""))
+                    if direct:
+                        break
             if direct:
                 candidates.append(direct)
             rel = tx.get("relationship") or {}
             rel = rel.get("identity") if isinstance(rel, dict) else None
             if isinstance(rel, dict):
-                committed = cls._pq_key_from_bytes(rel.get("pq_public_key", ""))
+                committed = cls._pq_key_from_bytes(rel.get("public_key", ""))
                 if committed:
                     candidates.append(committed)
         else:
             tx_id = getattr(tx, "transaction_signature", "")
             inception = getattr(tx, "inception_public_key_hash", "") or ""
             public_key_hash = getattr(tx, "public_key_hash", "") or ""
-            direct = cls._pq_key_from_bytes(getattr(tx, "pq_public_key", ""))
+            direct = cls._pq_key_from_bytes(getattr(tx, "public_key", ""))
             if direct:
                 candidates.append(direct)
+            elif getattr(tx, "rotations", None):
+                for element in tx.rotations:
+                    direct = cls._pq_key_from_bytes(
+                        getattr(element, "public_key", "")
+                    )
+                    if direct:
+                        break
+                if direct:
+                    candidates.append(direct)
             rel = getattr(tx, "relationship", None)
             if isinstance(rel, IdentityAnnouncement):
-                committed = cls._pq_key_from_bytes(rel.pq_public_key)
+                committed = cls._pq_key_from_bytes(
+                    getattr(rel, "public_key", "")
+                )
                 if committed:
                     candidates.append(committed)
         if len(set(candidates)) > 1:
@@ -985,7 +1209,7 @@ class Transaction(object):
         if isinstance(tx, dict):
             return (
                 tx.get("inception_public_key_hash") == inception
-                or tx.get("public_key_hash") == inception
+                or document_kel_field(tx, "public_key_hash") == inception
             )
         return (
             getattr(tx, "inception_public_key_hash", None) == inception
@@ -1005,10 +1229,9 @@ class Transaction(object):
     ):
         """Return the one committed ML-DSA key for this KEL identity.
 
-        The commitment may be an identity announcement committed in the KEL
-        transaction itself, or a prior KEL transaction carrying a top-level
-        ``pq_public_key``.  Any conflicting commitments for the same inception
-        are rejected, so a commitment cannot be replaced after the fact.
+        The ML-DSA commitment is carried by ``public_key`` on the transaction
+        or rotation/identity payload. Conflicting commitments for the same
+        inception are rejected.
         """
         inception = getattr(self, "inception_public_key_hash", None)
         if not inception and isinstance(self.relationship, IdentityAnnouncement):
@@ -1080,7 +1303,7 @@ class Transaction(object):
                             "transactions": {
                                 "$elemMatch": {
                                     "inception_public_key_hash": inception,
-                                    "pq_public_key": {"$ne": ""},
+                                    "public_key": {"$ne": ""},
                                 }
                             }
                         },
@@ -1088,7 +1311,7 @@ class Transaction(object):
                             "transactions": {
                                 "$elemMatch": {
                                     "inception_public_key_hash": inception,
-                                    "relationship.identity.pq_public_key": {"$ne": ""},
+                                    "relationship.identity.username": {"$ne": ""},
                                 }
                             }
                         },
@@ -1096,7 +1319,17 @@ class Transaction(object):
                             "transactions": {
                                 "$elemMatch": {
                                     "public_key_hash": inception,
-                                    "pq_public_key": {"$ne": ""},
+                                    "public_key": {"$ne": ""},
+                                }
+                            }
+                        },
+                        {
+                            "transactions": {
+                                "$elemMatch": {
+                                    "rotations": {
+                                        "$elemMatch": {"public_key_hash": inception}
+                                    },
+                                    "public_key": {"$ne": ""},
                                 }
                             }
                         },
@@ -1105,7 +1338,20 @@ class Transaction(object):
                                 "$elemMatch": {
                                     "public_key_hash": inception,
                                     "prev_public_key_hash": "",
-                                    "relationship.identity.pq_public_key": {"$ne": ""},
+                                    "relationship.identity.username": {"$ne": ""},
+                                }
+                            }
+                        },
+                        {
+                            "transactions": {
+                                "$elemMatch": {
+                                    "rotations": {
+                                        "$elemMatch": {
+                                            "public_key_hash": inception,
+                                            "prev_public_key_hash": "",
+                                        }
+                                    },
+                                    "relationship.identity.username": {"$ne": ""},
                                 }
                             }
                         },
@@ -1135,20 +1381,35 @@ class Transaction(object):
                         "$or": [
                             {
                                 "inception_public_key_hash": inception,
-                                "pq_public_key": {"$ne": ""},
+                                "public_key": {"$ne": ""},
                             },
                             {
                                 "inception_public_key_hash": inception,
-                                "relationship.identity.pq_public_key": {"$ne": ""},
+                                "relationship.identity.username": {"$ne": ""},
                             },
                             {
                                 "public_key_hash": inception,
-                                "pq_public_key": {"$ne": ""},
+                                "public_key": {"$ne": ""},
+                            },
+                            {
+                                "rotations": {
+                                    "$elemMatch": {"public_key_hash": inception}
+                                },
+                                "public_key": {"$ne": ""},
                             },
                             {
                                 "public_key_hash": inception,
                                 "prev_public_key_hash": "",
-                                "relationship.identity.pq_public_key": {"$ne": ""},
+                                "relationship.identity.username": {"$ne": ""},
+                            },
+                            {
+                                "rotations": {
+                                    "$elemMatch": {
+                                        "public_key_hash": inception,
+                                        "prev_public_key_hash": "",
+                                    }
+                                },
+                                "relationship.identity.username": {"$ne": ""},
                             },
                         ]
                     },
@@ -1157,7 +1418,8 @@ class Transaction(object):
                         "inception_public_key_hash": 1,
                         "public_key_hash": 1,
                         "prev_public_key_hash": 1,
-                        "pq_public_key": 1,
+                        "rotations": 1,
+                        "public_key": 1,
                         "relationship": 1,
                     },
                 )
@@ -1217,14 +1479,7 @@ class Transaction(object):
         return next(iter(commitments), None)
 
     def _require_pq_commitments_allowed(self, height):
-        rel = getattr(self, "relationship", None)
-        rel_pq = bool(getattr(rel, "pq_public_key", ""))
-        if (getattr(self, "pq_public_key", "") or rel_pq) and int(
-            height
-        ) < CHAIN.PQ_COMMITMENT_FORK:
-            raise InvalidTransactionException(
-                "ML-DSA commitments are not activated at this height"
-            )
+        return
 
     def verify_signature(
         self, address, hash_value=None, require_pq=None, expected_pq_public=None
@@ -1234,20 +1489,27 @@ class Transaction(object):
         )
         from yadacoin.core import pqcrypto as _pqc
 
-        if getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION:
-            public_hex = expected_pq_public or self.public_key
-            try:
-                if isinstance(public_hex, (bytes, bytearray)):
-                    public = bytes(public_hex)
-                else:
-                    public = bytes.fromhex(public_hex)
-            except (TypeError, ValueError):
+        public_hex = expected_pq_public or self.public_key
+        try:
+            if isinstance(public_hex, (bytes, bytearray)):
+                public_raw = bytes(public_hex)
+            else:
+                public_raw = bytes.fromhex(public_hex or "")
+        except (TypeError, ValueError):
+            raise InvalidTransactionSignatureException(
+                "transaction has no valid ML-DSA public key"
+            )
+        if (
+            getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
+            or len(public_raw) == 1952
+        ):
+            if len(public_raw) != 1952:
                 raise InvalidTransactionSignatureException(
                     "v8 transaction has no valid ML-DSA public key"
                 )
-            if not _pqc.mldsa_verify(self.transaction_signature, hash_bytes, public):
+            if not _pqc.mldsa_verify(self.transaction_signature, hash_bytes, public_raw):
                 raise InvalidTransactionSignatureException(
-                    "v8 ML-DSA transaction signature did not verify"
+                    "ML-DSA transaction signature did not verify"
                 )
             return
 
@@ -1349,10 +1611,7 @@ class Transaction(object):
         verify_hash = await self.generate_hash()
         try:
             public_key_bytes = bytes.fromhex(self.public_key)
-            if (
-                getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
-                and len(public_key_bytes) == 1952
-            ):
+            if len(public_key_bytes) == 1952:
                 from yadacoin.core.pqaddress import encode_pq_address
 
                 address = encode_pq_address(public_key_bytes)
@@ -1942,12 +2201,11 @@ class Transaction(object):
                         + self.twice_prerotated_key_hash
                         + self.public_key_hash
                         + self.prev_public_key_hash
-                        + rotations_to_string(self.rotations)
-                        + (
-                            "|pq:" + self.pq_public_key + "|"
-                            if getattr(self, "pq_public_key", "")
-                            else ""
-                        )
+                        + self.confirming_prev_public_key_hash
+                        + self.confirming_public_key_hash
+                        + self.confirming_prerotated_key_hash
+                        + self.confirming_twice_prerotated_key_hash
+                        + self.confirming_public_key
                     ).encode("utf-8")
                 )
                 .digest()
@@ -1979,11 +2237,6 @@ class Transaction(object):
                         + self.twice_prerotated_key_hash
                         + self.public_key_hash
                         + self.prev_public_key_hash
-                        + (
-                            "|pq:" + self.pq_public_key + "|"
-                            if getattr(self, "pq_public_key", "")
-                            else ""
-                        )
                     ).encode("utf-8")
                 )
                 .digest()
@@ -2185,7 +2438,8 @@ class Transaction(object):
         slots = []
         previous = self.prev_public_key_hash or ""
         for element in self.rotations:
-            slots.append((previous, element.public_key_hash))
+            element_prev = element.prev_public_key_hash or previous
+            slots.append((element_prev, element.public_key_hash))
             previous = element.public_key_hash
         return slots
 
@@ -2195,12 +2449,13 @@ class Transaction(object):
             self.rotations,
             max_rotations=CHAIN.MAX_ROTATIONS_PER_TXN,
             reveals_keys=True,
+            min_rotations=1,
         )
         if self.rotations:
             first = self.rotations[0]
             mismatched = [
                 field
-                for field in KELRotationElement.HASH_FIELDS
+                for field in KELRotationElement.SERIALIZED_FIELDS
                 if getattr(self, field, "") != getattr(first, field, "")
             ]
             if mismatched:
@@ -2208,6 +2463,12 @@ class Transaction(object):
                     "rotations[0] must mirror the transaction-level KEL fields: "
                     + ", ".join(mismatched)
                 )
+            if self.public_key and first.public_key != self.public_key:
+                raise ValueError(
+                    "rotations[0].public_key must match the transaction signer"
+                )
+            if not self.public_key and not first.public_key:  # pragma: no cover
+                raise ValueError("transaction signer public_key is required")
         return True
 
     def verify_rotation_signatures(self, hash_value=None):
@@ -2302,6 +2563,8 @@ class Transaction(object):
             )
             txn._synthesized_from_rotation = True
             txn._rotation_index = index
+            if not index and element.public_key:
+                txn.public_key = element.public_key
             if index:
                 # Confirming half: the revealed key signs this step, and a
                 # confirming event carries no value of its own.
@@ -2334,8 +2597,6 @@ class Transaction(object):
         ``inception_public_key_hash`` — a further inception is refused, even if
         the transaction id differs.
         """
-        from yadacoin.core.keyeventlog import BlocksQueryFields
-
         if not self.are_kel_fields_populated():
             return
         # Recovery / rotation entries carry prev; only bare inceptions.
@@ -2395,7 +2656,7 @@ class Transaction(object):
         # count as an existing KEL.
         match = {
             "$or": [
-                {BlocksQueryFields.PUBLIC_KEY_HASH.value: pkh},
+                *mongo_field_clauses("transactions", "public_key_hash", pkh),
                 {"transactions.inception_public_key_hash": inception_tag},
                 {"transactions.inception_public_key_hash": pkh},
             ]
@@ -2420,15 +2681,30 @@ class Transaction(object):
         if not use_mempool:
             return
         mem_q = {
-            "$or": [
-                {"public_key_hash": pkh},
-                {"inception_public_key_hash": inception_tag},
-                {"inception_public_key_hash": pkh},
-            ],
-            "prev_public_key_hash": {"$in": [None, ""]},
+            "$and": [
+                {
+                    "$or": [
+                        *mongo_field_clauses("", "public_key_hash", pkh),
+                        {"inception_public_key_hash": inception_tag},
+                        {"inception_public_key_hash": pkh},
+                    ]
+                },
+                {
+                    "$or": [
+                        {"prev_public_key_hash": {"$in": [None, ""]}},
+                        {
+                            "rotations": {
+                                "$elemMatch": {
+                                    "prev_public_key_hash": {"$in": [None, ""]}
+                                }
+                            }
+                        },
+                    ]
+                },
+            ]
         }
         if my_sig:
-            mem_q["id"] = {"$ne": my_sig}
+            mem_q["$and"].append({"id": {"$ne": my_sig}})
         mem = await self.config.mongo.async_db.miner_transactions.find_one(mem_q)
         if mem:
             raise InvalidTransactionException(
@@ -2965,27 +3241,29 @@ class Transaction(object):
         covered by those blocks are replaced by the fork view and must not
         count as an existing on-chain key event.
         """
-        from yadacoin.core.keyeventlog import BlocksQueryFields
-
         config = Config()
         query = []
         if self.twice_prerotated_key_hash:
-            query.append(
-                {
-                    BlocksQueryFields.TWICE_PREROTATED_KEY_HASH.value: self.twice_prerotated_key_hash
-                }
+            query.extend(
+                mongo_field_clauses(
+                    "transactions",
+                    "twice_prerotated_key_hash",
+                    self.twice_prerotated_key_hash,
+                )
             )
 
         if self.prerotated_key_hash:
-            query.append(
-                {BlocksQueryFields.PREROTATED_KEY_HASH.value: self.prerotated_key_hash}
+            query.extend(
+                mongo_field_clauses(
+                    "transactions", "prerotated_key_hash", self.prerotated_key_hash
+                )
             )
 
         if self.public_key_hash:
-            query.append(
-                {
-                    BlocksQueryFields.PUBLIC_KEY_HASH.value: self.public_key_hash,
-                }
+            query.extend(
+                mongo_field_clauses(
+                    "transactions", "public_key_hash", self.public_key_hash
+                )
             )
 
         # For a recovers-inception, prev_public_key_hash points to the LOST
@@ -2997,10 +3275,12 @@ class Transaction(object):
         # the transaction is not dropped before reaching that validation.
         is_recovers = isinstance(self.relationship, (RecoveryProof, RecoveryTransition))
         if self.prev_public_key_hash and not is_recovers:
-            query.append(
-                {
-                    BlocksQueryFields.PREV_PUBLIC_KEY_HASH.value: self.prev_public_key_hash,
-                }
+            query.extend(
+                mongo_field_clauses(
+                    "transactions",
+                    "prev_public_key_hash",
+                    self.prev_public_key_hash,
+                )
             )
         if not query:
             return False
@@ -3025,13 +3305,17 @@ class Transaction(object):
             if my_sig and t.get("id") == my_sig:
                 # Same entry re-validation is not a conflicting on-chain hit.
                 return False
-            if my_twice and t.get("twice_prerotated_key_hash") == my_twice:
+            t_twice = document_kel_field(t, "twice_prerotated_key_hash") or ""
+            t_pre = document_kel_field(t, "prerotated_key_hash") or ""
+            t_pkh = document_kel_field(t, "public_key_hash") or ""
+            t_prev = document_kel_field(t, "prev_public_key_hash") or ""
+            if my_twice and t_twice == my_twice:
                 return True
-            if my_pre and t.get("prerotated_key_hash") == my_pre:
+            if my_pre and t_pre == my_pre:
                 return True
-            if my_pkh and t.get("public_key_hash") == my_pkh:
+            if my_pkh and t_pkh == my_pkh:
                 return True
-            if my_prev and t.get("prev_public_key_hash") == my_prev:
+            if my_prev and t_prev == my_prev:
                 return True
             return False
 
@@ -3051,26 +3335,22 @@ class Transaction(object):
         return False
 
     async def is_already_in_mempool(self):
-        from yadacoin.core.keyeventlog import MempoolQueryFields
-
         query = []
         if self.twice_prerotated_key_hash:
-            query.append(
-                {
-                    MempoolQueryFields.TWICE_PREROTATED_KEY_HASH.value: self.twice_prerotated_key_hash
-                }
+            query.extend(
+                mongo_field_clauses(
+                    "", "twice_prerotated_key_hash", self.twice_prerotated_key_hash
+                )
             )
 
         if self.prerotated_key_hash:
-            query.append(
-                {MempoolQueryFields.PREROTATED_KEY_HASH.value: self.prerotated_key_hash}
+            query.extend(
+                mongo_field_clauses("", "prerotated_key_hash", self.prerotated_key_hash)
             )
 
         if self.public_key_hash:
-            query.append(
-                {
-                    MempoolQueryFields.PUBLIC_KEY_HASH.value: self.public_key_hash,
-                }
+            query.extend(
+                mongo_field_clauses("", "public_key_hash", self.public_key_hash)
             )
 
         if self.prev_public_key_hash:
@@ -3091,7 +3371,11 @@ class Transaction(object):
                     seen.add(chain_tip)
                     successor_doc = (
                         await self.config.mongo.async_db.miner_transactions.find_one(
-                            {MempoolQueryFields.PREV_PUBLIC_KEY_HASH.value: chain_tip}
+                            {
+                                "$or": mongo_field_clauses(
+                                    "", "prev_public_key_hash", chain_tip
+                                )
+                            }
                         )
                     )
                     if not successor_doc:
@@ -3109,17 +3393,19 @@ class Transaction(object):
                     # prev_public_key_hash is stale; the mempool chain has already
                     # advanced to chain_tip.  A valid second recovery must use
                     # chain_tip as its prev_public_key_hash.
-                    query.append(
-                        {
-                            MempoolQueryFields.PREV_PUBLIC_KEY_HASH.value: self.prev_public_key_hash,
-                        }
+                    query.extend(
+                        mongo_field_clauses(
+                            "",
+                            "prev_public_key_hash",
+                            self.prev_public_key_hash,
+                        )
                     )
                 # else: prev_public_key_hash IS the current chain tip → valid chain
             else:
-                query.append(
-                    {
-                        MempoolQueryFields.PREV_PUBLIC_KEY_HASH.value: self.prev_public_key_hash,
-                    }
+                query.extend(
+                    mongo_field_clauses(
+                        "", "prev_public_key_hash", self.prev_public_key_hash
+                    )
                 )
 
         if not query:
@@ -3204,9 +3490,16 @@ class Transaction(object):
                 continue
             result = await self.config.mongo.async_db.miner_transactions.find_one(
                 {
-                    "id": {"$ne": self.transaction_signature},
-                    "prev_public_key_hash": prev_key_hash or "",
-                    "public_key_hash": key_hash,
+                    "$and": [
+                        {"id": {"$ne": self.transaction_signature}},
+                        mongo_transaction_match(
+                            "",
+                            {
+                                "prev_public_key_hash": prev_key_hash or "",
+                                "public_key_hash": key_hash,
+                            },
+                        ),
+                    ]
                 },
                 {"id": 1},
             )
@@ -3228,9 +3521,16 @@ class Transaction(object):
             for key_hash in sorted(h for h in claimed if h):
                 result = await self.config.mongo.async_db.miner_transactions.find_one(
                     {
-                        "id": {"$ne": self.transaction_signature},
-                        "public_key_hash": key_hash,
-                        "prerotated_key_hash": {"$nin": [None, ""]},
+                        "$and": [
+                            {"id": {"$ne": self.transaction_signature}},
+                            mongo_transaction_match(
+                                "",
+                                {
+                                    "public_key_hash": key_hash,
+                                    "prerotated_key_hash": {"$nin": [None, ""]},
+                                },
+                            ),
+                        ]
                     },
                     {"id": 1},
                 )
@@ -3287,9 +3587,16 @@ class Transaction(object):
                 )
         duplicate = await self.config.mongo.async_db.miner_transactions.find_one(
             {
-                "id": {"$ne": self.transaction_signature},
-                "public_key_hash": pkh,
-                "prerotated_key_hash": {"$nin": [None, ""]},
+                "$and": [
+                    {"id": {"$ne": self.transaction_signature}},
+                    mongo_transaction_match(
+                        "",
+                        {
+                            "public_key_hash": pkh,
+                            "prerotated_key_hash": {"$nin": [None, ""]},
+                        },
+                    ),
+                ]
             },
             {"id": 1},
         )
@@ -3327,9 +3634,16 @@ class Transaction(object):
                 continue
             siblings = async_db.miner_transactions.find(
                 {
-                    "id": {"$ne": txn.transaction_signature},
-                    "prev_public_key_hash": txn.prev_public_key_hash or "",
-                    "public_key_hash": txn.public_key_hash,
+                    "$and": [
+                        {"id": {"$ne": txn.transaction_signature}},
+                        mongo_transaction_match(
+                            "",
+                            {
+                                "prev_public_key_hash": txn.prev_public_key_hash or "",
+                                "public_key_hash": txn.public_key_hash,
+                            },
+                        ),
+                    ]
                 }
             )
             async for sibling in siblings:
@@ -3348,13 +3662,14 @@ class Transaction(object):
     async def ensure_kel_slot_index(config):
         from pymongo import ASCENDING, IndexModel
 
-        migration_id = "kel_slot_unique_v1"
+        migration_id = "kel_slot_unique_v2"
         migrations = config.mongo.async_db.migrations
         if await migrations.find_one({"_id": migration_id, "complete": True}):
             return
 
         collection = config.mongo.async_db.miner_transactions
         slot_filter = {"public_key_hash": {"$gt": ""}}
+        rotation_slot_filter = {"rotations.0.public_key_hash": {"$exists": True}}
         dup_groups = collection.aggregate(
             [
                 {"$match": slot_filter},
@@ -3400,6 +3715,54 @@ class Transaction(object):
                 )
                 await collection.delete_one({"id": loser["id"]})
 
+        # Canonical v8 rotations: enforce the same per-element (prev, pkh)
+        # slot uniqueness across rotation elements and legacy root entries.
+        rot_groups = collection.aggregate(
+            [
+                {"$match": rotation_slot_filter},
+                {"$unwind": "$rotations"},
+                {
+                    "$group": {
+                        "_id": {
+                            "prev": "$rotations.prev_public_key_hash",
+                            "pkh": "$rotations.public_key_hash",
+                        },
+                        "docs": {
+                            "$push": {
+                                "id": "$id",
+                                "_oid": "$_id",
+                                "first_seen": "$first_seen",
+                            }
+                        },
+                        "count": {"$sum": 1},
+                    }
+                },
+                {"$match": {"count": {"$gt": 1}}},
+            ]
+        )
+        async for group in rot_groups:
+            ranked = sorted(
+                group["docs"],
+                key=lambda d: (
+                    d.get("first_seen") or d["_oid"].generation_time.timestamp(),
+                    d["id"],
+                ),
+            )
+            for loser in ranked[1:]:
+                doc = await collection.find_one({"id": loser["id"]})
+                if doc is None:
+                    continue
+                await config.mongo.async_db.failed_transactions.insert_one(
+                    {
+                        "reason": "KELSlotDuplicate",
+                        "message": "duplicate KEL slot; earlier arrival kept",
+                        "first_seen": loser.get("first_seen")
+                        or loser["_oid"].generation_time.timestamp(),
+                        "txn": doc,
+                    }
+                )
+                await collection.delete_one({"id": loser["id"]})
+
         try:
             await collection.create_indexes(
                 [
@@ -3411,7 +3774,16 @@ class Transaction(object):
                         name="__kel_slot_unique",
                         unique=True,
                         partialFilterExpression=slot_filter,
-                    )
+                    ),
+                    IndexModel(
+                        [
+                            ("rotations.prev_public_key_hash", ASCENDING),
+                            ("rotations.public_key_hash", ASCENDING),
+                        ],
+                        name="__kel_slot_unique_rotations",
+                        unique=True,
+                        partialFilterExpression=rotation_slot_filter,
+                    ),
                 ]
             )
         except Exception as exc:
@@ -3794,11 +4166,7 @@ class Transaction(object):
     async def has_key_event_log(
         self, block=None, mempool=False, include_offchain=False
     ):
-        from yadacoin.core.keyeventlog import (
-            BlocksQueryFields,
-            KeyEventLogQueryFields,
-            MempoolQueryFields,
-        )
+        from yadacoin.core.keyeventlog import KeyEventLogQueryFields
 
         # this function is the primary method for catching transactions which attempt
         # sign a transaction with a stolen key. We must check if the transaction's
@@ -3815,10 +4183,10 @@ class Transaction(object):
             return False
         query = {
             "$or": [
-                {BlocksQueryFields.TWICE_PREROTATED_KEY_HASH.value: address},
-                {
-                    BlocksQueryFields.PREROTATED_KEY_HASH.value: address,
-                },
+                *mongo_field_clauses(
+                    "transactions", "twice_prerotated_key_hash", address
+                ),
+                *mongo_field_clauses("transactions", "prerotated_key_hash", address),
             ],
         }
         if block:
@@ -3842,10 +4210,8 @@ class Transaction(object):
         elif mempool:
             query = {
                 "$or": [
-                    {MempoolQueryFields.TWICE_PREROTATED_KEY_HASH.value: address},
-                    {
-                        MempoolQueryFields.PREROTATED_KEY_HASH.value: address,
-                    },
+                    *mongo_field_clauses("", "twice_prerotated_key_hash", address),
+                    *mongo_field_clauses("", "prerotated_key_hash", address),
                 ],
             }
             result = await self.config.mongo.async_db.miner_transactions.find_one(query)
@@ -4025,11 +4391,11 @@ class Transaction(object):
             "version": self.version,
             "private": self.private,
             "never_expire": self.never_expire,
-            "prerotated_key_hash": self.prerotated_key_hash,
-            "twice_prerotated_key_hash": self.twice_prerotated_key_hash,
-            "public_key_hash": self.public_key_hash,
-            "prev_public_key_hash": self.prev_public_key_hash,
         }
+        ret["prerotated_key_hash"] = self.prerotated_key_hash
+        ret["twice_prerotated_key_hash"] = self.twice_prerotated_key_hash
+        ret["public_key_hash"] = self.public_key_hash
+        ret["prev_public_key_hash"] = self.prev_public_key_hash
         if self.dh_public_key:
             ret["dh_public_key"] = self.dh_public_key
         if self.requester_rid:
@@ -4042,12 +4408,50 @@ class Transaction(object):
             ret["counter"] = self.counter
         if getattr(self, "inception_public_key_hash", None):
             ret["inception_public_key_hash"] = self.inception_public_key_hash
-        if getattr(self, "pq_public_key", ""):
-            ret["pq_public_key"] = self.pq_public_key
         if getattr(self, "branch_public_key_hash_path", None):
             ret["branch_public_key_hash_path"] = self.branch_public_key_hash_path
-        if self.rotations:
-            ret["rotations"] = [x.to_dict() for x in self.rotations]
+        if getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION:
+            if self.rotations:
+                first = self.rotations[0]
+                ret["prev_public_key_hash"] = first.prev_public_key_hash
+                ret["public_key_hash"] = first.public_key_hash
+                ret["prerotated_key_hash"] = first.prerotated_key_hash
+                ret["twice_prerotated_key_hash"] = (
+                    first.twice_prerotated_key_hash
+                )
+                if first.public_key:
+                    ret["public_key"] = first.public_key
+                # Derive the confirming_* flat fields from rotations[1] at
+                # serialization time so they cannot go stale when a rotation
+                # signature/public_key is assigned after __init__ (e.g. PQ
+                # inception/multi-rotation builders sign rotations[1] later).
+                second = self.rotations[1] if len(self.rotations) > 1 else None
+                ret["confirming_prev_public_key_hash"] = (
+                    second.prev_public_key_hash
+                    if second is not None
+                    else (self.confirming_prev_public_key_hash or "")
+                )
+                ret["confirming_public_key_hash"] = (
+                    second.public_key_hash
+                    if second is not None
+                    else (self.confirming_public_key_hash or "")
+                )
+                ret["confirming_prerotated_key_hash"] = (
+                    second.prerotated_key_hash
+                    if second is not None
+                    else (self.confirming_prerotated_key_hash or "")
+                )
+                ret["confirming_twice_prerotated_key_hash"] = (
+                    second.twice_prerotated_key_hash
+                    if second is not None
+                    else (self.confirming_twice_prerotated_key_hash or "")
+                )
+                ret["confirming_public_key"] = (
+                    second.public_key if second is not None else (self.confirming_public_key or "")
+                )
+                ret["confirming_signature"] = (
+                    second.signature if second is not None else (self.confirming_signature or "")
+                )
         return ret
 
     def to_json(self):

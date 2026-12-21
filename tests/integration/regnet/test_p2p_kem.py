@@ -55,5 +55,12 @@ def test_post_fork_pq_inception_starts(regnet, monkeypatch):
     cluster.start()
     txn = cluster.db(4)["miner_transactions"].find_one({"version": 8})
     assert txn is not None
-    assert txn["pq_public_key"]
-    assert len(txn["rotations"]) == 2
+    assert txn["public_key"]
+    # Flat v8 schema: the serialized doc has no rotations[] array, so
+    # reconstruct the object to assert the fused two-rotation inception.
+    from yadacoin.core.transaction import Transaction
+
+    stored = Transaction.from_dict(txn)
+    assert len(stored.rotations) == 2
+    assert stored.rotations[0].public_key_hash == txn["public_key_hash"]
+    assert stored.rotations[1].public_key_hash == txn["confirming_public_key_hash"]

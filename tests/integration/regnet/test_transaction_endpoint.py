@@ -41,7 +41,6 @@ def _pq_token_txn(seed_byte, name="Endpoint Token"):
         txn_time=int(time.time()),
         version=8,
         public_key=public_key.hex(),
-        pq_public_key=public_key.hex(),
         relationship=operation,
         inputs=[],
         outputs=[],
@@ -78,6 +77,8 @@ def _pq_rotation_txn(seed="endpoint-rotation", second_factor="sf"):
         )
     )
     txn.prev_public_key_hash = ""
+    if txn.rotations:
+        txn.rotations[0].prev_public_key_hash = ""
     txn.inception_public_key_hash = keys[0][2]
     txn.hash = asyncio.run(txn.generate_hash())
     txn.transaction_signature = pqcrypto.mldsa_sign(

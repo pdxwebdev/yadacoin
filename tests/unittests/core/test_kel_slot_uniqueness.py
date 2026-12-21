@@ -67,9 +67,22 @@ class TestKelSlotUniqueness(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(await a.is_kel_slot_taken())
         query = a.config.mongo.async_db.miner_transactions.find_one.await_args[0][0]
-        self.assertEqual(query["id"], {"$ne": "a"})
-        self.assertEqual(query["public_key_hash"], "P")
-        self.assertEqual(query["prev_public_key_hash"], "X")
+        self.assertEqual(query["$and"][0]["id"], {"$ne": "a"})
+        match = query["$and"][1]["$or"]
+        self.assertIn(
+            {"public_key_hash": "P", "prev_public_key_hash": "X"}, match
+        )
+        self.assertIn(
+            {
+                "rotations": {
+                    "$elemMatch": {
+                        "public_key_hash": "P",
+                        "prev_public_key_hash": "X",
+                    }
+                }
+            },
+            match,
+        )
 
     async def test_is_kel_slot_taken_false_when_empty(self):
         a = _txn("a", "P", "X")
@@ -381,14 +394,23 @@ class TestSelectKelChainsSlotCoverage(unittest.IsolatedAsyncioTestCase):
 
 
 class TestEnsureKelSlotIndex(unittest.IsolatedAsyncioTestCase):
-    def _config(self, groups, existing_marker=None, index_error=None, docs=None):
+    def _config(
+        self,
+        groups,
+        existing_marker=None,
+        index_error=None,
+        docs=None,
+        rot_groups=(),
+    ):
         cfg = MagicMock()
         cfg.app_log = MagicMock()
         db = cfg.mongo.async_db
         db.migrations.find_one = AsyncMock(return_value=existing_marker)
         db.migrations.update_one = AsyncMock()
         coll = db.miner_transactions
-        coll.aggregate = MagicMock(return_value=_aiter(groups))
+        coll.aggregate = MagicMock(
+            side_effect=[_aiter(groups), _aiter(rot_groups)]
+        )
         coll.find_one = AsyncMock(side_effect=docs or [])
         coll.delete_one = AsyncMock()
         coll.create_indexes = AsyncMock(side_effect=index_error)
@@ -417,6 +439,35 @@ class TestEnsureKelSlotIndex(unittest.IsolatedAsyncioTestCase):
         db.miner_transactions.delete_one.assert_awaited_once_with({"id": "loserA"})
         db.miner_transactions.create_indexes.assert_awaited()
         db.migrations.update_one.assert_awaited()
+
+    async def test_archives_rotation_slot_losers(self):
+        group = {
+            "docs": [
+                {"id": "winRot", "first_seen": 1},
+                {"id": "loserRot", "first_seen": 2},
+            ]
+        }
+        cfg = self._config([], rot_groups=[group], docs=[{"id": "loserRot"}, None])
+        await Transaction.ensure_kel_slot_index(cfg)
+        db = cfg.mongo.async_db
+        record = db.failed_transactions.insert_one.await_args[0][0]
+        self.assertEqual(record["reason"], "KELSlotDuplicate")
+        self.assertEqual(record["txn"], {"id": "loserRot"})
+        db.miner_transactions.delete_one.assert_awaited_once_with({"id": "loserRot"})
+        db.migrations.update_one.assert_awaited()
+
+    async def test_rotation_slot_loser_missing_skips_archive(self):
+        group = {
+            "docs": [
+                {"id": "winMissing", "first_seen": 1},
+                {"id": "loserMissing", "first_seen": 2},
+            ]
+        }
+        cfg = self._config([], rot_groups=[group], docs=[None])
+        await Transaction.ensure_kel_slot_index(cfg)
+        db = cfg.mongo.async_db
+        db.failed_transactions.insert_one.assert_not_awaited()
+        db.miner_transactions.delete_one.assert_not_awaited()
 
     async def test_index_creation_failure_logs_and_skips_marker(self):
         cfg = self._config([], index_error=RuntimeError("no index"))

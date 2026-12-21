@@ -4937,7 +4937,10 @@ class TestBlockVerifyKelTipGuards(AsyncTestCase):
         }
 
         def side(query):
-            if query.get("transactions.public_key_hash") == "1Parent":
+            import json
+
+            text = json.dumps(query)
+            if "prev_public_key_hash" not in text and "1Parent" in text:
                 return parent_doc
             if "$or" in query:
                 return child_doc
@@ -4945,6 +4948,31 @@ class TestBlockVerifyKelTipGuards(AsyncTestCase):
 
         self._mock_blocks_find(block, side)
         await self._run_verify_expecting(block, "second extension")
+
+    async def test_coinbase_parent_at_fork_replaced_height_skipped(self):
+        from yadacoin.core.chain import CHAIN
+
+        block = self._shell(CHAIN.CHECK_KEL_FORK + 10)
+        block.transactions = [self._coinbase_txn(prev="1Parent")]
+        fork_prior = MagicMock()
+        fork_prior.index = 50
+        fork_prior.transactions = []
+        parent_doc = {
+            "index": 50,
+            "transactions": [
+                {
+                    "public_key_hash": "1Parent",
+                    "prerotated_key_hash": "1Child",
+                    "twice_prerotated_key_hash": "1Next",
+                }
+            ],
+        }
+        self._mock_blocks_find(block, [parent_doc])
+        await self._run_verify_with_extra(
+            block,
+            extra_blocks=[fork_prior],
+            expect_substr="no on-chain parent",
+        )
 
     async def test_coinbase_missing_parent_raises(self):
         from yadacoin.core.chain import CHAIN
@@ -5417,7 +5445,10 @@ class TestBlockVerifyKelTipGuards(AsyncTestCase):
         }
 
         def side(query):
-            if query.get("transactions.public_key_hash") == "1Parent":
+            import json
+
+            text = json.dumps(query)
+            if "prev_public_key_hash" not in text and "1Parent" in text:
                 return parent_doc
             if "$or" in query:
                 return child_doc
@@ -6005,6 +6036,18 @@ class TestTemplateKelAndSameKelSpend(AsyncTestCase):
 
 class TestTagKelAndEnsureKelGaps(AsyncTestCase):
     """Cover tag_kel_chain_entries and ensure_kel_tags edge branches."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        if self._testMethodName not in (
+            "test_find_kel_parent_from_mongo",
+            "test_find_kel_parent_scans_extra_blocks",
+        ):
+            patcher = mock.patch.object(
+                Block, "_find_kel_parent", new=AsyncMock(return_value=None)
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_tag_kel_empty_chain(self):
         Block.tag_kel_chain_entries([])

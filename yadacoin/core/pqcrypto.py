@@ -29,7 +29,7 @@ components to verify, so:
 Envelope format (raw bytes, base64-encoded for transport)::
 
     b"YPQ1"                                 magic, 4 bytes
-    pq_public_key   1952 bytes              ML-DSA-65 public key
+    public_key      1952 bytes              ML-DSA-65 public key
     secp_sig_len    2 bytes big-endian
     secp_sig        secp_sig_len bytes      DER-encoded ECDSA signature
     pq_sig          3309 bytes              ML-DSA-65 signature
@@ -131,7 +131,7 @@ def branch_pq_keypair_from_seed(seed32: bytes, subject: bytes | str):
     return pq_keypair_from_seed(seed)
 
 
-def normalize_pq_public_key(value) -> bytes | None:
+def normalize_ml_dsa_public_key(value) -> bytes | None:
     """Return a 1952-byte ML-DSA-65 public key from hex/bytes, or None."""
     if value in (None, ""):
         return None
@@ -215,11 +215,11 @@ def unregister_node_pq_key() -> None:
     _NODE_PQ_PUBLIC_KEY = None
 
 
-def node_pq_public_key() -> bytes | None:
+def node_ml_dsa_public_key() -> bytes | None:
     return _NODE_PQ_PUBLIC_KEY
 
 
-def node_pq_public_key_hex() -> str:
+def node_ml_dsa_public_key_hex() -> str:
     return _NODE_PQ_PUBLIC_KEY.hex() if _NODE_PQ_PUBLIC_KEY else ""
 
 

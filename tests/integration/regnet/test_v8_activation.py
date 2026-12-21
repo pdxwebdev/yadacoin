@@ -40,7 +40,7 @@ def test_v8_single_node_production(regnet, monkeypatch):
         block = blocks.find_one({"index": index})
         assert len(block["public_key"]) // 2 == 1952
         assert block["transactions"][0]["version"] == 8
-        assert len(block["transactions"][0]["pq_public_key"]) // 2 == 1952
+        assert len(block["transactions"][0]["public_key"]) // 2 == 1952
         assert block["transactions"][0]["outputs"][0]["to"].startswith("yada1")
 
 
@@ -67,8 +67,7 @@ def test_v8_four_node_soak(regnet):
         txn_time=int(time.time()),
         version=8,
         public_key=public_key.hex(),
-        pq_public_key=public_key.hex(),
-        relationship=operation,
+                relationship=operation,
         inputs=[],
         outputs=[],
     )
@@ -88,7 +87,7 @@ def test_v8_four_node_soak(regnet):
     tip = blocks.find_one({"index": height})
     assert len(tip["public_key"]) // 2 == 1952
     assert tip["transactions"][0]["version"] == 8
-    assert len(tip["transactions"][0]["pq_public_key"]) // 2 == 1952
+    assert len(tip["transactions"][0]["public_key"]) // 2 == 1952
     assert tip["transactions"][0]["outputs"][0]["to"].startswith("yada1")
     for node_index in (1, 2, 3, 4):
         assert cluster.db(node_index)["token_state"].count_documents({}) >= 1

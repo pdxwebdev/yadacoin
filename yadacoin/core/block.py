@@ -27,6 +27,11 @@ from coincurve.utils import verify_signature
 import yadacoin.core.config
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.config import Config
+from yadacoin.core.dualrotation import (
+    document_kel_field,
+    document_kel_fields,
+    mongo_field_clauses,
+)
 from yadacoin.core.keyeventlog import (
     DoesNotSpendEntirelyToPrerotatedKeyHashException,
     KELExceptionPreviousKeyHashReferenceMissing,
@@ -491,10 +496,7 @@ class Block(object):
 
         new_coinbase.public_key = triplet.signer_public_key
         self.public_key = triplet.signer_public_key
-        if index >= CHAIN.KEL_MULTI_ROTATION_FORK:
-            new_coinbase.pq_public_key = triplet.signer_public_key
-            new_coinbase.template_kel = False
-        else:
+        if index < CHAIN.KEL_MULTI_ROTATION_FORK:
             new_coinbase.prerotated_key_hash = triplet.coinbase_prerotated
             new_coinbase.twice_prerotated_key_hash = triplet.coinbase_twice_prerotated
             new_coinbase.public_key_hash = triplet.coinbase_public_key_hash
@@ -506,6 +508,10 @@ class Block(object):
                     triplet.coinbase_inception_public_key_hash
                 )
             new_coinbase.template_kel = True
+        # Post-fork coinbases are non-KEL v8 transactions (no rotations and no
+        # scalar KEL fields) per docs/quadruple_implementation_plan.md:194.
+        # Attaching a rotations[0] inception here collided with the miner's
+        # own inception/rotation txns in the same block.
         self_output.to = triplet.coinbase_prerotated
 
         new_coinbase.hash = await new_coinbase.generate_hash()
@@ -737,8 +743,8 @@ class Block(object):
         doc = await mongo.blocks.find_one(
             {
                 "$or": [
-                    {"transactions.public_key_hash": prev},
-                    {"transactions.prerotated_key_hash": prev},
+                    *mongo_field_clauses("transactions", "public_key_hash", prev),
+                    *mongo_field_clauses("transactions", "prerotated_key_hash", prev),
                 ]
             },
             sort=[("index", -1)],
@@ -747,8 +753,8 @@ class Block(object):
             return None
         for raw in doc.get("transactions") or []:
             if prev in (
-                raw.get("public_key_hash"),
-                raw.get("prerotated_key_hash"),
+                document_kel_field(raw, "public_key_hash"),
+                document_kel_field(raw, "prerotated_key_hash"),
             ):
                 return Transaction.from_dict(raw)
         return None
@@ -955,6 +961,7 @@ class Block(object):
             is_mempool_kel_root,
             is_recovers_inception,
             kel_successor_flag_allowed,
+            kel_txn_allowed_at_height,
             verify_kel_step,
         )
 
@@ -970,6 +977,58 @@ class Block(object):
 
         if not kel_candidates:
             return [], []
+
+        if block_index is not None:
+            blocked = [
+                t
+                for t in kel_candidates
+                if not kel_txn_allowed_at_height(t, block_index)
+            ]
+            if blocked:
+                blocked_sigs = set()
+                blocked_by_slot = {}
+                for t in blocked:
+                    blocked_sigs.add(t.transaction_signature)
+                    blocked_by_slot[
+                        (
+                            getattr(t, "public_key_hash", "") or "",
+                            getattr(t, "prerotated_key_hash", "") or "",
+                        )
+                    ] = t.transaction_signature
+                # Defer each blocked branch announcement's direct confirming
+                # child too (it hash-links to that announcement).  Never defer
+                # further KEL descendants: a stale pre-fork announcement can
+                # occupy the same slot as the next coinbase template, and
+                # following its prev links would strip the real coinbase.
+                for t in kel_candidates:
+                    if t.transaction_signature in blocked_sigs:
+                        continue
+                    if getattr(t, "coinbase", False) or getattr(
+                        t, "template_kel", False
+                    ):
+                        continue
+                    slot = (
+                        getattr(t, "prev_public_key_hash", "") or "",
+                        getattr(t, "public_key_hash", "") or "",
+                    )
+                    if slot in blocked_by_slot:
+                        blocked_sigs.add(t.transaction_signature)
+                for t in kel_candidates:
+                    if t.transaction_signature in blocked_sigs:
+                        config.app_log.info(
+                            "select_kel_chains_for_block: deferring pre-fork KEL "
+                            f"txn {t.transaction_signature[:24]}... "
+                            f"(block {block_index} below fork height)"
+                        )
+                        if t in txns:
+                            txns.remove(t)
+                kel_candidates = [
+                    t
+                    for t in kel_candidates
+                    if t.transaction_signature not in blocked_sigs
+                ]
+                if not kel_candidates:
+                    return [], []
 
         # Index children by prev_public_key_hash for forward walks.
         children_of = {}
@@ -1812,13 +1871,20 @@ class Block(object):
         if self.index >= CHAIN.PQ_SIGNATURE_FORK:  # pragma: no cover - live regnet
             for txn in self.transactions:
                 if txn.requires_pq_signature():
-                    expected_pq = await txn.pq_committed_public_key(
-                        batch_txns=self.transactions,
-                        block=self,
-                    )
+                    try:
+                        txn_pq_raw = bytes.fromhex(txn.public_key or "")
+                    except (TypeError, ValueError):
+                        txn_pq_raw = b""
+                    if len(txn_pq_raw) == 1952:
+                        expected_pq = txn_pq_raw
+                    else:
+                        expected_pq = await txn.pq_committed_public_key(
+                            batch_txns=self.transactions,
+                            block=self,
+                        )
                     if expected_pq is None:
                         raise Exception(
-                            "KEL transaction has no ML-DSA identity commitment"
+                            "KEL transaction has no ML-DSA public key"
                         )
                     txn_public_bytes = bytes.fromhex(txn.public_key)
                     if (
@@ -1947,12 +2013,18 @@ class Block(object):
                         parent_cursor = self.config.mongo.async_db.blocks.find(
                             {
                                 "index": {"$lt": self.index},
-                                "transactions.public_key_hash": prev_pkh,
+                                "$or": mongo_field_clauses(
+                                    "transactions", "public_key_hash", prev_pkh
+                                ),
                             },
                             {
                                 "index": 1,
                                 "transactions": {
-                                    "$elemMatch": {"public_key_hash": prev_pkh}
+                                    "$elemMatch": {
+                                        "$or": mongo_field_clauses(
+                                            "", "public_key_hash", prev_pkh
+                                        )
+                                    }
                                 },
                             },
                         )
@@ -1962,14 +2034,17 @@ class Block(object):
                                 continue
                             if parent_doc.get("transactions"):
                                 pt = parent_doc["transactions"][0]
+                                matched = document_kel_fields(
+                                    pt, prev_pkh
+                                ) or document_kel_fields(pt)
                                 parent_fields = {
-                                    "public_key_hash": pt.get("public_key_hash") or "",
-                                    "prerotated_key_hash": pt.get("prerotated_key_hash")
-                                    or "",
-                                    "twice_prerotated_key_hash": pt.get(
+                                    "public_key_hash": matched["public_key_hash"],
+                                    "prerotated_key_hash": matched[
+                                        "prerotated_key_hash"
+                                    ],
+                                    "twice_prerotated_key_hash": matched[
                                         "twice_prerotated_key_hash"
-                                    )
-                                    or "",
+                                    ],
                                     "transaction_signature": pt.get("id"),
                                 }
                                 break
@@ -2033,12 +2108,14 @@ class Block(object):
                                 if already_extended:
                                     break
                         if not already_extended:
-                            child_or = [
-                                {"transactions.prev_public_key_hash": parent_pkh},
-                            ]
+                            child_or = mongo_field_clauses(
+                                "transactions", "prev_public_key_hash", parent_pkh
+                            )
                             if parent_pre:
-                                child_or.append(
-                                    {"transactions.public_key_hash": parent_pre}
+                                child_or.extend(
+                                    mongo_field_clauses(
+                                        "transactions", "public_key_hash", parent_pre
+                                    )
                                 )
                             child_cursor = self.config.mongo.async_db.blocks.find(
                                 {
@@ -2057,8 +2134,13 @@ class Block(object):
                                         continue
                                     if self_sig and ct.get("id") == self_sig:
                                         continue
-                                    t_pkh = ct.get("public_key_hash") or ""
-                                    t_prev = ct.get("prev_public_key_hash") or ""
+                                    t_pkh = (
+                                        document_kel_field(ct, "public_key_hash") or ""
+                                    )
+                                    t_prev = (
+                                        document_kel_field(ct, "prev_public_key_hash")
+                                        or ""
+                                    )
                                     if t_prev == parent_pkh or (
                                         parent_pre and t_pkh == parent_pre
                                     ):

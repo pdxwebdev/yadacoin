@@ -269,7 +269,7 @@ class TestBranchAnnouncementPQ(unittest.TestCase):
             BranchAnnouncement(
                 prerotated_key_hash=_PRE,
                 twice_prerotated_key_hash=_TWICE,
-                pq_public_key="zz",
+                public_key="zz",
             )
         self.assertIn("hex encoded", str(ctx.exception))
 
@@ -278,6 +278,6 @@ class TestBranchAnnouncementPQ(unittest.TestCase):
             BranchAnnouncement(
                 prerotated_key_hash=_PRE,
                 twice_prerotated_key_hash=_TWICE,
-                pq_public_key="aa",
+                public_key="aa",
             )
         self.assertIn("1952-byte", str(ctx.exception))

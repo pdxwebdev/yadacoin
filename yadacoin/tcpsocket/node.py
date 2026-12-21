@@ -24,6 +24,7 @@ from yadacoin.core.block import Block
 from yadacoin.core.blockchain import Blockchain
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.config import Config
+from yadacoin.core.dualrotation import document_kel_field
 from yadacoin.core.identity import Identity
 from yadacoin.core.keyeventlog import (
     KELExceptionPredecessorNotYetInMempool,
@@ -58,6 +59,18 @@ from yadacoin.tcpsocket.base import (
     RPCSocketServer,
     SessionCipher,
 )
+
+
+def _node_doc_kel_field(doc, field: str) -> str:
+    if not isinstance(doc, dict):
+        return ""
+    value = document_kel_field(doc, field)
+    if value:
+        return value
+    txn = doc.get("txn")
+    if isinstance(txn, dict):
+        return document_kel_field(txn, field) or ""
+    return ""
 
 
 class NodeServerDisconnectTracker:
@@ -180,6 +193,10 @@ class NodeRPC(BaseRPC):
                 "public_key": k0_pub,
                 "public_key_hash": {"$exists": True, "$ne": ""},
             },
+            {
+                "public_key": k0_pub,
+                "rotations.public_key_hash": {"$exists": True, "$ne": ""},
+            },
         ]
         if main_inception_pkh:
             # Later main rotations (and BranchAnnouncement) are signed by K_n,
@@ -188,6 +205,12 @@ class NodeRPC(BaseRPC):
                 {
                     "inception_public_key_hash": main_inception_pkh,
                     "public_key_hash": {"$exists": True, "$ne": ""},
+                }
+            )
+            or_clauses.append(
+                {
+                    "inception_public_key_hash": main_inception_pkh,
+                    "rotations.public_key_hash": {"$exists": True, "$ne": ""},
                 }
             )
 
@@ -873,27 +896,15 @@ class NodeRPC(BaseRPC):
 
     @staticmethod
     def _branch_doc_pkh(d):
-        return (
-            (d or {}).get("public_key_hash")
-            or ((d or {}).get("txn") or {}).get("public_key_hash")
-            or ""
-        )
+        return _node_doc_kel_field(d, "public_key_hash")
 
     @staticmethod
     def _branch_doc_pre(d):
-        return (
-            (d or {}).get("prerotated_key_hash")
-            or ((d or {}).get("txn") or {}).get("prerotated_key_hash")
-            or ""
-        )
+        return _node_doc_kel_field(d, "prerotated_key_hash")
 
     @staticmethod
     def _branch_doc_prev(d):
-        return (
-            ((d or {}).get("txn") or {}).get("prev_public_key_hash")
-            or (d or {}).get("prev_public_key_hash")
-            or ""
-        )
+        return _node_doc_kel_field(d, "prev_public_key_hash")
 
     @staticmethod
     def _branch_doc_ctr(d):
@@ -1070,7 +1081,7 @@ class NodeRPC(BaseRPC):
         doc = await self.config.mongo.async_db.key_event_log.find_one(
             {"branch_peer": peer_branch_key},
             sort=[("counter", -1)],
-            projection={"public_key_hash": 1, "txn": 1},
+            projection={"public_key_hash": 1, "rotations": 1, "txn": 1},
         )
         if not doc:
             return ""
@@ -2765,12 +2776,12 @@ class NodeRPC(BaseRPC):
                     "branch_inception_public_key_hash": branch_inception_pkh,
                     "pq_commitment_verified": True,
                 },
-                {"pq_public_key": 1},
+                {"branch_public_key": 1},
                 sort=[("counter", 1)],
             )
         except Exception:
             return None
-        raw = str((doc or {}).get("pq_public_key") or "").strip()
+        raw = str((doc or {}).get("branch_public_key") or "").strip()
         try:
             value = bytes.fromhex(raw)
         except ValueError:
@@ -2824,7 +2835,7 @@ class NodeRPC(BaseRPC):
                 continue
             rel = getattr(txn, "relationship", None)
             if getattr(rel, "prerotated_key_hash", "") == branch_inception_pkh:
-                if getattr(rel, "pq_public_key", ""):
+                if getattr(rel, "public_key", ""):
                     return txn
         return None
 
@@ -2849,7 +2860,7 @@ class NodeRPC(BaseRPC):
         """Return (commitment, conflict) for a peer identity.
 
         A commitment may be carried by the identity announcement itself or by
-        a prior on-chain KEL transaction containing top-level pq_public_key.
+        a prior on-chain KEL transaction carrying the ML-DSA key in public_key.
         Mempool transactions are deliberately excluded: only confirmed blocks
         are used as the pre-activation root of trust.
         """
@@ -2870,7 +2881,7 @@ class NodeRPC(BaseRPC):
         identity = (identity_doc or {}).get("identity") or {}
         public_key = (identity_doc or {}).get("public_key") or ""
         candidates = set()
-        direct = _pq_bytes(identity.get("pq_public_key", ""))
+        direct = _pq_bytes(public_key)
         if direct:
             candidates.add(direct)
 
@@ -2885,7 +2896,7 @@ class NodeRPC(BaseRPC):
                     self.config.mongo.async_db.blocks.find(
                         {
                             "transactions.inception_public_key_hash": pkh,
-                            "transactions.pq_public_key": {"$ne": ""},
+                            "transactions.public_key": {"$ne": ""},
                         },
                         {"index": 1, "transactions": 1},
                     )
@@ -2896,7 +2907,7 @@ class NodeRPC(BaseRPC):
                     for txn in block_doc.get("transactions") or []:
                         if txn.get("inception_public_key_hash") != pkh:
                             continue
-                        found = _pq_bytes(txn.get("pq_public_key", ""))
+                        found = _pq_bytes(txn.get("public_key", ""))
                         if found:
                             candidates.add(found)
                         if len(candidates) > 1:
@@ -2983,7 +2994,7 @@ class NodeRPC(BaseRPC):
             rel_pkh = getattr(rel, "prerotated_key_hash", "")
             if branch_inception_pkh and rel_pkh and rel_pkh != branch_inception_pkh:
                 continue
-            if getattr(rel, "pq_public_key", ""):
+            if getattr(rel, "public_key", ""):
                 announcement = txn
                 break
 
@@ -2995,7 +3006,7 @@ class NodeRPC(BaseRPC):
 
         if announcement is not None:
             rel = getattr(announcement, "relationship", None)
-            branch_pq = _pq_bytes(getattr(rel, "pq_public_key", ""))
+            branch_pq = _pq_bytes(getattr(rel, "public_key", ""))
             if not self._verify_announcement_signature(announcement):
                 await self.remove_peer(
                     stream,
@@ -3079,7 +3090,7 @@ class NodeRPC(BaseRPC):
             if not _is_branch_ann(txn):
                 continue
             rel = getattr(txn, "relationship", None)
-            rel_pq = str(getattr(rel, "pq_public_key", "") or "").lower()
+            rel_pq = str(getattr(rel, "public_key", "") or "").lower()
             if rel_pq:
                 branch_pq_hex = rel_pq
                 branch_announcement = txn
@@ -3095,7 +3106,7 @@ class NodeRPC(BaseRPC):
                 root_doc = await self.config.mongo.async_db.key_event_log.find_one(
                     {"branch_inception_public_key_hash": branch_inception_pkh},
                     {
-                        "pq_public_key": 1,
+                        "branch_public_key": 1,
                         "pq_commitment_verified": 1,
                         "txn": 1,
                         "announcement_txn": 1,
@@ -3105,7 +3116,7 @@ class NodeRPC(BaseRPC):
             except Exception:
                 root_doc = None
             if root_doc and root_doc.get("pq_commitment_verified"):
-                branch_pq_hex = str(root_doc.get("pq_public_key") or "").lower()
+                branch_pq_hex = str(root_doc.get("branch_public_key") or "").lower()
                 branch_commitment_verified = bool(branch_pq_hex)
             elif root_doc:
                 if root_doc.get("announcement_txn"):
@@ -3114,7 +3125,7 @@ class NodeRPC(BaseRPC):
 
                         candidate = _AnnTxn.from_dict(root_doc["announcement_txn"])
                         rel = getattr(candidate, "relationship", None)
-                        rel_pq = str(getattr(rel, "pq_public_key", "") or "").lower()
+                        rel_pq = str(getattr(rel, "public_key", "") or "").lower()
                         if rel_pq:
                             branch_announcement = candidate
                             branch_pq_hex = rel_pq
@@ -3126,7 +3137,7 @@ class NodeRPC(BaseRPC):
                 )
                 if candidate is not None:
                     rel = getattr(candidate, "relationship", None)
-                    branch_pq_hex = str(getattr(rel, "pq_public_key", "") or "").lower()
+                    branch_pq_hex = str(getattr(rel, "public_key", "") or "").lower()
                     branch_announcement = candidate
 
         branch_pq = _pq_bytes(branch_pq_hex)
@@ -3516,7 +3527,7 @@ class NodeRPC(BaseRPC):
                             "public_key_hash": txn.public_key_hash,
                             "prerotated_key_hash": txn.prerotated_key_hash,
                             "txn": txn.to_dict(),
-                            "pq_public_key": getattr(
+                            "branch_public_key": getattr(
                                 stream, "_pq_expected_branch_key", ""
                             ),
                             "pq_commitment_verified": bool(
@@ -3541,7 +3552,7 @@ class NodeRPC(BaseRPC):
                         "public_key_hash": txn.public_key_hash,
                         "prerotated_key_hash": txn.prerotated_key_hash,
                         "txn": txn.to_dict(),
-                        "pq_public_key": getattr(stream, "_pq_expected_branch_key", ""),
+                        "branch_public_key": getattr(stream, "_pq_expected_branch_key", ""),
                         "pq_commitment_verified": bool(
                             getattr(stream, "_pq_expected_branch_key", "")
                         ),
@@ -3654,12 +3665,25 @@ class NodeRPC(BaseRPC):
         if not _has_kel and _peer_k0:
             _has_kel = bool(
                 await self.config.mongo.async_db.miner_transactions.find_one(
-                    {"public_key": _peer_k0, "prev_public_key_hash": ""}
+                    {
+                        "public_key": _peer_k0,
+                        "$or": [
+                            {"rotations.0.prev_public_key_hash": ""},
+                            {"prev_public_key_hash": ""},
+                        ],
+                    }
                 )
                 or await self.config.mongo.async_db.blocks.find_one(
                     {
-                        "transactions.public_key": _peer_k0,
-                        "transactions.prev_public_key_hash": "",
+                        "transactions": {
+                            "$elemMatch": {
+                                "public_key": _peer_k0,
+                                "$or": [
+                                    {"rotations.0.prev_public_key_hash": ""},
+                                    {"prev_public_key_hash": ""},
+                                ],
+                            }
+                        }
                     }
                 )
             )
@@ -4013,7 +4037,7 @@ class NodeRPC(BaseRPC):
             "client_kel_tip_pkh": _client_kel_tip_pkh,
             "auth_challenge": _auth_challenge,
             "server_auth_scheme": _server_auth_scheme,
-            "server_pq_public_key": (
+            "server_public_key": (
                 _server_pq_pair[1].hex() if _server_pq_pair else ""
             ),
             # What we now have of client's off-chain branch (tip hint)
@@ -4189,7 +4213,7 @@ class NodeRPC(BaseRPC):
         else:
             _expected_pq = None
         if _pq_only and _expected_pq is None:
-            _fallback = params.get("server_pq_public_key") or ""
+            _fallback = params.get("server_public_key") or ""
             try:
                 _raw = bytes.fromhex(_fallback)
             except (TypeError, ValueError):
@@ -4342,7 +4366,7 @@ class NodeRPC(BaseRPC):
             "branch_sync_needed": _hs["branch_sync_needed"],
             "my_tip_pkh": _client_sign_pkh,
             "client_auth_scheme": (self.PQ_AUTH_SCHEME if _client_pq_only else ""),
-            "client_pq_public_key": (
+            "client_public_key": (
                 _client_pq_pair[1].hex() if _client_pq_pair else ""
             ),
         }
@@ -4448,7 +4472,7 @@ class NodeRPC(BaseRPC):
         else:
             _expected_pq = None
         if _pq_only and _expected_pq is None:
-            _fallback = params.get("client_pq_public_key") or ""
+            _fallback = params.get("client_public_key") or ""
             try:
                 _raw = bytes.fromhex(_fallback)
             except (TypeError, ValueError):

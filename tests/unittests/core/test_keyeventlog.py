@@ -7414,6 +7414,37 @@ class TestOnchainHashlinkTipCandidateCoverage(AsyncTestCase):
             ok = await KeyEventLog._is_onchain_hashlink_tip_candidate(t)
         self.assertTrue(ok)
 
+    async def test_candidate_parent_rotations_missing_prev(self):
+        from yadacoin.core.keyeventlog import KeyEventLog
+
+        t = MagicMock()
+        t.public_key_hash = "1Tip"
+        t.prerotated_key_hash = "1Next"
+        t.twice_prerotated_key_hash = "1Twice"
+        t.prev_public_key_hash = "1Prev"
+        t.transaction_signature = "tip_sig"
+
+        parent_doc = {
+            "transactions": {
+                "rotations": [
+                    {
+                        "prev_public_key_hash": "1BeforePrev",
+                        "public_key_hash": "1Other",
+                        "prerotated_key_hash": "1Tip",
+                        "twice_prerotated_key_hash": "1Next",
+                    }
+                ]
+            }
+        }
+        with patch("yadacoin.core.keyeventlog.Config") as mock_cfg_cls:
+            cfg = MagicMock()
+            mock_cfg_cls.return_value = cfg
+            cursor = MagicMock()
+            cursor.to_list = AsyncMock(side_effect=[[], [parent_doc]])
+            cfg.mongo.async_db.blocks.aggregate.return_value = cursor
+            ok = await KeyEventLog._is_onchain_hashlink_tip_candidate(t)
+        self.assertFalse(ok)
+
     async def test_candidate_parent_pre_mismatch(self):
         from yadacoin.core.keyeventlog import KeyEventLog
 
@@ -8334,7 +8365,6 @@ class TestFusedParentResolution(AsyncTestCase):
             "id": "fused-parent",
             "version": 8,
             "public_key": pk0,
-            "pq_public_key": pk0,
             "public_key_hash": "yada1p0",
             "prerotated_key_hash": "yada1p1",
             "twice_prerotated_key_hash": "yada1p2",
@@ -8362,7 +8392,6 @@ class TestFusedParentResolution(AsyncTestCase):
             **parent_doc,
             "id": "child",
             "public_key": pk1,
-            "pq_public_key": pk1,
             "public_key_hash": "yada1p2",
             "prerotated_key_hash": "yada1p3",
             "twice_prerotated_key_hash": "yada1p4",
@@ -8399,7 +8428,6 @@ class TestFusedParentResolution(AsyncTestCase):
             "id": "fused-parent",
             "version": 8,
             "public_key": pk0,
-            "pq_public_key": pk0,
             "public_key_hash": "yada1p0",
             "prerotated_key_hash": "yada1p1",
             "twice_prerotated_key_hash": "yada1p2",

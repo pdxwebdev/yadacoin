@@ -265,29 +265,26 @@ class Mongo(object):
             ],
             name="__txn_rel_smart_contract_expiry_txn_time",
         )
-        __txn_prerotated_key_hash = IndexModel(
-            [
-                ("transactions.prerotated_key_hash", ASCENDING),
-            ],
-            name="__txn_prerotated_key_hash",
-        )
-        __txn_twice_prerotated_key_hash = IndexModel(
-            [
-                ("transactions.twice_prerotated_key_hash", ASCENDING),
-            ],
-            name="__txn_twice_prerotated_key_hash",
-        )
-        __txn_public_key_hash = IndexModel(
-            [
-                ("transactions.public_key_hash", ASCENDING),
-            ],
-            name="__txn_public_key_hash",
-        )
-        __txn_prev_public_key_hash = IndexModel(
-            [
-                ("transactions.prev_public_key_hash", ASCENDING),
-            ],
-            name="__txn_prev_public_key_hash",
+        __txn_kel_wildcard_v2 = IndexModel(
+            [("$**", ASCENDING)],
+            name="__txn_kel_wildcard_v2",
+            wildcardProjection={
+                f"transactions.{field}": 1
+                for field in (
+                    "public_key_hash",
+                    "prerotated_key_hash",
+                    "twice_prerotated_key_hash",
+                    "prev_public_key_hash",
+                    "confirming_public_key_hash",
+                    "confirming_prerotated_key_hash",
+                    "confirming_twice_prerotated_key_hash",
+                    "confirming_prev_public_key_hash",
+                    "rotations.public_key_hash",
+                    "rotations.prerotated_key_hash",
+                    "rotations.twice_prerotated_key_hash",
+                    "rotations.prev_public_key_hash",
+                )
+            },
         )
         __txn_inception_public_key_hash = IndexModel(
             [
@@ -307,19 +304,6 @@ class Mongo(object):
                 ("transactions.counter", DESCENDING),
             ],
             name="__txn_inception_public_key_hash_counter",
-            sparse=True,
-        )
-        __txn_pq_public_key = IndexModel(
-            [("transactions.pq_public_key", ASCENDING)],
-            name="__txn_pq_public_key",
-            sparse=True,
-        )
-        __txn_inception_pq_public_key = IndexModel(
-            [
-                ("transactions.inception_public_key_hash", ASCENDING),
-                ("transactions.pq_public_key", ASCENDING),
-            ],
-            name="__txn_inception_pq_public_key",
             sparse=True,
         )
         __txn_rel_agent = IndexModel(
@@ -403,6 +387,37 @@ class Mongo(object):
             name="__txn_public_key_outputs_to",
         )
 
+        # Free the four legacy root KEL index slots and migrate them to one
+        # wildcard index that covers both legacy root fields and canonical
+        # v8 rotations[] elements (MongoDB caps each collection at 64 indexes).
+        for collection, names in (
+            (
+                self.db.blocks,
+                (
+                    "__txn_public_key_hash",
+                    "__txn_prerotated_key_hash",
+                    "__txn_twice_prerotated_key_hash",
+                    "__txn_prev_public_key_hash",
+                    "__txn_kel_wildcard",
+                ),
+            ),
+            (
+                self.db.miner_transactions,
+                (
+                    "__public_key_hash",
+                    "__prerotated_key_hash",
+                    "__twice_prerotated_key_hash",
+                    "__prev_public_key_hash",
+                    "__kel_wildcard",
+                ),
+            ),
+        ):
+            for index_name in names:
+                try:
+                    collection.drop_index(index_name)
+                except Exception:
+                    pass
+
         self.db.blocks.create_indexes(
             [
                 __hash,
@@ -439,14 +454,9 @@ class Mongo(object):
                 __txn_outputs_to_index,
                 __txn_inputs_0,
                 __txn_rel_smart_contract_expiry_txn_time,
-                __txn_prerotated_key_hash,
-                __txn_twice_prerotated_key_hash,
-                __txn_public_key_hash,
-                __txn_prev_public_key_hash,
+                __txn_kel_wildcard_v2,
                 __txn_inception_public_key_hash,
                 __txn_inception_public_key_hash_counter,
-                __txn_pq_public_key,
-                __txn_inception_pq_public_key,
                 __txn_outputs_inception,
                 __txn_rel_agent,
                 _txn_rel_identity_username,
@@ -574,32 +584,30 @@ class Mongo(object):
         __rel_smart_contract = IndexModel(
             [("relationship.smart_contract", ASCENDING)], name="__rel_smart_contract"
         )
-        __public_key_hash = IndexModel(
-            [("public_key_hash", ASCENDING)], name="__public_key_hash"
-        )
-        __prerotated_key_hash = IndexModel(
-            [("prerotated_key_hash", ASCENDING)], name="__prerotated_key_hash"
-        )
-        __twice_prerotated_key_hash = IndexModel(
-            [("twice_prerotated_key_hash", ASCENDING)],
-            name="__twice_prerotated_key_hash",
-        )
-        __prev_public_key_hash = IndexModel(
-            [("prev_public_key_hash", ASCENDING)], name="__prev_public_key_hash"
+        __kel_wildcard_v2 = IndexModel(
+            [("$**", ASCENDING)],
+            name="__kel_wildcard_v2",
+            wildcardProjection={
+                field: 1
+                for field in (
+                    "public_key_hash",
+                    "prerotated_key_hash",
+                    "twice_prerotated_key_hash",
+                    "prev_public_key_hash",
+                    "confirming_public_key_hash",
+                    "confirming_prerotated_key_hash",
+                    "confirming_twice_prerotated_key_hash",
+                    "confirming_prev_public_key_hash",
+                    "rotations.public_key_hash",
+                    "rotations.prerotated_key_hash",
+                    "rotations.twice_prerotated_key_hash",
+                    "rotations.prev_public_key_hash",
+                )
+            },
         )
         __inception_public_key_hash = IndexModel(
             [("inception_public_key_hash", ASCENDING)],
             name="__inception_public_key_hash",
-            sparse=True,
-        )
-        __pq_public_key = IndexModel(
-            [("pq_public_key", ASCENDING)],
-            name="__pq_public_key",
-            sparse=True,
-        )
-        __inception_pq_public_key = IndexModel(
-            [("inception_public_key_hash", ASCENDING), ("pq_public_key", ASCENDING)],
-            name="__inception_pq_public_key",
             sparse=True,
         )
         __rel_file_id = IndexModel(
@@ -649,13 +657,8 @@ class Mongo(object):
                 __inputs_id,
                 __fee_time,
                 __rel_smart_contract,
-                __public_key_hash,
-                __prerotated_key_hash,
-                __twice_prerotated_key_hash,
-                __prev_public_key_hash,
+                __kel_wildcard_v2,
                 __inception_public_key_hash,
-                __pq_public_key,
-                __inception_pq_public_key,
                 __rel_file_id,
                 __rel_file_thumbnail_id,
                 __rel_content_takedown_id,
@@ -1554,15 +1557,45 @@ class Mongo(object):
             "index": {"$gte": start_index},
             "transactions": {
                 "$elemMatch": {
-                    "public_key_hash": {"$exists": True, "$nin": [None, ""]},
-                    "prerotated_key_hash": {"$exists": True, "$nin": [None, ""]},
-                    "$or": [
-                        {"inception_public_key_hash": {"$exists": False}},
-                        {"inception_public_key_hash": None},
-                        {"inception_public_key_hash": ""},
-                        {"counter": {"$exists": False}},
-                        {"counter": None},
-                    ],
+                    "$and": [
+                        {
+                            "$or": [
+                                {
+                                    "public_key_hash": {
+                                        "$exists": True,
+                                        "$nin": [None, ""],
+                                    },
+                                    "prerotated_key_hash": {
+                                        "$exists": True,
+                                        "$nin": [None, ""],
+                                    },
+                                },
+                                {
+                                    "rotations": {
+                                        "$elemMatch": {
+                                            "public_key_hash": {
+                                                "$exists": True,
+                                                "$nin": [None, ""],
+                                            },
+                                            "prerotated_key_hash": {
+                                                "$exists": True,
+                                                "$nin": [None, ""],
+                                            },
+                                        }
+                                    }
+                                },
+                            ]
+                        },
+                        {
+                            "$or": [
+                                {"inception_public_key_hash": {"$exists": False}},
+                                {"inception_public_key_hash": None},
+                                {"inception_public_key_hash": ""},
+                                {"counter": {"$exists": False}},
+                                {"counter": None},
+                            ]
+                        },
+                    ]
                 }
             },
         }
@@ -1607,14 +1640,25 @@ class Mongo(object):
                     setattr(self, k, v)
 
         entries = []
+        from yadacoin.core.dualrotation import document_kel_field
+
         cursor = self.db.blocks.find(
             {
                 "index": {"$gte": start_index},
-                "transactions.public_key_hash": {"$exists": True, "$nin": [None, ""]},
-                "transactions.prerotated_key_hash": {
-                    "$exists": True,
-                    "$nin": [None, ""],
-                },
+                "$or": [
+                    {
+                        "transactions.rotations.public_key_hash": {
+                            "$exists": True,
+                            "$nin": [None, ""],
+                        }
+                    },
+                    {
+                        "transactions.public_key_hash": {
+                            "$exists": True,
+                            "$nin": [None, ""],
+                        }
+                    },
+                ],
             },
             {
                 "index": 1,
@@ -1623,6 +1667,7 @@ class Mongo(object):
                 "transactions.prev_public_key_hash": 1,
                 "transactions.prerotated_key_hash": 1,
                 "transactions.twice_prerotated_key_hash": 1,
+                "transactions.rotations": 1,
                 "transactions.inception_public_key_hash": 1,
                 "transactions.counter": 1,
             },
@@ -1631,8 +1676,8 @@ class Mongo(object):
         for block in cursor:
             bindex = block.get("index")
             for txn in block.get("transactions") or []:
-                pkh = txn.get("public_key_hash") or ""
-                pre = txn.get("prerotated_key_hash") or ""
+                pkh = document_kel_field(txn, "public_key_hash") or ""
+                pre = document_kel_field(txn, "prerotated_key_hash") or ""
                 if not pkh or not pre:
                     continue
                 entries.append(
@@ -1640,9 +1685,14 @@ class Mongo(object):
                         block_index=bindex,
                         id=txn.get("id"),
                         public_key_hash=pkh,
-                        prev_public_key_hash=txn.get("prev_public_key_hash") or "",
+                        prev_public_key_hash=document_kel_field(
+                            txn, "prev_public_key_hash"
+                        )
+                        or "",
                         prerotated_key_hash=pre,
-                        twice_prerotated_key_hash=txn.get("twice_prerotated_key_hash")
+                        twice_prerotated_key_hash=document_kel_field(
+                            txn, "twice_prerotated_key_hash"
+                        )
                         or "",
                         inception_public_key_hash=txn.get("inception_public_key_hash")
                         or None,
@@ -1718,19 +1768,26 @@ class Mongo(object):
             """Load tagged parent outside the scanned set, if present."""
             if not prev_pkh:  # pragma: no cover - caller only passes truthy prev
                 return None
-            doc = self.db.blocks.find_one(
+            parent_clauses = [
                 {
-                    "transactions": {
-                        "$elemMatch": {
-                            "public_key_hash": prev_pkh,
-                            "inception_public_key_hash": {
-                                "$exists": True,
-                                "$nin": [None, ""],
-                            },
-                            "counter": {"$exists": True, "$ne": None},
-                        }
-                    }
+                    "public_key_hash": prev_pkh,
+                    "inception_public_key_hash": {
+                        "$exists": True,
+                        "$nin": [None, ""],
+                    },
+                    "counter": {"$exists": True, "$ne": None},
                 },
+                {
+                    "rotations.public_key_hash": prev_pkh,
+                    "inception_public_key_hash": {
+                        "$exists": True,
+                        "$nin": [None, ""],
+                    },
+                    "counter": {"$exists": True, "$ne": None},
+                },
+            ]
+            doc = self.db.blocks.find_one(
+                {"transactions": {"$elemMatch": {"$or": parent_clauses}}},
                 {"transactions.$": 1},
             )
             if not doc:
@@ -1740,7 +1797,7 @@ class Mongo(object):
                 return None
             t = txns[0]
             return _KelEntry(
-                public_key_hash=t.get("public_key_hash") or prev_pkh,
+                public_key_hash=document_kel_field(t, "public_key_hash") or prev_pkh,
                 inception_public_key_hash=t.get("inception_public_key_hash"),
                 counter=t.get("counter"),
             )

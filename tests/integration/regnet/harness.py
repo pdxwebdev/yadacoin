@@ -101,6 +101,8 @@ class NodeConfig:
         k0 = derive_secure_path(root.PrivateKey(), root.ChainCode(), self.second_factor)
         k0_addr = _addr(k0["private_key"])
         k0_pub = PrivateKey(k0["private_key"]).public_key.format(compressed=True).hex()
+        from yadacoin.core.dualrotation import document_kel_field
+
         entries = []
         pipeline = [
             {"$match": {"transactions.inception_public_key_hash": k0_addr}},
@@ -108,7 +110,12 @@ class NodeConfig:
             {"$match": {"transactions.inception_public_key_hash": k0_addr}},
             {
                 "$project": {
-                    "public_key_hash": "$transactions.public_key_hash",
+                    "public_key_hash": {
+                        "$ifNull": [
+                            "$transactions.rotations.0.public_key_hash",
+                            "$transactions.public_key_hash",
+                        ]
+                    },
                     "counter": "$transactions.counter",
                 }
             },
@@ -121,16 +128,18 @@ class NodeConfig:
                         "counter": int(d.get("counter") or 0),
                     }
                 )
-        entries.extend(
-            {
-                "public_key_hash": d["public_key_hash"],
-                "counter": int(d.get("counter") or 0),
-            }
-            for d in db.miner_transactions.find(
-                {"inception_public_key_hash": k0_addr},
-                {"public_key_hash": 1, "counter": 1, "_id": 0},
-            )
-        )
+        for d in db.miner_transactions.find(
+            {"inception_public_key_hash": k0_addr},
+            {"public_key_hash": 1, "rotations": 1, "counter": 1, "_id": 0},
+        ):
+            pkh = document_kel_field(d, "public_key_hash")
+            if pkh:
+                entries.append(
+                    {
+                        "public_key_hash": pkh,
+                        "counter": int(d.get("counter") or 0),
+                    }
+                )
         entries.extend(
             {
                 "public_key_hash": d["public_key_hash"],
@@ -254,7 +263,15 @@ class RegnetCluster:
             {
                 "$match": {
                     "transactions.inception_public_key_hash": k0_addr,
-                    "transactions.public_key_hash": {"$exists": True, "$ne": ""},
+                    "$or": [
+                        {
+                            "transactions.rotations.public_key_hash": {
+                                "$exists": True,
+                                "$ne": "",
+                            }
+                        },
+                        {"transactions.public_key_hash": {"$exists": True, "$ne": ""}},
+                    ],
                 }
             },
             {"$sort": {"transactions.counter": -1}},
@@ -264,7 +281,10 @@ class RegnetCluster:
         txn = next(snapshot.aggregate(pipeline), None)
         if not txn:
             return
+        from yadacoin.core.dualrotation import document_kel_fields
+
         entry = dict(txn)
+        entry.update(document_kel_fields(txn))
         entry.update(
             {
                 "anchor_public_key": k0_pub,

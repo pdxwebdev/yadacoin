@@ -117,15 +117,16 @@ def test_register_and_sign_with_node_key(node_keypair):
         sig = pqcrypto.sign_with_node_key(msg, secp_priv)
         assert sig is not None and pqcrypto.is_hybrid_signature(sig)
         assert pqcrypto.verify_hybrid(sig, msg, secp_pub, expected_pq_public=pq_pub)
-        assert pqcrypto.node_pq_public_key() == pq_pub
-        assert pqcrypto.node_pq_public_key_hex() == pq_pub.hex()
+        assert pqcrypto.node_ml_dsa_public_key() == pq_pub
+        assert pqcrypto.node_ml_dsa_public_key_hex() == pq_pub.hex()
     finally:
         pqcrypto.unregister_node_pq_key()
     assert pqcrypto.sign_with_node_key(msg, secp_priv) is None
-    assert pqcrypto.node_pq_public_key() is None
+    assert pqcrypto.node_ml_dsa_public_key() is None
 
 
-def test_identity_and_branch_announcements_commit_pq_key():
+def test_identity_and_branch_announcements_use_public_key():
+    import pytest
     from yadacoin.core.branchannouncement import BranchAnnouncement
     from yadacoin.core.identityannouncement import IdentityAnnouncement
 
@@ -133,27 +134,25 @@ def test_identity_and_branch_announcements_commit_pq_key():
     pq_hex = pq_pub.hex()
     identity = IdentityAnnouncement(
         username="example.com",
-        username_signature="c2ln",  # signature binding is checked separately
-        pq_public_key=pq_hex,
+        username_signature="c2ln",
     )
-    assert IdentityAnnouncement.from_dict(identity.to_dict()).pq_public_key == pq_hex
-    assert pq_hex in identity.to_string()
+    assert pq_hex not in identity.to_string()
 
     branch = BranchAnnouncement(
         prerotated_key_hash="addr1",
         twice_prerotated_key_hash="addr2",
         type="peer",
         identity_announcement="txid",
-        pq_public_key=pq_hex,
+        public_key=pq_hex,
     )
-    assert BranchAnnouncement.from_dict(branch.to_dict()).pq_public_key == pq_hex
+    assert BranchAnnouncement.from_dict(branch.to_dict()).public_key == pq_hex
     assert pq_hex in branch.to_string()
 
-    with __import__("pytest").raises(ValueError):
-        IdentityAnnouncement(
-            username="example.com",
-            username_signature="c2ln",
-            pq_public_key="00" * 10,
+    with pytest.raises(ValueError):
+        BranchAnnouncement(
+            prerotated_key_hash="addr1",
+            twice_prerotated_key_hash="addr2",
+            public_key="00" * 10,
         )
 
 
@@ -164,88 +163,6 @@ def test_branch_pq_keys_are_distinct_and_deterministic():
     b = pqcrypto.branch_pq_keypair_from_seed(master, "branch-b")
     assert a1[1] == a2[1]
     assert a1[1] != b[1]
-
-
-def test_self_committed_kel_key_is_used():
-    from coincurve import PrivateKey
-
-    from yadacoin.core.transaction import Transaction
-
-    priv = "03" * 32
-    pub = PrivateKey.from_hex(priv).public_key.format(compressed=True).hex()
-    _, pq_pub = pqcrypto.pq_keypair_from_seed(b"1" * 32)
-    tx = Transaction(
-        public_key=pub,
-        inputs=[],
-        outputs=[],
-        prev_public_key_hash="parent",
-        prerotated_key_hash="next",
-        twice_prerotated_key_hash="next2",
-        public_key_hash="self",
-        inception_public_key_hash="inception",
-        pq_public_key=pq_pub.hex(),
-    )
-    import asyncio
-
-    assert asyncio.run(tx.pq_committed_public_key()) == pq_pub
-
-
-def test_conflicting_kel_commitments_are_rejected():
-    from coincurve import PrivateKey
-
-    from yadacoin.core.transaction import (
-        InvalidTransactionSignatureException,
-        Transaction,
-    )
-
-    priv = "04" * 32
-    pub = PrivateKey.from_hex(priv).public_key.format(compressed=True).hex()
-    _, pq1 = pqcrypto.pq_keypair_from_seed(b"a" * 32)
-    _, pq2 = pqcrypto.pq_keypair_from_seed(b"b" * 32)
-    first = Transaction(
-        public_key=pub,
-        inputs=[],
-        outputs=[],
-        prev_public_key_hash="prev",
-        prerotated_key_hash="n1",
-        twice_prerotated_key_hash="n1b",
-        public_key_hash="self1",
-        inception_public_key_hash="same",
-        pq_public_key=pq1.hex(),
-    )
-    second = Transaction(
-        public_key=pub,
-        inputs=[],
-        outputs=[],
-        prev_public_key_hash="prev",
-        prerotated_key_hash="n2",
-        twice_prerotated_key_hash="n2b",
-        public_key_hash="self2",
-        inception_public_key_hash="same",
-        pq_public_key=pq2.hex(),
-    )
-    import asyncio
-
-    with pytest.raises(InvalidTransactionSignatureException):
-        asyncio.run(first.pq_committed_public_key(batch_txns=[first, second]))
-
-
-def test_pq_commitment_changes_v7_hash():
-    from coincurve import PrivateKey
-
-    from yadacoin.core.transaction import Transaction
-
-    priv = "05" * 32
-    pub = PrivateKey.from_hex(priv).public_key.format(compressed=True).hex()
-    _, pq_pub = pqcrypto.pq_keypair_from_seed(b"hash-test" + b"\x00" * 23)
-    common = dict(public_key=pub, inputs=[], outputs=[], version=7)
-    legacy = Transaction(**common)
-    committed = Transaction(**common, pq_public_key=pq_pub.hex())
-    import asyncio
-
-    legacy_hash = asyncio.run(legacy.generate_hash())
-    committed_hash = asyncio.run(committed.generate_hash())
-    assert legacy_hash != committed_hash
 
 
 def test_pq_signature_requirement_is_v8_only():
@@ -316,7 +233,6 @@ def test_hybrid_signature_rejected_on_v8():
     pq_priv, pq_pub = pqcrypto.pq_keypair_from_material("v8 reject", "sf")
     txn = Transaction(
         public_key=pub,
-        pq_public_key=pq_pub.hex(),
         inputs=[],
         outputs=[],
         version=CHAIN.MULTI_ROTATION_TXN_VERSION,
@@ -368,13 +284,13 @@ def test_raw_mldsa_sign_verify():
 def test_node_key_lifecycle_and_seed_variants():
     pqcrypto.unregister_node_pq_key()
     assert pqcrypto.node_pq_keypair() is None
-    assert pqcrypto.node_pq_public_key() is None
-    assert pqcrypto.node_pq_public_key_hex() == ""
+    assert pqcrypto.node_ml_dsa_public_key() is None
+    assert pqcrypto.node_ml_dsa_public_key_hex() == ""
     private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([7]) * 32)
     pqcrypto.register_node_pq_key(private_key, public_key)
     assert pqcrypto.node_pq_keypair() == (private_key, public_key)
-    assert pqcrypto.node_pq_public_key() == public_key
-    assert pqcrypto.node_pq_public_key_hex() == public_key.hex()
+    assert pqcrypto.node_ml_dsa_public_key() == public_key
+    assert pqcrypto.node_ml_dsa_public_key_hex() == public_key.hex()
     pqcrypto.unregister_node_pq_key()
 
     assert pqcrypto.pq_seed_from_material_bytes(b"seed", b"sf") == (
@@ -387,13 +303,13 @@ def test_node_key_lifecycle_and_seed_variants():
 
 
 def test_normalize_and_seed_length_errors():
-    assert pqcrypto.normalize_pq_public_key(None) is None
-    assert pqcrypto.normalize_pq_public_key("") is None
-    assert pqcrypto.normalize_pq_public_key("zz") is None
-    assert pqcrypto.normalize_pq_public_key(b"aa") is None
+    assert pqcrypto.normalize_ml_dsa_public_key(None) is None
+    assert pqcrypto.normalize_ml_dsa_public_key("") is None
+    assert pqcrypto.normalize_ml_dsa_public_key("zz") is None
+    assert pqcrypto.normalize_ml_dsa_public_key(b"aa") is None
     _, public_key = pqcrypto.pq_keypair_from_seed(bytes([8]) * 32)
-    assert pqcrypto.normalize_pq_public_key(public_key) == public_key
-    assert pqcrypto.normalize_pq_public_key(public_key.hex()) == public_key
+    assert pqcrypto.normalize_ml_dsa_public_key(public_key) == public_key
+    assert pqcrypto.normalize_ml_dsa_public_key(public_key.hex()) == public_key
     with pytest.raises(ValueError, match="exactly 32 bytes"):
         pqcrypto.pq_keypair_from_seed(b"short")
 

@@ -1,8 +1,20 @@
 # KEL multi-rotation transactions (transaction version 8)
 
-Status: **scaffolding landed, consensus wiring intentionally not enabled.**
-Branch: `feat/kel-dual-rotation`. This document is the implementation brief for
-the remaining work.
+Status: **implemented; v8 wire/JSON schema is rotation-only.** Branch:
+
+> **Current v8 schema update (2026-12-20):** v8 transactions are flat rather
+> than rotation-array-based. The root carries the primary signer `public_key`
+> and KEL hashes (`prev_public_key_hash`, `public_key_hash`,
+> `prerotated_key_hash`, `twice_prerotated_key_hash`). The optional confirming
+> half uses `confirming_*` fields (including `confirming_public_key` and
+> `confirming_signature`), which are serialized as empty strings for
+> single-step events. `pq_public_key` and the `|pq:<key>|` hash suffix were
+> removed; PQ keys are carried in `public_key` (or branch relationship
+> `public_key`) and ML-DSA verification is selected when the key is 1952 bytes.
+> Sections below describe the earlier rotation-array design.
+
+`feat/quadruple-implementation`. This document retains the design rationale and
+is updated for the canonical rotation-only schema.
 
 ## 1. Problem
 
@@ -37,26 +49,39 @@ elements. After activation the two-transaction format is rejected.
 
 ### 2.1 Shape
 
-New transaction-level array `rotations`, one element per key event step:
+Version 8 keeps the KEL hash fields **only inside `rotations[]` elements**; the
+transaction root is the signing envelope (v7 keeps its original top-level KEL
+scalars unchanged):
 
 ```json
 {
   "version": 8,
   "public_key": "<Kn+1 pub>",
-  "transaction_signature": "<sig by Kn+1 over hash>",
-  "prev_public_key_hash": "<tip pkh>",
-  "public_key_hash": "<addr Kn+1>",
-  "prerotated_key_hash": "<addr Kn+2>",
-  "twice_prerotated_key_hash": "<addr Kn+3>",
+  "pq_public_key": "<Kn+1 pub>",
+  "id": "<sig by Kn+1 over hash>",
+  "fee": 0,
+  "masternode_fee": 0,
   "inputs": [...],
   "outputs": [ {"to": "<Kn+2>", "value": <change>}, {"to": "<recipient>", "value": <v>} ],
+  "counter": 2,
+  "inception_public_key_hash": "<root>",
   "rotations": [
-    { "public_key_hash": "Kn+1", "prerotated_key_hash": "Kn+2", "twice_prerotated_key_hash": "Kn+3" },
-    { "public_key_hash": "Kn+2", "prerotated_key_hash": "Kn+3", "twice_prerotated_key_hash": "Kn+4",
+    { "prev_public_key_hash": "<tip pkh>",
+      "public_key_hash": "<Kn+1>", "prerotated_key_hash": "<Kn+2>", "twice_prerotated_key_hash": "<Kn+3>" },
+    { "prev_public_key_hash": "<Kn+1>",
+      "public_key_hash": "<Kn+2>", "prerotated_key_hash": "<Kn+3>", "twice_prerotated_key_hash": "<Kn+4>",
       "public_key": "<Kn+2 pub>", "signature": "<sig by Kn+2 over hash>" }
   ]
 }
 ```
+
+A single-element `rotations` array is canonical for standalone one-step v8 KEL
+events (hardware-wallet PQ inception, off-chain password branch step). Empty
+`rotations` is only valid for non-KEL v8 transactions (coinbase, plain PQ
+spend). `Transaction.from_dict()` accepts the transitional legacy root-field
+form, fills missing per-element `prev_public_key_hash` links, derives the
+internal scalar mirrors from `rotations[0]`, and rejects a root/rotation
+mismatch. `Transaction.to_dict()` always emits canonical rotation-only v8.
 
 > Naming trap: `Transaction.transaction_signature` is serialized as `"id"` by
 > `to_dict` (`transaction.py:2905`, flagged in-place as error-prone). The element
@@ -66,25 +91,27 @@ New transaction-level array `rotations`, one element per key event step:
 Invariant rules (implemented in `yadacoin/core/dualrotation.py`, enforced in
 `Transaction._verify_multi_rotation`, `yadacoin/core/transaction.py:2043`):
 
-1. `version == CHAIN.MULTI_ROTATION_TXN_VERSION` (8) ⟺ `rotations` present.
-2. `2 ≤ len(rotations) ≤ CHAIN.MAX_ROTATIONS_PER_TXN` (currently 4).
-3. Element 0 **mirrors** the transaction-level scalars
-   `public_key_hash` / `prerotated_key_hash` / `twice_prerotated_key_hash`.
-   This keeps every existing KEL index, query and cache doc working unchanged
-   for the first slot.
-4. `prev_public_key_hash` stays transaction-level (the link from the tip);
-   element *i* > 0 links from element *i−1*.
-5. Hash links between consecutive elements:
-   `e[i].prerotated_key_hash == e[i+1].public_key_hash` and
-   `e[i].twice_prerotated_key_hash == e[i+1].prerotated_key_hash`.
-6. No repeated `public_key_hash`; no element may commit its own hash twice
+1. `version == CHAIN.MULTI_ROTATION_TXN_VERSION` (8) KEL transactions carry a
+   non-empty `rotations` array; non-KEL v8 transactions carry none.
+2. `1 ≤ len(rotations) ≤ CHAIN.MAX_ROTATIONS_PER_TXN` (currently 2). Two
+   elements represent a fused unconfirmed+confirming advance; one element is a
+   standalone one-step event.
+3. Every element carries `prev_public_key_hash`; element 0 links to the KEL tip
+   (empty for inception), and element *i* > 0's `prev_public_key_hash` equals
+   element *i−1*'s `public_key_hash`. Internal root mirrors are derived from
+   element 0 so legacy KEL walkers keep working.
+4. Hash links between consecutive elements:
+   `e[i].prerotated_key_hash == e[i+1].public_key_hash`,
+   `e[i].twice_prerotated_key_hash == e[i+1].prerotated_key_hash`, and
+   `e[i].public_key_hash == e[i+1].prev_public_key_hash`.
+5. No repeated `public_key_hash`; no element may commit its own hash twice
    (`pre == pkh`), mirroring `reject_malformed_kel_mempool_entry`
    (`transaction.py:2137`).
-7. Element 0 must **not** carry `public_key`/`signature` — it is the transaction
+6. Element 0 must **not** carry `public_key`/`signature` — it is the transaction
    signer.
-8. Elements ≥ 1 must carry **both** `public_key` and `signature`, and
+7. Elements ≥ 1 must carry **both** `public_key` and `signature`, and
    `public_key_hash == P2PKH(public_key)`.
-9. Element signatures sign the **transaction hash**, exactly like
+8. Element signatures sign the **transaction hash**, exactly like
    `transaction_signature`; they are *not* part of the hash preimage (that would
    be circular). `KELRotationElement.to_string(include_signature=False)`.
 
@@ -110,10 +137,13 @@ single-output rule on synthesized halves.
 ### 2.4 Hash preimage
 
 `Transaction.generate_hash` (`transaction.py:1229`) v8 branch = the v7 preimage
-**plus** `rotations_to_string(self.rotations)` appended after
-`prev_public_key_hash`. Scalars stay in the preimage (they are mirrored, so no
-information is lost if a peer ignores them) and `str(self.version)` is already
-in the preimage, which means:
+using the scalar mirrors derived from `rotations[0]`, **plus**
+`rotations_to_string(self.rotations)` appended after `prev_public_key_hash` for
+multi-element rotations. A single-element rotation omits that duplicate
+fragment because its fields are already covered by the mirrored scalars, which
+also preserves legacy root-only single-step hashes. Existing fused v8 hash
+vectors therefore stay unchanged, and `str(self.version)` is already in the
+preimage, which means:
 
 > A pre-fork node hashes a v8 transaction through the legacy `else` branch
 > (`transaction.py:1446`+) and gets a different hash, so the signature check
@@ -212,12 +242,12 @@ Ordered; each phase is independently reviewable.
    walks and `get_latest` (`keyeventlog.py:2808`) see the real tip = last
    element, not element 0. **This is the highest-risk change**: every consumer
    of `key_event_log` assumes one entry per transaction.
-2. Indexes (`yadacoin/core/mongo.py`): add `__txn_rotations_public_key_hash`,
-   `__txn_rotations_prerotated_key_hash`,
-   `__txn_rotations_twice_prerotated_key_hash` (array indexes on
-   `transactions.rotations.*`) for blocks; same for `miner_transactions`
-   (`mongo.py:534-630`). Without them, wallet/chain-walk queries cannot see
-   Kn+3/Kn+4 locked UTXOs and **funds become unspendable from fused tips**.
+2. Indexes (`yadacoin/core/mongo.py`): the four legacy root KEL indexes are
+   replaced by one wildcard index per collection (`__txn_kel_wildcard` on
+   blocks, `__kel_wildcard` on `miner_transactions`) whose wildcardProjection
+   covers both legacy root fields and the canonical `rotations.*` fields.
+   This keeps the blocks collection under MongoDB's 64-index cap while giving
+   canonical v8 and legacy v7 queries index coverage.
 3. `Transaction.ensure_kel_slot_index` (`transaction.py:2244`) — the partial
    unique index on `(prev_public_key_hash, public_key_hash)` must also cover
    per-element slots (`transactions.rotations`), or a fused transaction can

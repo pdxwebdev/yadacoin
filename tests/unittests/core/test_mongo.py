@@ -619,6 +619,18 @@ class TestMongoInitPaths(AsyncTestCase):
                 with self.assertRaises(Exception):
                     Mongo()
 
+    def test_init_ignores_missing_legacy_kel_index_drop(self):
+        mock_db = self._make_default_mock_db()
+        mock_db.blocks.drop_index.side_effect = Exception("index not found")
+        mock_db.miner_transactions.drop_index.side_effect = Exception("index not found")
+        mock_client = MagicMock()
+        mock_client.__getitem__.return_value = mock_db
+        with mock.patch("yadacoin.core.mongo.MongoClient", return_value=mock_client):
+            with mock.patch("yadacoin.core.mongo.MotorClient", return_value=MagicMock()):
+                Mongo()
+        self.assertTrue(mock_db.blocks.drop_index.called)
+        self.assertTrue(mock_db.miner_transactions.drop_index.called)
+
     def test_init_blocks_index_failure_raises(self):
         mock_db = self._make_default_mock_db()
         mock_db.blocks.create_indexes.side_effect = Exception("blocks index error")

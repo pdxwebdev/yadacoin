@@ -81,13 +81,19 @@ def test_derived_child_pq_contract_from_browser(regnet, monkeypatch):
         candidates = []
         for block in cluster.db(4)["blocks"].find({"index": {"$gte": V8}}):
             for txn in block.get("transactions", []):
-                if (
+                if not (
                     isinstance(txn, dict)
                     and txn.get("version") == 8
-                    and str(txn.get("prerotated_key_hash", "")).startswith("yada1")
                     and txn.get("counter") is not None
                 ):
-                    candidates.append(txn)
+                    continue
+                from yadacoin.core.dualrotation import document_kel_field
+
+                if not str(
+                    document_kel_field(txn, "prerotated_key_hash") or ""
+                ).startswith("yada1"):
+                    continue
+                candidates.append(txn)
         assert candidates, "v8 KEL successor was not mined"
         successor = max(candidates, key=lambda item: int(item["counter"]))
         index = (
@@ -96,17 +102,19 @@ def test_derived_child_pq_contract_from_browser(regnet, monkeypatch):
             else int(successor["counter"]) - 1
         )
         signer = pq_kel_key(seed, second_factor, index)
+        from yadacoin.core.dualrotation import document_kel_field
+
         assert signer[2] == (
-            successor["twice_prerotated_key_hash"]
+            document_kel_field(successor, "twice_prerotated_key_hash")
             if successor.get("rotations")
-            else successor["prerotated_key_hash"]
+            else document_kel_field(successor, "prerotated_key_hash")
         )
         challenge = hashlib.sha256(signer[1].hex().encode("utf-8")).digest()
         signature = base64.b64encode(signer[0].sign(challenge)).decode("ascii")
         derived = page.request.post(
             f"{node.url}/key-rotation/derived-child-key",
             data={
-                "pq_public_key": signer[1].hex(),
+                "public_key": signer[1].hex(),
                 "second_factor": second_factor,
                 "pq_signature": signature,
             },

@@ -1,6 +1,7 @@
 """PQ-only version 8 transaction construction and verification."""
 
 from yadacoin.core import pqcrypto
+import hashlib
 from yadacoin.core.chain import CHAIN
 from yadacoin.core.transaction import Input, Output, Transaction
 
@@ -21,8 +22,21 @@ async def build_pq_v8_transaction(
     fee=0,
     txn_time=0,
     prev_public_key_hash="",
+    public_key_hash="",
+    prerotated_key_hash="",
+    twice_prerotated_key_hash="",
+    rotations=None,
+    counter=None,
+    inception_public_key_hash=None,
+    relationship_hash=None,
 ):
-    """Build and sign a v8 transaction with one ML-DSA transaction signature."""
+    """Build and sign a v8 transaction with one ML-DSA transaction signature.
+
+    A plain v8 transfer carries no KEL data and no rotations.  Passing any KEL
+    hash/rotation fields produces a rotation-only KEL transaction: a single
+    rotation element for a standalone one-step event (for example a wallet
+    inception), or the supplied multi-element rotation array.
+    """
     input_items = []
     for item in inputs:
         txn_id = item["id"] if isinstance(item, dict) else item
@@ -37,16 +51,41 @@ async def build_pq_v8_transaction(
         )
         for item in outputs
     ]
-    relationship_hash = ""
-    if relationship:
-        import hashlib
+    if relationship_hash is None:
+        relationship_hash = ""
+        if relationship:
+            import hashlib
 
-        raw = (
-            relationship.to_string()
-            if hasattr(relationship, "to_string")
-            else relationship
-        )
-        relationship_hash = hashlib.sha256(raw.encode()).hexdigest()
+            raw = (
+                relationship.to_string()
+                if hasattr(relationship, "to_string")
+                else relationship
+            )
+            relationship_hash = hashlib.sha256(raw.encode()).hexdigest()
+    rotation_items = None
+    if rotations:
+        from yadacoin.core.dualrotation import KELRotationElement
+
+        rotation_items = KELRotationElement.from_list(rotations)
+        if rotation_items and not rotation_items[0].public_key:
+            rotation_items[0].public_key = _public_hex(public_key)
+    elif public_key_hash or prerotated_key_hash or twice_prerotated_key_hash:
+        from yadacoin.core.dualrotation import KELRotationElement
+
+        resolved_pkh = public_key_hash
+        if not resolved_pkh:
+            from yadacoin.core.pqaddress import encode_pq_address
+
+            resolved_pkh = encode_pq_address(bytes.fromhex(_public_hex(public_key)))
+        rotation_items = [
+            KELRotationElement(
+                public_key_hash=resolved_pkh,
+                prerotated_key_hash=prerotated_key_hash,
+                twice_prerotated_key_hash=twice_prerotated_key_hash,
+                prev_public_key_hash=prev_public_key_hash,
+                public_key=_public_hex(public_key),
+            )
+        ]
     txn = Transaction(
         txn_time=txn_time,
         relationship=relationship,
@@ -55,9 +94,11 @@ async def build_pq_v8_transaction(
         fee=fee,
         version=CHAIN.MULTI_ROTATION_TXN_VERSION,
         prev_public_key_hash=prev_public_key_hash,
-        pq_public_key=_public_hex(public_key),
         inputs=input_items,
         outputs=output_items,
+        rotations=rotation_items,
+        counter=counter,
+        inception_public_key_hash=inception_public_key_hash,
     )
     hash_value = await txn.generate_hash()
     txn.sign_pq_transaction(hash_value, private_key, public_key)
@@ -101,7 +142,6 @@ async def build_pq_v8_coinbase(
         public_key=_public_hex(public_key),
         fee=fee,
         version=CHAIN.MULTI_ROTATION_TXN_VERSION,
-        pq_public_key=_public_hex(public_key),
         inputs=[],
         outputs=output_items,
         coinbase=True,
@@ -143,7 +183,9 @@ async def build_pq_multi_rotation_txn(
         pq_kel_key(seed_material, second_factor, start_index + offset)
         for offset in range(rotations + 2)
     ]
+    tip_pkh = getattr(tip, "public_key_hash", "") or ""
     elements = []
+    previous_key_hash = tip_pkh
     for index in range(rotations):
         _current_priv, _current_pub, current_addr = keys[index]
         _next_priv, _next_pub, next_addr = keys[index + 1]
@@ -153,10 +195,11 @@ async def build_pq_multi_rotation_txn(
                 public_key_hash=current_addr,
                 prerotated_key_hash=next_addr,
                 twice_prerotated_key_hash=twice_addr,
-                public_key=keys[index][1].hex() if index else "",
+                public_key=keys[index][1].hex(),
+                prev_public_key_hash=previous_key_hash,
             )
         )
-    tip_pkh = getattr(tip, "public_key_hash", "") or ""
+        previous_key_hash = current_addr
     tip_counter = getattr(tip, "counter", None)
     inception = getattr(tip, "inception_public_key_hash", None) or tip_pkh
     input_items = list(inputs or [])
@@ -186,7 +229,6 @@ async def build_pq_multi_rotation_txn(
             else relationship
         )
         relationship_hash = hashlib.sha256(raw.encode()).hexdigest()
-    first = elements[0]
     txn = Transaction(
         txn_time=int(txn_time),
         version=CHAIN.MULTI_ROTATION_TXN_VERSION,
@@ -195,16 +237,11 @@ async def build_pq_multi_rotation_txn(
         outputs=out_list,
         fee=float(fee),
         masternode_fee=float(masternode_fee),
-        prerotated_key_hash=first.prerotated_key_hash,
-        twice_prerotated_key_hash=first.twice_prerotated_key_hash,
-        public_key_hash=first.public_key_hash,
-        prev_public_key_hash=tip_pkh,
         relationship=relationship,
         relationship_hash=relationship_hash,
         counter=(int(tip_counter) + 1) if tip_counter is not None else None,
         inception_public_key_hash=inception,
         rotations=elements,
-        pq_public_key=keys[0][1].hex(),
     )
     hash_value = await txn.generate_hash()
     txn.sign_pq_transaction(hash_value, keys[0][0], keys[0][1])

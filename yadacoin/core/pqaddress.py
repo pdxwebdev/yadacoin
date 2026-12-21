@@ -105,7 +105,7 @@ def _bech32m_decode(address):
     return hrp, bytes(payload)
 
 
-def pq_public_key_hash(public_key):
+def ml_dsa_public_key_hash(public_key):
     """Return the 32-byte PQ address hash for an ML-DSA-65 public key."""
     if isinstance(public_key, str):
         try:
@@ -124,7 +124,7 @@ def pq_public_key_hash(public_key):
 def encode_pq_address(public_key, version=PQ_ADDRESS_VERSION):
     if version != PQ_ADDRESS_VERSION:
         raise PQAddressError("unsupported PQ address version")
-    payload = bytes([version]) + pq_public_key_hash(public_key)
+    payload = bytes([version]) + ml_dsa_public_key_hash(public_key)
     words = _convert_bits(payload, 8, 5, True)
     return _bech32m_encode(PQ_ADDRESS_HRP, words)
 
@@ -158,7 +158,7 @@ def verify_pq_address(address, public_key):
         decoded = decode_pq_address(address)
     except (PQAddressError, TypeError):
         return False
-    return decoded["key_hash"] == pq_public_key_hash(public_key).hex()
+    return decoded["key_hash"] == ml_dsa_public_key_hash(public_key).hex()
 
 
 def address_key_type(address):
