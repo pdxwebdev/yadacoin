@@ -4,7 +4,7 @@ Status as of the `feat/quadruple-implementation` branch.
 
 ## Code gates
 
-- [x] `VERSION` is `14.0.4`; `MIN_VERSION` remains `11.0.27` until activation.
+- [x] `VERSION` is `14.0.5`; `MIN_VERSION` remains `11.0.27` until activation.
 - [x] All production activation heights are at or below `627000`.
 - [x] PQ-only v8: single ML-DSA transaction signatures (no per-input signatures), PQ KEL
   keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
@@ -13,6 +13,9 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] P2P sessions negotiate hybrid X25519 + ML-KEM-768 and legacy sessions are dropped at `ML_KEM_FORK`.
 - [x] `/transaction` rejects PQ before activation and accepts PQ token and fused multi-rotation payloads after activation.
 - [x] KEL one-way secp-to-PQ upgrade; PQ inception allowed.
+- [x] Hardware wallet selector (`YadaCoin PQ`) and chunked ML-DSA private-key QR
+  provisioning (`YADA-PQ1` H/M/D frames, firmware 1.7.0); host PQ benchmarks in
+  `utils/bench_pq.py`.
 - [x] Derived-child key rotation returns a fused v8 PQ successor after activation,
   with PQ continuation material and browser credential storage.
 - [x] Node announcements advance the PQ KEL successor, sign with ML-DSA, and
@@ -81,8 +84,9 @@ Full-cluster variant requires `YADA_REGNET_FULL=1`. Soak passes when:
 
 ## Deferred
 
-- Hardware wallet selector, chunked ML-DSA private-key QR provisioning, and
-  device benchmarks. The host keygen/parity proof remains in `pq_poc`.
+- Device benchmarks (ESP32 keygen latency, stack and heap on physical hardware).
+  Host baselines live in `utils/bench_pq.py`; the parity proof remains in
+  `pq_poc`.
 - Client PQ UI beyond the recovered passwordrotation signing library.
 
 - [x] Start-up fail-fast for ML-DSA/ML-KEM readiness before the v8 fork.
