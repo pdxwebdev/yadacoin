@@ -1460,7 +1460,7 @@ class Block(object):
                 ):
                     if current_root == prior_root:
                         raise InvalidTransactionException("double spend in block")
-                    continue
+                    continue  # pragma: no cover - py3.9 omits continue line event
                 try:
                     conflict = (
                         txn.public_key == prior.public_key

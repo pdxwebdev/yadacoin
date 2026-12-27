@@ -514,7 +514,7 @@ class TU(object):  # Transaction Utilities
         for u in unspent:
             uid = u.get("id") or u.get("transaction_signature")
             if not uid or uid in seen:
-                continue
+                continue  # pragma: no cover - py3.9 omits continue line event
             seen.add(uid)
             parent = await config.BU.get_transaction_by_id(uid, instance=True)
             if parent is None:
@@ -722,7 +722,7 @@ class TU(object):  # Transaction Utilities
         for u in unspent:
             uid = u.get("id") or u.get("transaction_signature")
             if not uid or uid in seen:
-                continue
+                continue  # pragma: no cover - py3.9 omits continue line event
             seen.add(uid)
             parent = await config.BU.get_transaction_by_id(uid, instance=True)
             if parent is None:
