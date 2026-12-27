@@ -184,7 +184,11 @@ the network needs all of the following:
 4. An enrollment window long enough for every active identity to confirm one
    commitment transaction with `YADACOIN_PQ_ENROLL=1`.
 5. Wallet/address support for ordinary transfers if those are in scope.
-6. Miner, seed, signing, backup, and recovery tooling updated and tested.
+6. Miner, seed, signing, backup, and recovery tooling updated and tested,
+   including the mining header/pool job contract: the rx/yada XMRig block
+   header must stay within `kMaxBlobSize` (408 bytes), keep the nonce at byte
+   offset 147, and preserve the 282-byte v5 header layout (see
+   `docs/quadruple_implementation_plan.md` §2.12).
 7. Network-wide readiness metrics and an abort plan.
 
 Until those exist, keep the height placeholder disabled. The block and

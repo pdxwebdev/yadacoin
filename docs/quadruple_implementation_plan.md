@@ -228,10 +228,11 @@ Shared upgrade checklist for every JavaScript client:
    transaction under ~200 ms.
 
 Rollout order: every producer (node wallet, pool, coinbase, announcements) and
-every client ships v8 **and ML-DSA** before the single activation fork. There
-is no staged launch: v8, PQ signatures, token ops and verifier claims activate
-together; a client that cannot produce hybrid v8 transactions is cut off at
-the fork.
+every client ships v8 **and ML-DSA** before the single activation fork. The
+mining header/miner protocol surface (§2.12) must remain XMRig-compatible or
+ship with a coordinated miner update. There is no staged launch: v8, PQ
+signatures, token ops and verifier claims activate together; a client that
+cannot produce hybrid v8 transactions is cut off at the fork.
 
 ### 2.8 Verifier claims, credentials and revocations
 
@@ -362,6 +363,64 @@ signature:
 Block and mempool validation verify the single transaction signature and the
 KEL ownership of the signer; they never require a signature per input.
 
+### 2.12 Mining header and miner protocol surface (XMRig)
+
+The block header is both the consensus hash preimage and the exact byte string
+miners hash, so a mass upgrade must treat it as its own migration surface next
+to consensus, P2P, wallets and clients. A change can be valid for every node
+and still halt the network if the stratum job delivered to miners changes
+shape.
+
+Current v5 header contract used by `rx/yada` miners:
+
+- `Block.generate_header()` builds:
+  `version` (1) + `time` (10) + `public_key slot` (66) + `index` (6) +
+  `prev_hash` (64) + `{nonce}` (7) + `target` (64) + `merkle_root` (64) =
+  **282 bytes** (564 hex chars).
+- `miningpool.generate_job()` hex-encodes the header and replaces the `{nonce}`
+  hex with `00000000` + `extra_nonce`; the result is the stratum `blob`.
+- XMRig's `rx/yada` implementation (6.25/6.26) has `Job::kMaxBlobSize = 408`
+  and `Job::setBlob` rejects a blob whose byte length is `>= 408`.
+  `Job::nonceOffset()` returns a hardcoded **147** for `RX_YADA`.
+- The nonce starts at byte 147 only while the fields before it keep their
+  widths: the 66-hex public-key slot, 10-digit time and 6-digit index. At block
+  index 1,000,000 (7 digits) the nonce offset shifts unless the layout is
+  adjusted and/or XMRig is updated.
+
+Fork-627000 failure mode (fixed in v14.0.7):
+
+- v8 blocks carry a full 1952-byte (3904-hex) ML-DSA-65 block public key.
+  Embedding it directly in the header made the header 4,120 bytes (8,240 hex),
+  moved the nonce to offset 3,985 and exceeded `kMaxBlobSize`. XMRig rejected
+  every job and reconnected in a ~6s loop, so the pool had templates but no
+  accepted shares and the chain stalled at 626,999.
+- Fix: `Block.header_public_key()` keeps the header slot at 66 hex chars by
+  using `"00" + sha256("yadacoin/pq-block-header/v1" || public_key_bytes)` for
+  `index >= CHAIN.KEL_MULTI_ROTATION_FORK`. The full ML-DSA key remains in the
+  block body (`block.public_key`) for signature and coinbase verification, and
+  the header commitment binds that key to the block hash. Header stays 282
+  bytes, blob 564 hex, nonce offset 147, so existing XMRig miners work
+  unchanged.
+
+Inventory checklist for any block/header-affecting change:
+
+- [ ] Recompute header byte length, nonce offset and stratum blob size; keep
+  blob under 408 bytes and nonce offset at 147 unless a coordinated XMRig
+  update ships.
+- [ ] Never put variable-width or large values (full ML-DSA keys, rotations,
+  token/claim payloads) in the header; keep them in the block body and commit
+  with a fixed-width domain-separated digest.
+- [ ] Keep header field order and widths stable; account for time/index width
+  growth against the hardcoded nonce offset.
+- [ ] Update header generation, block hash verification, pool job generation
+  and share validation together; test the fork boundary at `h-1/h/h+1`.
+- [ ] Verify with a live stratum login probe: blob byte length `< 408`, nonce
+  at offset 147, correct height, and a submitted nonce reproduces `hash1`.
+  Include a real XMRig `rx/yada` miner in the activation rehearsal.
+- [ ] Treat external miners as clients that do not auto-upgrade; either
+  preserve header compatibility or ship and distribute a miner update before
+  activating.
+
 ## 3. Merge provenance and conflict resolution
 
 Patches were exported from the three worktrees without modifying them, applied
@@ -464,6 +523,10 @@ Exit: v8 accepted at/after fork and rejected below; token ops rejected below
 4. `Block.validate_transactions`: enforce Phase B legacy-pair rejection.
    Exit: mixed-format blocks accepted during the buffer; legacy pairs rejected
    after `KEL_ROTATION_PAIR_REMOVAL_FORK`; miner/pool round trips green.
+5. Mining header and pool job compatibility (§2.12): preserve the 282-byte
+   header, nonce offset 147 and blob `< 408` bytes for `rx/yada` XMRig, or ship
+   a coordinated miner update. Exit: stratum login probe asserts blob size and
+   nonce offset, and a submitted share reproduces `hash1` at `h-1/h/h+1`.
 
 ### I7 — Verifier claims integration
 
@@ -521,6 +584,9 @@ Combined regressions must cover:
 - Key-event indexing: two entries per fused txn, tip = last element, spend from
   fused tip.
 - Block template: no split of a fused unit; Phase B pair rejection.
+- Mining header/XMRig compatibility (§2.12): pre/post-fork header length,
+  nonce offset 147, blob `< 408` bytes, pool job parse and share/hash
+  round-trip.
 
 Verified in this worktree so far:
 
@@ -561,9 +627,12 @@ Resolved:
   per-input signatures. v8 may spend v7/secp and PQ outputs.
 - PQ may be used for KEL inception; existing KELs upgrade secp→PQ; no
   enrollment exemption.
-- The block structure and coinbase matching rules are unchanged. Only the
-  block `public_key` and `signature` fields become ML-DSA; coinbase output
-  matching against the block public key/miner identity stays the same.
+- The block body structure and coinbase matching rules are unchanged. The
+  block `signature` field becomes ML-DSA and the full ML-DSA block
+  `public_key` stays in the block body; the header carries a fixed-width
+  33-byte commitment to it (see §2.12) so the 282-byte mining header and XMRig
+  nonce offset 147 stay unchanged. Coinbase output matching against the block
+  public key/miner identity stays the same.
 - Tokens and verifier claims are v8-only; v7 users need a PQ output to use
   them, like any other recipient.
 - Token operations are exempt from automatic content takedown. Token state and

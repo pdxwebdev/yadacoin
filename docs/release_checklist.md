@@ -58,6 +58,9 @@ Status as of the `feat/quadruple-implementation` branch.
 - Token permit domain, nonce monotonicity, expiry, caps, and reorg state.
 - Verifier claim/revocation carriers and trust-anchor pinning.
 - DoS review: batch/size limits, ML-DSA verification cost, mempool admission.
+- Mining header/XMRig compatibility: 282-byte v5 header, nonce offset 147,
+  blob under `kMaxBlobSize` (408), pool job generation, and share/hash
+  round-trip at the fork boundary.
 
 ## Regnet soak acceptance
 
@@ -83,6 +86,8 @@ Full-cluster variant requires `YADA_REGNET_FULL=1`. Soak passes when:
 - Confirm the first v7 post-activation transaction is accepted but cannot be a
   coinbase.
 - Exercise a KEL upgrade, a token permit, and a reorg across `h`.
+- Verify the pool job to an XMRig `rx/yada` miner has a 282-byte header, nonce
+  offset 147 and blob under 408 bytes, and that a submitted share validates.
 - Verify all nodes converge and restart cleanly.
 
 ## Deferred

@@ -46,7 +46,7 @@ Current PQ patch includes:
 | `docs/index.md` | Documentation index link |
 | `yadacoin/core/pqcrypto.py` | ML-DSA-65 primitives and hybrid envelope |
 | `yadacoin/core/transaction.py` | PQ commitments, fork gates, commitment lookup, hybrid verification |
-| `yadacoin/core/block.py` | Block signature and PQ commitment validation |
+| `yadacoin/core/block.py` | Block signature/PQ commitment validation and fixed-width header key commitment for rx/yada miners |
 | `yadacoin/core/branchannouncement.py` | Branch PQ commitment serialization/validation |
 | `yadacoin/core/identityannouncement.py` | Identity PQ commitment, uniqueness, migration rules |
 | `yadacoin/core/chain.py` | PQ fork constants and ordering validation |
@@ -292,9 +292,15 @@ Preserve:
 * pre-fork rejection of hybrid block/transaction signatures;
 * post-fork requirement for hybrid block signatures;
 * block validation of every KEL transaction's PQ commitment;
-* target branch's mining/block validation fixes.
+* target branch's mining/block validation fixes;
+* the fixed-width mining header contract: the v8 ML-DSA block public key
+  stays in the block body and the header carries a 33-byte commitment so the
+  282-byte header, nonce offset 147 and XMRig `kMaxBlobSize` (408) stay
+  compatible (see `docs/quadruple_implementation_plan.md` §2.12).
 
 Do not allow a block to be accepted solely because it was mined by a trusted peer.
+Do not embed the full 1952-byte ML-DSA key in the block header; doing so grows
+the stratum blob to 4,120 bytes and breaks `rx/yada` XMRig miners.
 
 #### `yadacoin/core/keyrotation.py`
 
@@ -490,6 +496,8 @@ The orchestrator may report "merge complete" only when all are true:
 - [ ] Broader suite result recorded, including any preexisting failures/hangs.
 - [ ] PQ activation heights remain disabled/default.
 - [ ] No unintended consensus or network behavior changes.
+- [ ] Mining header/XMRig compatibility checked (282-byte header, nonce offset
+  147, blob `< 408` bytes, stratum share round-trip).
 - [ ] PR or final handoff includes migration limitations and activation prerequisites.
 - [ ] User has not been asked to approve actions outside the requested merge scope.
 
