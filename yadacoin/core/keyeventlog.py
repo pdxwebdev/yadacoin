@@ -2870,9 +2870,7 @@ class KeyEventLog:
                         break
                     seen.add(cur)
                     nxt = parent.get(cur) or ""
-                    if not nxt or nxt == inception_pkh:
-                        break
-                    cur = nxt
+                    cur = "" if (not nxt or nxt == inception_pkh) else nxt
                 if not is_revoked:
                     filtered.append(row)
             return filtered

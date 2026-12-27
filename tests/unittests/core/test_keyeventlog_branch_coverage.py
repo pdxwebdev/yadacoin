@@ -132,6 +132,38 @@ class TestBranchTreeCoverage(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1BrE", branch_ids)
         self.assertIn("", branch_ids)
 
+    async def test_revoked_tree_keeps_unrevoked_root_and_descendant(self):
+        rows = [
+            {
+                "inception_public_key_hash": "1Inc",
+                "branch_inception_public_key_hash": "1BrKeep",
+                "counter": 0,
+                "public_key_hash": "1K0",
+                "prerotated_key_hash": "1K1",
+            },
+            {
+                "inception_public_key_hash": "1Inc",
+                "branch_inception_public_key_hash": "1BrChild",
+                "counter": 0,
+                "txn": {"public_key_hash": "1K1"},
+            },
+        ]
+        collection = types.SimpleNamespace(
+            find=lambda query, projection=None: _ToListCursor(rows)
+        )
+        fake = _fake_config(key_event_log=collection)
+        with patch(
+            "yadacoin.core.keyeventlog.Config", return_value=fake
+        ), patch.object(
+            KeyEventLog,
+            "get_revoked_branch_inceptions",
+            new=AsyncMock(return_value={"1BrOther"}),
+        ):
+            tree = await KeyEventLog.get_branch_tree_docs("1Inc")
+        branch_ids = {d.get("branch_inception_public_key_hash") for d in tree}
+        self.assertIn("1BrKeep", branch_ids)
+        self.assertIn("1BrChild", branch_ids)
+
     async def test_revoked_branch_inceptions_paths(self):
         with patch(
             "yadacoin.core.keyeventlog.Config",
