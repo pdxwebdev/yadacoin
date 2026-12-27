@@ -165,14 +165,9 @@ class Blockchain(object):
                 key=lambda b: b.index,
             )
             for prior_block in prior:
-                if any(
-                    getattr(t, "inception_public_key_hash", None)
-                    for t in getattr(prior_block, "transactions", None) or []
-                ):
-                    continue
                 await Block.ensure_kel_tags(
                     prior_block.transactions,
-                    clear_untrusted=False,
+                    clear_untrusted=True,
                     extra_blocks=extra_blocks,
                     block_index=prior_block.index,
                 )
@@ -241,13 +236,14 @@ class Blockchain(object):
 
         if block.index >= CHAIN.ALLOW_SAME_BLOCK_SPENDING_FORK:
             items_indexed = {x.transaction_signature: x for x in block.transactions}
+            if block.index >= CHAIN.KEL_TREE_SPENDING_FORK and len(items_indexed) != len(block.transactions):
+                return False
             for txn in block.transactions:
                 for input_item in txn.inputs:
                     if input_item.id in items_indexed:
                         input_item.input_txn = items_indexed[input_item.id]
                         items_indexed[input_item.id].spent_in_txn = txn
 
-        used_inputs = {}
         used_inputs_by_id = {}
         i = 0
         async for transaction in Blockchain.get_txns(block.transactions[:]):
@@ -275,6 +271,8 @@ class Blockchain(object):
                     batch_txns=block.transactions,
                     extra_blocks=extra_blocks,
                 )
+                if transaction.inputs and block.index >= CHAIN.CHECK_DOUBLE_SPEND_FROM:
+                    await Block.record_input_spends(transaction, used_inputs_by_id)
             except InvalidTransactionException as e:
                 config.app_log.warning(e)
                 return False
@@ -291,9 +289,8 @@ class Blockchain(object):
                 config.app_log.warning(e)
                 return False
 
-            if transaction.inputs:
+            if transaction.inputs and block.index < CHAIN.KEL_TREE_SPENDING_FORK:
                 failed = False
-                used_ids_in_this_txn = []
                 async for x in Blockchain.get_inputs(transaction.inputs):
                     if x.input_txn:
                         txn = x.input_txn
@@ -321,35 +318,6 @@ class Blockchain(object):
                             f"double spend detected {block.index} {transaction.public_key} {x.id}"
                         )
                         failed = True
-                    if x.id in used_ids_in_this_txn:
-                        failed = True
-                    if (x.id, transaction.public_key) in used_inputs:
-                        failed = True
-                    elif x.id in used_inputs_by_id:
-                        # Same input id spent earlier in this block by another key —
-                        # only a conflict when both keys share a KEL (prefer
-                        # inception tags; tip keys often do not resolve on-chain).
-                        from yadacoin.core.keyeventlog import KeyEventLog
-
-                        prior_pk, prior_inc = used_inputs_by_id[x.id]
-                        try:
-                            if await KeyEventLog.kel_spend_conflict(
-                                transaction.public_key,
-                                prior_pk,
-                                inception_a=spender_inc,
-                                inception_b=prior_inc,
-                                onchain_only=True,
-                            ):
-                                failed = True
-                        except Exception:
-                            # Fail closed: cannot prove distinct KELs.
-                            failed = True
-                    used_inputs[(x.id, transaction.public_key)] = transaction
-                    used_inputs_by_id[x.id] = (
-                        transaction.public_key,
-                        spender_inc,
-                    )
-                    used_ids_in_this_txn.append(x.id)
                 if failed and block.index >= CHAIN.CHECK_DOUBLE_SPEND_FROM:
                     return False
                 elif failed and block.index < CHAIN.CHECK_DOUBLE_SPEND_FROM:

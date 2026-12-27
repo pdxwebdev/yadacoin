@@ -72,8 +72,11 @@ class RevocationError(ValueError):
     pass
 
 
+MAX_REFERENCE_LENGTH = 16384
+
+
 def _valid_reference(value) -> bool:
-    if not isinstance(value, str) or not value or len(value) > 256:
+    if not isinstance(value, str) or not value or len(value) > MAX_REFERENCE_LENGTH:
         return False
     return not any(ch.isspace() for ch in value)
 

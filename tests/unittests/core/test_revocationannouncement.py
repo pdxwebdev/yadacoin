@@ -54,7 +54,7 @@ class RevocationAnnouncementFormatTests(unittest.TestCase):
         self.assertNotIn("signature", _doc())
 
     def test_invalid_grant_reference_rejected(self):
-        for bad in ("", "has space", 5, "x" * 257):
+        for bad in ("", "has space", 5, "x" * 16385):
             with self.assertRaises(RevocationError):
                 RevocationAnnouncement(
                     grant_transaction_id=bad, reason="misconduct", issued_at=NOW

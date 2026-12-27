@@ -363,6 +363,8 @@ class Mongo(object):
             "transactions.relationship.credential.subject_username_signature",
             "transactions.relationship.node.identity_announcement",
             "transactions.relationship.branch.identity_announcement",
+            "transactions.relationship.branch.prerotated_key_hash",
+            "transactions.relationship.branch.twice_prerotated_key_hash",
         ]
         __txn_profile_indexes = [
             IndexModel(
@@ -635,6 +637,8 @@ class Mongo(object):
             "relationship.credential.subject_username_signature",
             "relationship.node.identity_announcement",
             "relationship.branch.identity_announcement",
+            "relationship.branch.prerotated_key_hash",
+            "relationship.branch.twice_prerotated_key_hash",
         ]
         __mempool_profile_indexes = [
             IndexModel(

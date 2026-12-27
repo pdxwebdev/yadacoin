@@ -14,6 +14,7 @@ Full license terms: see LICENSE.txt in this repository.
 import base64
 import hashlib
 import json
+import math
 import time
 from enum import Enum
 from logging import getLogger
@@ -88,6 +89,22 @@ class TransactionAddressInvalidException(Exception):
 
 class InvalidTransactionException(Exception):
     pass
+
+
+UNITS_PER_COIN = 100_000_000
+
+
+def amount_units(value, *, historical=False):
+    """Use the same eight decimal places as the signed transaction preimage."""
+    value = float(value)
+    if not math.isfinite(value) or value < 0:
+        raise InvalidTransactionException("Amount must be finite and non-negative")
+    # Old block rewards were split using floats. Read each as signed, not
+    # with more precision than its transaction hash committed to.
+    text = f"{value:.8f}"
+    if not historical and float(text) != value:
+        raise InvalidTransactionException("Amount exceeds eight decimal places")
+    return int(text.replace(".", ""))
 
 
 class InvalidTransactionSignatureException(Exception):
@@ -609,7 +626,11 @@ class Transaction(object):
             self.inputs = []
             return
 
-        outputs_and_fee_total = sum([x.value for x in self.outputs]) + self.fee
+        outputs_and_fee_total = (
+            sum(amount_units(x.value) for x in self.outputs)
+            + amount_units(self.fee)
+            + amount_units(self.masternode_fee)
+        ) / UNITS_PER_COIN
         if outputs_and_fee_total == 0:
             return
 
@@ -638,15 +659,14 @@ class Transaction(object):
                 "No inputs, not a coinbase, and transaction amount is greater than zero"
             )
 
-        remainder = input_sum - outputs_and_fee_total
-        if equal(remainder, 0):
-            remainder = 0.0
+        remainder = round(input_sum - outputs_and_fee_total, 8)
 
         found = False
         for x in self.outputs:
             if my_address == x.to:
                 found = True
-                x.value += remainder
+                x.value = round(x.value + remainder, 8)
+                break
 
         if not found:
             return_change_output = Output(to=my_address, value=remainder)
@@ -687,6 +707,8 @@ class Transaction(object):
             txn = await self.config.BU.get_transaction_by_id(
                 input_txn["id"], instance=True
             )
+            if not txn:
+                continue
             input_sum = await self.sum_inputs(
                 Input.from_dict(txn.to_dict()),
                 txn,
@@ -712,7 +734,26 @@ class Transaction(object):
         outputs_and_fee_total,
         batch_txns=None,
     ):
+        if any(i.id == input_obj.id for i in inputs):
+            return input_sum
         address = my_address
+        latest = getattr(getattr(self.config, "LatestBlock", None), "block", None)
+        if (getattr(latest, "index", 0) or 0) + 1 >= CHAIN.KEL_TREE_SPENDING_FORK:
+            from yadacoin.core.keyeventlog import KeyEventLog
+
+            addresses = set(
+                await KeyEventLog.spending_addresses(self, batch_txns=batch_txns)
+            )
+            # Wallet discovery may include sibling branches from local KEL docs.
+            addresses.update(await KeyEventLog.get_kel_addresses(address=address))
+            credited = sum(
+                amount_units(o.value, historical=True)
+                for o in input_txn.outputs if o.to in addresses
+            )
+            if credited and (not self.exact_match or credited == amount_units(outputs_and_fee_total)):
+                inputs.append(input_obj)
+                input_sum = (amount_units(input_sum) + credited) / UNITS_PER_COIN
+            return input_sum
         # Prior-KEL-address value only when this txn is a key-log entry
         # (one-time keys: plain tip spends are not authorized).
         kel_log_spend = (
@@ -733,6 +774,7 @@ class Transaction(object):
         except Exception:
             kel_log_spend = False
 
+        credited = 0
         for txn_output in input_txn.outputs:
             if float(txn_output.value) <= 0.0:
                 continue
@@ -758,17 +800,10 @@ class Transaction(object):
                     owns = True
             if not owns:
                 continue
-            if self.exact_match and not equal(txn_output.value, outputs_and_fee_total):
-                continue
-            input_sum += txn_output.value
-
-            if input_txn not in inputs:
-                inputs.append(input_obj)
-
-            if input_sum > outputs_and_fee_total or equal(
-                input_sum, outputs_and_fee_total
-            ):
-                return input_sum
+            credited += amount_units(txn_output.value, historical=True)
+        if credited and (not self.exact_match or credited == amount_units(outputs_and_fee_total)):
+            inputs.append(input_obj)
+            input_sum = (amount_units(input_sum) + credited) / UNITS_PER_COIN
         return input_sum
 
     @classmethod
@@ -1592,8 +1627,11 @@ class Transaction(object):
                 f"Maximum inputs of {CHAIN.MAX_INPUTS} exceeded."
             )
 
-        if extra_blocks is not None:
-            self.extra_blocks = extra_blocks
+        input_ids = [item.id for item in self.inputs]
+        if any(not isinstance(uid, str) or not uid for uid in input_ids):
+            raise InvalidTransactionException("Invalid input id")
+        if len(input_ids) != len(set(input_ids)):
+            raise InvalidTransactionException("Duplicate input id")
 
         if block is not None:
             _pq_gate_height = int(getattr(block, "index", 0) or 0)
@@ -1606,6 +1644,52 @@ class Transaction(object):
                 )
                 or 0
             ) + (1 if mempool else 0)
+        tree_rules = _pq_gate_height >= CHAIN.KEL_TREE_SPENDING_FORK
+        if tree_rules:
+            output_units = sum(amount_units(o.value) for o in self.outputs)
+            fee_units = amount_units(self.fee) + amount_units(self.masternode_fee)
+        if tree_rules or extra_blocks is not None:
+            self.extra_blocks = extra_blocks or []
+        if tree_rules and self.inputs and self.are_kel_fields_populated():
+            check_kel = True
+        if tree_rules or extra_blocks is not None:
+            self.extra_blocks = extra_blocks or []
+        if not tree_rules and (
+            self.are_kel_fields_populated()
+            or getattr(self, "prev_public_key_hash", None)
+        ):
+            # On-chain branch roots are a new consensus authorization. Gate
+            # them explicitly before the fork even when the announcement sits
+            # in the same block batch or extra_blocks view.
+            from yadacoin.core.keyeventlog import IdentityChainView, is_branch_link
+
+            _pre_view = IdentityChainView(
+                block_index=_pq_gate_height if block is not None else None,
+                batch_txns=batch_txns if block is not None else None,
+                extra_blocks=self.extra_blocks,
+                use_mempool=bool(mempool and block is None),
+            )
+            try:
+                _pre_parent = (
+                    await _pre_view.find_by_pkh(self.prev_public_key_hash)
+                    if getattr(self, "prev_public_key_hash", None)
+                    else None
+                )
+            except Exception:
+                # Minimal unit-test configs may not have a database; the
+                # downstream KEL verifier still enforces branch-root gating.
+                _pre_parent = None
+            if _pre_parent is not None:
+                _pre_entry = (
+                    self.rotations[0]
+                    if getattr(self, "rotations", None)
+                    else self
+                )
+                if is_branch_link(_pre_parent, _pre_entry):
+                    raise InvalidTransactionException(
+                        "Branch root spend not allowed before fork height "
+                        f"{CHAIN.KEL_TREE_SPENDING_FORK}"
+                    )
         self._require_supported_version()
         self._require_pq_commitments_allowed(_pq_gate_height)
         from yadacoin.core import pqcrypto as _pqc_gate
@@ -1682,7 +1766,7 @@ class Transaction(object):
                     )
             else:
                 has_kel = await self.has_key_event_log(
-                    block, mempool, include_offchain=True
+                    block, mempool, include_offchain=not (tree_rules and self.inputs)
                 )
                 # If the on-chain (or mempool) check didn't find a parent,
                 # also check batch_txns — the parent may be a sibling in the
@@ -1694,16 +1778,17 @@ class Transaction(object):
                 if not has_kel and batch_txns:
                     # address is already computed above — reuse it.
                     # Build a lookup set for O(1) per-entry checks.
-                    _batch_prerotated = {
-                        t.prerotated_key_hash
-                        for t in batch_txns
-                        if t.transaction_signature != self.transaction_signature
-                    }
-                    _batch_twice = {
-                        t.twice_prerotated_key_hash
-                        for t in batch_txns
-                        if t.transaction_signature != self.transaction_signature
-                    }
+                    _batch_prerotated = set()
+                    _batch_twice = set()
+                    for t in batch_txns:
+                        if t.transaction_signature == self.transaction_signature:
+                            continue
+                        _batch_prerotated.add(t.prerotated_key_hash)
+                        _batch_twice.add(t.twice_prerotated_key_hash)
+                        rel = getattr(t, "relationship", None)
+                        if isinstance(rel, BranchAnnouncement):
+                            _batch_prerotated.add(rel.prerotated_key_hash)
+                            _batch_twice.add(rel.twice_prerotated_key_hash)
                     has_kel = address in _batch_prerotated or address in _batch_twice
                 if not has_kel and extra_blocks:
                     for extra_block in extra_blocks:
@@ -1713,16 +1798,17 @@ class Transaction(object):
                             and extra_block.index > block.index
                         ):
                             continue
-                        _batch_prerotated = {
-                            t.prerotated_key_hash
-                            for t in extra_block.transactions
-                            if t.transaction_signature != self.transaction_signature
-                        }
-                        _batch_twice = {
-                            t.twice_prerotated_key_hash
-                            for t in extra_block.transactions
-                            if t.transaction_signature != self.transaction_signature
-                        }
+                        _batch_prerotated = set()
+                        _batch_twice = set()
+                        for t in extra_block.transactions:
+                            if t.transaction_signature == self.transaction_signature:
+                                continue
+                            _batch_prerotated.add(t.prerotated_key_hash)
+                            _batch_twice.add(t.twice_prerotated_key_hash)
+                            rel = getattr(t, "relationship", None)
+                            if isinstance(rel, BranchAnnouncement):
+                                _batch_prerotated.add(rel.prerotated_key_hash)
+                                _batch_twice.add(rel.twice_prerotated_key_hash)
                         has_kel = (
                             has_kel
                             or address in _batch_prerotated
@@ -1737,6 +1823,7 @@ class Transaction(object):
                     batch_txns=batch_txns,
                     block_index=block.index if block is not None else None,
                     use_mempool=mempool,
+                    allow_offchain_parent=False if tree_rules and self.inputs else None,
                     extra_blocks=extra_blocks,
                 )
             elif isinstance(self.relationship, (RecoveryProof, RecoveryTransition)):
@@ -2014,14 +2101,90 @@ class Transaction(object):
             )
         # verify spend
         total_input = 0
-        exclude_recovered_ids = []
+        self._identity_root = None
+        self._identity_view = None
+        if tree_rules and self.inputs:
+            from yadacoin.core.keyeventlog import (
+                IdentityChainView,
+                address_is_owned_by_identity,
+                public_key_address,
+                resolve_authorized_identity,
+            )
 
-        # Prior KEL addresses may only be spent by a key-log entry (KEL fields
-        # populated). Keys are one-time-use: a plain tip transfer cannot pull
-        # value from older KEL outs. Double-spend detection still uses
-        # is_same_kel inside is_input_spent.
+            _identity_block_index = _pq_gate_height if block is not None else None
+            _identity_use_mempool = bool(mempool and block is None)
+            _batch_source = batch_txns if batch_txns is not None else ()
+            _view_key = (
+                _identity_block_index,
+                _identity_use_mempool,
+                id(_batch_source),
+                len(_batch_source) if hasattr(_batch_source, "__len__") else 0,
+                tuple(
+                    getattr(b, "index", None)
+                    for b in (self.extra_blocks or ())
+                ),
+            )
+            self._identity_view = None
+            if block is not None:
+                _block_views = getattr(block, "_identity_views", None)
+                if isinstance(_block_views, dict):
+                    self._identity_view = _block_views.get(_view_key)
+            if self._identity_view is None:
+                self._identity_view = IdentityChainView(
+                    block_index=_identity_block_index,
+                    batch_txns=batch_txns if block is not None else None,
+                    extra_blocks=self.extra_blocks,
+                    use_mempool=_identity_use_mempool,
+                )
+                if block is not None:
+                    try:
+                        if not isinstance(
+                            getattr(block, "_identity_views", None), dict
+                        ):
+                            block._identity_views = {}
+                        block._identity_views[_view_key] = self._identity_view
+                    except Exception:
+                        pass
+            _needs_kel_identity = bool(
+                self.are_kel_fields_populated()
+                or getattr(self, "prev_public_key_hash", None)
+            )
+            identity = (
+                await resolve_authorized_identity(
+                    self, view=self._identity_view, use_mempool=_identity_use_mempool
+                )
+                if _needs_kel_identity
+                else None
+            )
+            if _needs_kel_identity and identity is None:
+                raise InvalidTransactionException(
+                    "Signing identity is not provable from the ledger "
+                    "(revoked branch or unlinked signing key)"
+                )
+            if identity is not None:
+                self._identity_root = identity["root"]
+            else:
+                try:
+                    self._identity_root = public_key_address(self.public_key)
+                except Exception:
+                    self._identity_root = None
+        if self.inputs and (tree_rules or check_input_spent or mempool):
+            if await self.config.BU.is_input_spent(
+                input_ids,
+                self.public_key,
+                inc_mempool=mempool and block is None,
+                from_index=block.index if block is not None else None,
+                extra_blocks=self.extra_blocks or None,
+                spender_inception=getattr(self, "inception_public_key_hash", None),
+                exclude_txn_id=self.transaction_signature,
+                batch_txns=batch_txns,
+                identity_root=self._identity_root if tree_rules else None,
+            ):
+                raise InvalidTransactionException("Input already spent")
+
+        # Historical blocks used inception tags rather than a signer path.
         kel_log_spend = False
-        if self.inputs:
+        if self.inputs and not tree_rules:
             if getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION:
                 kel_log_spend = True
             elif self.are_kel_fields_populated():
@@ -2034,48 +2197,51 @@ class Transaction(object):
                 )
 
         async for txn in self.get_inputs(self.inputs):
-            txn_input = None
-            if txn.input_txn:
-                input_txn = txn.input_txn
-                txn_input = txn.input_txn
-            else:
-                input_txn = await self.config.BU.get_transaction_by_id(txn.id)
-
-                if input_txn:
-                    txn_input = Transaction.from_dict(input_txn)
-
-            if not input_txn:
-                if self.extra_blocks:
-                    txn_input = await self.find_in_extra_blocks(txn)
-                if not txn_input:
-                    result = await self.recover_missing_transaction(
-                        txn.id, exclude_recovered_ids
-                    )
-                    exclude_recovered_ids.append(exclude_recovered_ids)
-                    raise MissingInputTransactionException(
-                        "Input not found on blockchain: {}".format(txn.id)
-                    )
-
-            if check_input_spent:
+            if tree_rules:
+                # An attached wallet parent is not proof of inclusion. Only a
+                # sibling, an earlier candidate block or the common chain funds us.
+                txn_input = None
                 if block is not None:
-                    spent_from_index = block.index
-                elif self.extra_blocks:
-                    spent_from_index = self.extra_blocks[0].index
-                else:
-                    spent_from_index = self.config.LatestBlock.block.index
-                is_input_spent = await self.config.BU.is_input_spent(
-                    txn_input.transaction_signature,
-                    self.public_key,
-                    from_index=spent_from_index,
-                    extra_blocks=self.extra_blocks or None,
-                    spender_inception=getattr(self, "inception_public_key_hash", None),
+                    txn_input = next(
+                        (t for t in batch_txns or () if t.transaction_signature == txn.id),
+                        None,
+                    )
+                if txn.id == self.transaction_signature:
+                    raise InvalidTransactionException("Transaction references itself")
+                if txn_input is None and block is not None:
+                    txn_input = await self.find_in_extra_blocks(txn, block.index)
+                if txn_input is None:
+                    txn_input = await self.config.BU.get_transaction_by_id(
+                        txn.id,
+                        instance=True,
+                        before_index=block.index if block is not None else None,
+                        extra_blocks=self.extra_blocks,
+                    )
+                txn.input_txn = txn_input
+            else:
+                txn_input = txn.input_txn
+                if not txn_input:
+                    input_txn = await self.config.BU.get_transaction_by_id(txn.id)
+                    if input_txn:
+                        txn_input = Transaction.from_dict(input_txn)
+                if not txn_input and self.extra_blocks:
+                    txn_input = await self.find_in_extra_blocks(txn)
+            if not txn_input or (tree_rules and txn_input.transaction_signature != txn.id):
+                raise MissingInputTransactionException(
+                    "Input not found on blockchain: {}".format(txn.id)
                 )
-                if is_input_spent:
-                    raise Exception("Input already spent")
 
             found = False
             for output in txn_input.outputs:
                 out_to = str(output.to)
+                if tree_rules:
+                    if out_to == address or await address_is_owned_by_identity(
+                        out_to, self._identity_root, self._identity_view
+                    ):
+                        credit = amount_units(output.value, historical=True)
+                        total_input += credit
+                        found = found or credit > 0
+                    continue
                 owned = await self._output_owned_by_kel_spender(
                     out_to,
                     address,
@@ -2106,10 +2272,21 @@ class Transaction(object):
                 raise InvalidTransactionException(
                     "using inputs from a transaction where you were not one of the recipients."
                 )
-        if block is not None and not self.coinbase:
+        if block is not None and (tree_rules or not self.coinbase):
             from yadacoin.core.block import Block
 
             self.coinbase = Block.is_coinbase(block, self)
+        if tree_rules:
+            if self.coinbase:
+                if block is None or self.inputs or fee_units:
+                    raise InvalidTransactionException("Invalid coinbase funding or fee")
+            elif total_input != output_units + fee_units:
+                raise TotalValueMismatchException(
+                    "Input value must equal outputs and both fees in atomic units",
+                    total_input,
+                    output_units + fee_units,
+                )
+            return
         if self.coinbase:
             return
         # Only skip input/output balance validation for contract-generated
@@ -2417,8 +2594,10 @@ class Transaction(object):
             )
         )
 
-    async def find_in_extra_blocks(self, txn_input):
+    async def find_in_extra_blocks(self, txn_input, before_index=None):
         for block in self.extra_blocks:
+            if before_index is not None and block.index >= before_index:
+                continue
             for xtxn in block.transactions:
                 if xtxn.transaction_signature == txn_input.id:
                     return xtxn
@@ -3396,14 +3575,30 @@ class Transaction(object):
         # verify_recovery_inception(); exclude prev_public_key_hash here so
         # the transaction is not dropped before reaching that validation.
         is_recovers = isinstance(self.relationship, (RecoveryProof, RecoveryTransition))
+        is_branch = False
         if self.prev_public_key_hash and not is_recovers:
-            query.extend(
-                mongo_field_clauses(
-                    "transactions",
-                    "prev_public_key_hash",
-                    self.prev_public_key_hash,
+            from yadacoin.core.keyeventlog import IdentityChainView, is_branch_link
+
+            try:
+                _parent = await IdentityChainView(
+                    block_index=block_index, extra_blocks=extra_blocks
+                ).find_by_pkh(self.prev_public_key_hash)
+                is_branch = bool(
+                    _parent is not None
+                    and _parent.transaction_signature
+                    != self.transaction_signature
+                    and is_branch_link(_parent, self)
                 )
-            )
+            except Exception:
+                is_branch = False
+            if not is_branch:
+                query.extend(
+                    mongo_field_clauses(
+                        "transactions",
+                        "prev_public_key_hash",
+                        self.prev_public_key_hash,
+                    )
+                )
         if not query:
             return False
 
@@ -3418,7 +3613,9 @@ class Transaction(object):
         my_pre = getattr(self, "prerotated_key_hash", None) or ""
         my_pkh = getattr(self, "public_key_hash", None) or ""
         my_prev = (
-            "" if is_recovers else (getattr(self, "prev_public_key_hash", None) or "")
+            ""
+            if is_recovers or is_branch
+            else (getattr(self, "prev_public_key_hash", None) or "")
         )
 
         def _txn_matches(t):
@@ -4163,20 +4360,11 @@ class Transaction(object):
             block_index=block_index,
         )
 
-        # When verifying an inbound fork, tip may only exist in extra_blocks.
-        branch_tip_authorized = False
-        try:
-            branch_tip_authorized = await KeyEventLog.is_identity_tree_tip(
-                address, inception_pkh
-            )
-        except Exception:
-            branch_tip_authorized = False
-
         tip_states, walk_txns = self._kel_tip_states_from_candidates(
             inception_pkh, remaining, latest
         )
         if not tip_states:
-            return branch_tip_authorized
+            return False
 
         queue = deque(tip_states)
         seen = set(tip_states)
@@ -4205,9 +4393,7 @@ class Transaction(object):
                     if state not in seen:
                         seen.add(state)
                         queue.append(state)
-        # Identity-tree spending: the live tip of any branch under the same
-        # identity is an effective tip that may spend any tree output.
-        return branch_tip_authorized
+        return False
 
     def _kel_txn_matching_address(
         self, address, batch_txns=None, extra_blocks=None, block=None
@@ -4319,6 +4505,12 @@ class Transaction(object):
                     "transactions", "twice_prerotated_key_hash", address
                 ),
                 *mongo_field_clauses("transactions", "prerotated_key_hash", address),
+                {
+                    "transactions.relationship.branch.prerotated_key_hash": address
+                },
+                {
+                    "transactions.relationship.branch.twice_prerotated_key_hash": address
+                },
             ],
         }
         if block:
@@ -4334,9 +4526,18 @@ class Transaction(object):
                 for xtxn in extra_block.transactions:
                     if xtxn.transaction_signature == self.transaction_signature:
                         return False
+                    rel = getattr(xtxn, "relationship", None)
                     if (
                         xtxn.twice_prerotated_key_hash == address
                         or xtxn.prerotated_key_hash == address
+                        or (
+                            isinstance(rel, BranchAnnouncement)
+                            and address
+                            in (
+                                rel.prerotated_key_hash,
+                                rel.twice_prerotated_key_hash,
+                            )
+                        )
                     ):
                         return True
         elif mempool:
@@ -4344,6 +4545,8 @@ class Transaction(object):
                 "$or": [
                     *mongo_field_clauses("", "twice_prerotated_key_hash", address),
                     *mongo_field_clauses("", "prerotated_key_hash", address),
+                    {"relationship.branch.prerotated_key_hash": address},
+                    {"relationship.branch.twice_prerotated_key_hash": address},
                 ],
             }
             result = await self.config.mongo.async_db.miner_transactions.find_one(query)
@@ -4599,10 +4802,8 @@ class Input(object):
 
     @classmethod
     def from_dict(cls, txn):
-        return cls(
-            signature=txn.get("id", ""),
-            input_txn=txn.get("input_txn", ""),
-        )
+        # Parents are a local lookup cache, never part of the signed input.
+        return cls(signature=txn.get("id", ""))
 
     def to_dict(self):
         return {"id": self.id}

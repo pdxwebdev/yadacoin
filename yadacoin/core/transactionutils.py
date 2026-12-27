@@ -402,15 +402,17 @@ class TU(object):  # Transaction Utilities
         from yadacoin.core.pqkeychain import pq_kel_key
         from yadacoin.core.pqv8 import build_pq_multi_rotation_txn
         from yadacoin.core.transaction import (
+            UNITS_PER_COIN,
             Input,
             NotEnoughMoneyException,
             TooManyInputsException,
+            amount_units,
         )
 
         fee = 0.0
         if not outputs:
             outputs = [{"to": to, "value": float(value)}]
-        payment_total = sum(float(o.get("value") or 0) for o in outputs) + float(fee)
+        payment_total = sum(amount_units(o["value"]) for o in outputs) + amount_units(fee)
         if payment_total <= 0:
             raise ValueError("payment value must be positive")
 
@@ -465,10 +467,20 @@ class TU(object):  # Transaction Utilities
                 f"{tip_pre} (SECOND_FACTOR or PQ chain out of sync)"
             )
 
-        kel_addresses = await KeyEventLog.get_kel_addresses(
-            address=tip_pkh, onchain_only=True
-        )
-        if is_fused:
+        tree_rules = config.LatestBlock.block.index + 1 >= CHAIN.KEL_TREE_SPENDING_FORK
+        if tree_rules:
+            kel_addresses = set(await KeyEventLog.spending_addresses(raw_latest))
+            kel_addresses.update(
+                await KeyEventLog.get_kel_addresses(address=tip_pkh)
+            )
+            kel_addresses.update(
+                {tip_pre, latest.twice_prerotated_key_hash}
+            )
+        else:
+            kel_addresses = await KeyEventLog.get_kel_addresses(
+                address=tip_pkh, onchain_only=True
+            )
+        if is_fused and not tree_rules:
             kel_address_set = set(kel_addresses or ())
             for entry in (raw_latest, *fused_halves):
                 for attr in (
@@ -486,7 +498,7 @@ class TU(object):  # Transaction Utilities
 
         utxo_result = await config.BU.get_unspent_outputs(
             tip_pkh,
-            amount_needed=payment_total,
+            amount_needed=payment_total / UNITS_PER_COIN,
             min_value=0,
             max_utxos=CHAIN.MAX_INPUTS,
         )
@@ -497,20 +509,22 @@ class TU(object):  # Transaction Utilities
             raise NotEnoughMoneyException("not enough money")
 
         input_objs = []
-        input_sum = 0.0
+        input_sum = 0
+        seen = set()
         for u in unspent:
             uid = u.get("id") or u.get("transaction_signature")
-            if not uid:
+            if not uid or uid in seen:
                 continue
+            seen.add(uid)
             parent = await config.BU.get_transaction_by_id(uid, instance=True)
             if parent is None:
                 continue
-            credited = 0.0
+            credited = 0
             for out in parent.outputs or []:
                 if float(out.value) <= 0:
                     continue
                 if str(out.to) in kel_addresses:
-                    credited += float(out.value)
+                    credited += amount_units(out.value, historical=True)
             if credited <= 0:
                 continue
             inp = Input(signature=uid)
@@ -532,6 +546,7 @@ class TU(object):  # Transaction Utilities
             second_factor=second_factor,
             outputs=outputs,
             inputs=input_objs,
+            spending_addresses=kel_addresses,
             rotations=CHAIN.MAX_ROTATIONS_PER_TXN,
             fee=float(fee),
             txn_time=int(_time.time()),
@@ -585,17 +600,19 @@ class TU(object):  # Transaction Utilities
         from yadacoin.core.keyeventlog import KeyEventLog, verify_kel_step
         from yadacoin.core.keyrotation import NodeKeyRotationManager, derive_secure_path
         from yadacoin.core.transaction import (
+            UNITS_PER_COIN,
             Input,
             NotEnoughMoneyException,
             Output,
             TooManyInputsException,
             Transaction,
+            amount_units,
         )
 
         fee = 0.0
         if not outputs:
             outputs = [{"to": to, "value": float(value)}]
-        payment_total = sum(float(o.get("value") or 0) for o in outputs) + float(fee)
+        payment_total = sum(amount_units(o["value"]) for o in outputs) + amount_units(fee)
         if payment_total <= 0:
             raise ValueError("payment value must be positive")
 
@@ -687,10 +704,9 @@ class TU(object):  # Transaction Utilities
         if not kel_addresses:
             kel_addresses = frozenset({tip_pkh, tip_pre, tip_twice})
 
-        needed = payment_total
         utxo_result = await config.BU.get_unspent_outputs(
             tip_pkh,
-            amount_needed=needed,
+            amount_needed=payment_total / UNITS_PER_COIN,
             min_value=0,
             max_utxos=CHAIN.MAX_INPUTS,
         )
@@ -701,37 +717,39 @@ class TU(object):  # Transaction Utilities
             raise NotEnoughMoneyException("not enough money")
 
         input_objs = []
-        input_sum = 0.0
+        input_sum = 0
+        seen = set()
         for u in unspent:
             uid = u.get("id") or u.get("transaction_signature")
-            if not uid:
+            if not uid or uid in seen:
                 continue
+            seen.add(uid)
             parent = await config.BU.get_transaction_by_id(uid, instance=True)
             if parent is None:
                 continue
-            credited = 0.0
+            credited = 0
             for out in parent.outputs or []:
                 if float(out.value) <= 0:
                     continue
                 if str(out.to) in kel_addresses:
-                    credited += float(out.value)
+                    credited += amount_units(out.value, historical=True)
             if credited <= 0:
                 continue
             inp = Input(signature=uid)
             inp.input_txn = parent
             input_sum += credited
             input_objs.append(inp)
-            if input_sum >= needed:
+            if input_sum >= payment_total:
                 break
 
-        if input_sum < needed:
+        if input_sum < payment_total:
             raise NotEnoughMoneyException("not enough money")
         if len(input_objs) > CHAIN.MAX_INPUTS:
             raise TooManyInputsException(
                 f"too many inputs: {len(input_objs)} > {CHAIN.MAX_INPUTS}"
             )
 
-        change = float(input_sum - needed)
+        change = (input_sum - payment_total) / UNITS_PER_COIN
         # Change + 0-value link to Kn+2 (U.prerotated must equal tip.twice).
         out_list = [Output(to=kn2_pkh, value=change if change > 0 else 0.0)]
         for o in outputs:

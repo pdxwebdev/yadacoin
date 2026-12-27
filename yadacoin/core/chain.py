@@ -153,6 +153,8 @@ class CHAIN(object):
     # Device branches are a distinct typed branch: a wallet rotation signs the
     # branch root committing the device's precommitments.
     KEL_BRANCH_DEVICE_FORK = 628000
+    # Apply the ledger-only identity and value rules with the device release.
+    KEL_TREE_SPENDING_FORK = 628000
     # Optional BranchAnnouncement.identity_announcement (identity announcement
     # txn id) is included in the relationship_hash preimage when set. Absent
     # keeps the historical preimage. Below this height a non-empty value is

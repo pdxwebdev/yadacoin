@@ -30,10 +30,19 @@ where:
   Kp0 = derive(K_n, peer_factor)   # first public branch signer
   Kp1 = derive(Kp0, peer_factor)   # first branch entry's prerotated_key_hash
 
-Off-chain first branch entry:
+Off-chain peer first branch entry (local auth ratchet):
   public_key_hash      = relationship.prerotated_key_hash   # addr(Kp0)
   prerotated_key_hash  = relationship.twice_prerotated_key_hash  # addr(Kp1)
   prev_public_key_hash = main confirming.public_key_hash
+
+On-chain consensus branch root (spend / branch lineage):
+  public_key_hash      = relationship.prerotated_key_hash
+  prerotated_key_hash  = relationship.twice_prerotated_key_hash
+  prev_public_key_hash = announcing transaction's public_key_hash
+  twice_prerotated_key_hash = next branch key addr(Kp2)
+
+Naming the announcing entry as predecessor lets any validator verify the branch
+link locally from the signed announcement, without node-local branch state.
 """
 
 BRANCH_TYPE_PEER = "peer"

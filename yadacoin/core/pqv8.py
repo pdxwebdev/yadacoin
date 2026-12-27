@@ -3,7 +3,15 @@
 from yadacoin.core import pqcrypto
 import hashlib
 from yadacoin.core.chain import CHAIN
-from yadacoin.core.transaction import Input, Output, Transaction
+from yadacoin.core.transaction import (
+    UNITS_PER_COIN,
+    Input,
+    InvalidTransactionException,
+    NotEnoughMoneyException,
+    Output,
+    Transaction,
+    amount_units,
+)
 
 
 def _public_hex(public_key):
@@ -165,8 +173,20 @@ async def build_pq_multi_rotation_txn(
     relationship="",
     txn_time=0,
     start_index=0,
+    spending_addresses=None,
+    prev_public_key_hash=None,
+    inception_public_key_hash=None,
+    counter=None,
 ):
-    """Build a v8 fused KEL transaction from the deterministic PQ key chain."""
+    """Build a v8 fused KEL transaction from the deterministic PQ key chain.
+
+    For a consensus on-chain branch root pass ``tip=None`` and
+    ``prev_public_key_hash`` equal to the announcing ``BranchAnnouncement``
+    transaction's ``public_key_hash``.  The first two derived keys must match
+    the branch commitment (``prerotated_key_hash`` /
+    ``twice_prerotated_key_hash``).  Subsequent branch spends use the branch
+    tip as ``tip`` and link normally.
+    """
     import hashlib
 
     from yadacoin.core.dualrotation import KELRotationElement
@@ -184,8 +204,11 @@ async def build_pq_multi_rotation_txn(
         for offset in range(rotations + 2)
     ]
     tip_pkh = getattr(tip, "public_key_hash", "") or ""
+    if prev_public_key_hash is not None:
+        previous_key_hash = prev_public_key_hash
+    else:
+        previous_key_hash = tip_pkh
     elements = []
-    previous_key_hash = tip_pkh
     for index in range(rotations):
         _current_priv, _current_pub, current_addr = keys[index]
         _next_priv, _next_pub, next_addr = keys[index + 1]
@@ -201,23 +224,37 @@ async def build_pq_multi_rotation_txn(
         )
         previous_key_hash = current_addr
     tip_counter = getattr(tip, "counter", None)
-    inception = getattr(tip, "inception_public_key_hash", None) or tip_pkh
-    input_items = list(inputs or [])
-    payment_total = sum(float(item["value"]) for item in outputs) + float(fee)
-    input_sum = sum(
-        float(out.value)
-        for inp in input_items
-        for out in (getattr(getattr(inp, "input_txn", None), "outputs", None) or [])
-        if getattr(inp, "input_txn", None) is not None
+    inception = (
+        inception_public_key_hash
+        or getattr(tip, "inception_public_key_hash", None)
+        or tip_pkh
     )
-    change = float(input_sum - payment_total)
+    input_items = list(inputs or [])
     out_list = []
     if input_items:
-        out_list.append(
-            Output(
-                to=elements[0].prerotated_key_hash,
-                value=change if change > 0 else 0.0,
+        if len({item.id for item in input_items}) != len(input_items):
+            raise InvalidTransactionException("Duplicate input id")
+        owned = set(spending_addresses or ())
+        owned.update(element.public_key_hash for element in elements)
+        if tip_pkh:
+            owned.add(tip_pkh)
+        if previous_key_hash:
+            owned.add(previous_key_hash)
+        change = -amount_units(fee) - amount_units(masternode_fee)
+        change -= sum(amount_units(o["value"]) for o in outputs)
+        for item in input_items:
+            credit = sum(
+                amount_units(out.value, historical=True)
+                for out in getattr(item.input_txn, "outputs", ())
+                if out.to in owned
             )
+            if not credit:
+                raise NotEnoughMoneyException("Input has no owned outputs")
+            change += credit
+        if change < 0:
+            raise NotEnoughMoneyException("not enough money")
+        out_list.append(
+            Output(to=elements[0].prerotated_key_hash, value=change / UNITS_PER_COIN)
         )
     for item in outputs:
         out_list.append(Output(to=item["to"], value=float(item["value"])))
@@ -239,7 +276,11 @@ async def build_pq_multi_rotation_txn(
         masternode_fee=float(masternode_fee),
         relationship=relationship,
         relationship_hash=relationship_hash,
-        counter=(int(tip_counter) + 1) if tip_counter is not None else None,
+        counter=(
+            counter
+            if counter is not None
+            else ((int(tip_counter) + 1) if tip_counter is not None else None)
+        ),
         inception_public_key_hash=inception,
         rotations=elements,
     )

@@ -32,6 +32,7 @@ from yadacoin.core.recoveryannouncement import (
     RecoveryProof,
     RecoveryTransition,
 )
+from yadacoin.core.revocationannouncement import RevocationAnnouncement
 from yadacoin.core.transaction import Transaction
 
 if TYPE_CHECKING:
@@ -346,6 +347,375 @@ def get_branch_commit_next(txn: Transaction):
     return None
 
 
+def is_branch_link(previous, current) -> bool:
+    """True when *current* is a branch root committed by *previous*.
+
+    A branch root names the announcing KEL entry as its predecessor and its
+    first two signing keys must equal the signed BranchAnnouncement commits.
+    This is an additional child alongside the announcing chain's normal
+    hash-linked rotation.
+    """
+    if previous is None or current is None:
+        return False
+    commit = get_branch_commit(previous)
+    commit_next = get_branch_commit_next(previous)
+    if not commit or not commit_next:
+        return False
+    if not getattr(previous, "public_key_hash", None):
+        return False
+    return (
+        getattr(current, "prev_public_key_hash", None)
+        == getattr(previous, "public_key_hash", None)
+        and getattr(current, "public_key_hash", None) == commit
+        and getattr(current, "prerotated_key_hash", None) == commit_next
+    )
+
+
+class IdentityChainView:
+    """Deterministic chain view for identity resolution.
+
+    Only signed KEL transactions from confirmed blocks below the block under
+    validation, earlier candidate blocks, the current block batch and (for
+    mempool submission checks only) the mempool are visible.  The node-local
+    ``key_event_log`` collection is never consulted.
+    """
+
+    def __init__(
+        self,
+        *,
+        block_index=None,
+        batch_txns=None,
+        extra_blocks=None,
+        use_mempool=False,
+    ):
+        self.block_index = int(block_index) if block_index is not None else None
+        self.batch_txns = []
+        for txn in batch_txns or ():
+            if isinstance(txn, dict):
+                txn = Transaction.from_dict(txn)
+            if txn is not None:
+                self.batch_txns.append(txn)
+        self.extra_blocks = []
+        for block in extra_blocks or ():
+            index = getattr(block, "index", None)
+            if index is None:
+                continue
+            if self.block_index is not None and int(index) >= self.block_index:
+                continue
+            self.extra_blocks.append(block)
+        self.fork_indices = {int(b.index) for b in self.extra_blocks}
+        self.use_mempool = bool(use_mempool)
+        self._cache = {}
+
+    def _batch(self, predicate):
+        for txn in self.batch_txns:
+            try:
+                if predicate(txn):
+                    return txn
+            except Exception:
+                continue
+        return None
+
+    def _extra(self, predicate):
+        for block in self.extra_blocks:
+            for txn in getattr(block, "transactions", None) or ():
+                try:
+                    if predicate(txn):
+                        return txn
+                except Exception:
+                    continue
+        return None
+
+    def _index_filter(self):
+        if self.block_index is None:
+            return None
+        query = {"$lt": self.block_index}
+        if self.fork_indices:
+            query["$nin"] = sorted(self.fork_indices)
+        return query
+
+    async def _query_field(self, field, value):
+        clause = _blocks_kel_or(field.upper(), value)
+        match = dict(clause)
+        index_query = self._index_filter()
+        if index_query is not None:
+            match["index"] = index_query
+        pipeline = [
+            {"$match": match},
+            {"$unwind": "$transactions"},
+            {"$match": clause},
+            {"$sort": {"index": -1}},
+            {"$limit": 1},
+        ]
+        rows = await Config().mongo.async_db.blocks.aggregate(pipeline).to_list(
+            length=1
+        )
+        if not rows:
+            return None
+        return Transaction.from_dict(rows[0]["transactions"])
+
+    async def _query_relationship(self, field_path, value, predicate):
+        query = {field_path: value}
+        index_query = self._index_filter()
+        if index_query is not None:
+            query["index"] = index_query
+        cursor = Config().mongo.async_db.blocks.find(query, {"transactions": 1})
+        async for doc in cursor:
+            for stored in doc.get("transactions") or ():
+                txn = Transaction.from_dict(stored)
+                if predicate(txn):
+                    return txn
+        if self.use_mempool:
+            cursor = Config().mongo.async_db.miner_transactions.find(
+                {field_path.replace("transactions.", ""): value}
+            )
+            async for doc in cursor:
+                txn = Transaction.from_dict(doc)
+                if predicate(txn):
+                    return txn
+        return None
+
+    async def find_by_field(self, field, value):
+        if not value:
+            return None
+        key = (field, value)
+        if key in self._cache:
+            return self._cache[key]
+        candidate = self._batch(lambda t: getattr(t, field, None) == value)
+        if candidate is None:
+            candidate = self._extra(lambda t: getattr(t, field, None) == value)
+        if candidate is None:
+            candidate = await self._query_field(field, value)
+        self._cache[key] = candidate
+        return candidate
+
+    async def find_by_pkh(self, pkh):
+        return await self.find_by_field("public_key_hash", pkh)
+
+    async def find_by_branch_commit(self, address):
+        if not address:
+            return None
+        key = ("branch_commit", address)
+        if key in self._cache:
+            return self._cache[key]
+
+        def matches(txn):
+            rel = getattr(txn, "relationship", None)
+            return isinstance(rel, BranchAnnouncement) and address in (
+                rel.prerotated_key_hash,
+                rel.twice_prerotated_key_hash,
+            )
+
+        candidate = self._batch(matches)
+        if candidate is None:
+            candidate = self._extra(matches)
+        if candidate is None:
+            candidate = await self._query_relationship(
+                "transactions.relationship.branch.prerotated_key_hash",
+                address,
+                matches,
+            )
+        if candidate is None:
+            candidate = await self._query_relationship(
+                "transactions.relationship.branch.twice_prerotated_key_hash",
+                address,
+                matches,
+            )
+        self._cache[key] = candidate
+        return candidate
+
+    async def revocations_for(self, announcement_id):
+        if not announcement_id:
+            return []
+
+        def matches(txn):
+            rel = getattr(txn, "relationship", None)
+            return (
+                isinstance(rel, RevocationAnnouncement)
+                and rel.grant_transaction_id == announcement_id
+            )
+
+        found = []
+        for txn in self.batch_txns:
+            if matches(txn):
+                found.append(txn)
+        for block in self.extra_blocks:
+            for txn in getattr(block, "transactions", None) or ():
+                if matches(txn):
+                    found.append(txn)
+        query = {
+            "transactions.relationship.revocation.grant_transaction_id": announcement_id
+        }
+        index_query = self._index_filter()
+        if index_query is not None:
+            query["index"] = index_query
+        cursor = Config().mongo.async_db.blocks.find(query, {"transactions": 1})
+        async for doc in cursor:
+            for stored in doc.get("transactions") or ():
+                txn = Transaction.from_dict(stored)
+                if matches(txn):
+                    found.append(txn)
+        if self.use_mempool:
+            cursor = Config().mongo.async_db.miner_transactions.find(
+                {"relationship.revocation.grant_transaction_id": announcement_id}
+            )
+            async for doc in cursor:
+                txn = Transaction.from_dict(doc)
+                if matches(txn):
+                    found.append(txn)
+        return found
+
+
+def _kel_entry_parts(txn):
+    rotations = getattr(txn, "rotations", None) or ()
+    return list(rotations) + [txn]
+
+
+def _kel_chain_fields(txn):
+    entry = txn.rotations[0] if getattr(txn, "rotations", None) else txn
+    return entry
+
+
+def _kel_entry_for_pkh(txn, pkh):
+    for entry in getattr(txn, "rotations", None) or ():
+        if getattr(entry, "public_key_hash", None) == pkh:
+            return entry
+    if getattr(txn, "public_key_hash", None) == pkh:
+        return txn
+    return None
+
+
+def _branch_commits(txn):
+    rel = getattr(txn, "relationship", None)
+    if isinstance(rel, BranchAnnouncement):
+        return rel.prerotated_key_hash, rel.twice_prerotated_key_hash
+    return None, None
+
+
+async def resolve_kel_identity(txn, *, view=None, use_mempool=False):
+    """Resolve the canonical identity root of *txn* from signed KEL ancestry.
+
+    Returns ``{"root", "announcements", "branch", "view"}`` or None.
+    Branch roots are accepted only through ``is_branch_link`` (a signed
+    BranchAnnouncement commitment); no local branch database is consulted.
+    """
+    view = view or IdentityChainView(use_mempool=use_mempool)
+    current = txn
+    seen = set()
+    announcements = []
+    branch = False
+    while current is not None:
+        for entry in _kel_entry_parts(current):
+            pkh = getattr(entry, "public_key_hash", None) or ""
+            if not pkh:
+                return None
+            entry_public_key = getattr(entry, "public_key", None)
+            if not entry_public_key and entry is current:
+                entry_public_key = getattr(current, "public_key", None)
+            if entry_public_key:
+                try:
+                    if pkh != public_key_address(entry_public_key):
+                        return None
+                except Exception:
+                    return None
+        fields = _kel_chain_fields(current)
+        sig = getattr(current, "transaction_signature", None)
+        if sig:
+            if sig in seen:
+                return None
+            seen.add(sig)
+        prev = getattr(fields, "prev_public_key_hash", None) or ""
+        if not prev:
+            return {
+                "root": getattr(fields, "public_key_hash", None),
+                "announcements": announcements,
+                "branch": branch,
+                "view": view,
+            }
+        parent = await view.find_by_pkh(prev)
+        if parent is None:
+            return None
+        parent_fields = _kel_entry_for_pkh(parent, prev)
+        if parent_fields is None:
+            return None
+        commit, commit_next = _branch_commits(parent)
+        if (
+            commit
+            and commit_next
+            and getattr(fields, "prev_public_key_hash", None) == prev
+            and getattr(fields, "public_key_hash", None) == commit
+            and getattr(fields, "prerotated_key_hash", None) == commit_next
+        ):
+            announcements.append(parent)
+            branch = True
+        elif not (
+            getattr(parent_fields, "public_key_hash", None) == prev
+            and getattr(parent_fields, "prerotated_key_hash", None)
+            == getattr(fields, "public_key_hash", None)
+            and getattr(parent_fields, "twice_prerotated_key_hash", None)
+            == getattr(fields, "prerotated_key_hash", None)
+        ):
+            return None
+        current = parent
+        if len(seen) > 10000:
+            return None
+    return None
+
+
+async def announcement_is_revoked(announcement_txn, identity_root, view):
+    ann_id = getattr(announcement_txn, "transaction_signature", None)
+    if not ann_id:
+        return False
+    for revocation in await view.revocations_for(ann_id):
+        info = await resolve_kel_identity(revocation, view=view)
+        if info and info["root"] == identity_root and not info["branch"]:
+            return True
+    return False
+
+
+async def resolve_authorized_identity(txn, *, view=None, use_mempool=False):
+    info = await resolve_kel_identity(txn, view=view, use_mempool=use_mempool)
+    if info is None:
+        return None
+    for announcement in info["announcements"]:
+        if await announcement_is_revoked(announcement, info["root"], info["view"]):
+            return None
+    return info
+
+
+async def address_is_owned_by_identity(address, identity_root, view):
+    if not address or not identity_root:
+        return False
+    if address == identity_root:
+        return True
+    if ("identity_owner", address, identity_root) in view._cache:
+        return view._cache[("identity_owner", address, identity_root)]
+    candidate = await view.find_by_pkh(address)
+    if candidate is None:
+        candidate = await view.find_by_field("prerotated_key_hash", address)
+    if candidate is None:
+        candidate = await view.find_by_field("twice_prerotated_key_hash", address)
+    if candidate is None:
+        candidate = await view.find_by_branch_commit(address)
+    result = False
+    if candidate is not None:
+        info = await resolve_kel_identity(candidate, view=view)
+        result = bool(info and info["root"] == identity_root)
+    view._cache[("identity_owner", address, identity_root)] = result
+    return result
+
+
+async def identity_root_of_txn(txn, view):
+    """Identity root used for spent-input conflict detection."""
+    if getattr(txn, "are_kel_fields_populated", lambda: False)():
+        info = await resolve_kel_identity(txn, view=view)
+        return info["root"] if info else None
+    try:
+        return public_key_address(txn.public_key)
+    except Exception:
+        return None
+
+
 def is_branch_root_entry(txn: Transaction) -> bool:
     """Forward-looking: first on-chain branch-lineage entry.
 
@@ -493,6 +863,25 @@ def classify_key_event_flag(txn: Transaction) -> KeyEventFlag:
     return KeyEventFlag.UNCONFIRMED
 
 
+def branch_root_fork_active(block_index=None) -> bool:
+    """True when consensus on-chain branch-root links are active.
+
+    Uses the explicit block height when verifying a block and the next block
+    height for mempool work.  Fails closed when no height can be determined.
+    """
+    if block_index is not None:
+        try:
+            height = int(block_index)
+        except (TypeError, ValueError):
+            return False
+    else:
+        try:
+            height = int(Config().LatestBlock.block.index) + 1
+        except Exception:
+            return False
+    return height >= CHAIN.KEL_TREE_SPENDING_FORK
+
+
 def kel_hash_links_ok(previous: Transaction, current: Transaction) -> None:
     """Raise KELException if *current* does not hash-link to *previous*."""
     if previous.public_key_hash != current.prev_public_key_hash:
@@ -500,6 +889,8 @@ def kel_hash_links_ok(previous: Transaction, current: Transaction) -> None:
             "Mismatch: previous.public_key_hash does not match current.prev_public_key_hash",
             txn=current,
         )
+    if is_branch_link(previous, current):
+        return
     if previous.prerotated_key_hash != current.public_key_hash:
         raise KELException(
             "Mismatch: previous.prerotated_key_hash does not match current.public_key_hash",
@@ -574,7 +965,9 @@ def _verify_kel_step_single(
     prev_flag = classify_key_event_flag(previous)
     curr_flag = classify_key_event_flag(current)
 
-    if not kel_successor_flag_allowed(prev_flag, curr_flag):
+    if not is_branch_link(previous, current) and not kel_successor_flag_allowed(
+        prev_flag, curr_flag
+    ):
         raise KELException(
             f"Invalid KEL succession: {prev_flag.value} -> {curr_flag.value}",
             txn=current,
@@ -620,7 +1013,7 @@ async def get_latest_onchain_tip_for_txn(txn: Transaction):
         return None
 
 
-async def is_mempool_kel_root(txn: Transaction) -> tuple:
+async def is_mempool_kel_root(txn: Transaction, block_index=None) -> tuple:
     """Return ``(is_root, onchain_parent_txn_or_None)`` for block generation.
 
     Roots are:
@@ -653,14 +1046,25 @@ async def is_mempool_kel_root(txn: Transaction) -> tuple:
     if parent_txn.public_key_hash != txn.prev_public_key_hash:
         return False, None
 
-    # Parent must be the latest on-chain tip (no on-chain child).
-    onchain_child = await parent_ke.get_onchain_child()
-    if onchain_child is not None:
-        child_txn = getattr(onchain_child, "txn", onchain_child)
-        if getattr(child_txn, "transaction_signature", None) != getattr(
-            txn, "transaction_signature", None
-        ):
+    if is_branch_link(parent_txn, txn):
+        # A branch root is the first use of a committed branch key. It may
+        # coexist with the announcing chain's normal confirming child.
+        if not branch_root_fork_active(block_index):
             return False, None
+        existing = await IdentityChainView().find_by_pkh(txn.public_key_hash)
+        if existing is not None and getattr(
+            existing, "transaction_signature", None
+        ) != getattr(txn, "transaction_signature", None):
+            return False, None
+    else:
+        # Parent must be the latest on-chain tip (no on-chain child).
+        onchain_child = await parent_ke.get_onchain_child()
+        if onchain_child is not None:
+            child_txn = getattr(onchain_child, "txn", onchain_child)
+            if getattr(child_txn, "transaction_signature", None) != getattr(
+                txn, "transaction_signature", None
+            ):
+                return False, None
 
     try:
         verify_kel_step(parent_txn, txn, previous_onchain=True, latest_entry=parent_txn)
@@ -732,6 +1136,8 @@ def walk_unique_confirming_extension(base_tip, candidates):
             try:
                 kid_flag = classify_key_event_flag(kid)
             except Exception:
+                continue
+            if is_branch_link(prev, kid):
                 continue
             if not kel_successor_flag_allowed(prev_flag, kid_flag):
                 continue
@@ -1283,6 +1689,23 @@ class KeyEvent:
                 is_confirming = looks_like_confirming_key_event(self.txn)
 
             parent = await self.get_onchain_parent()
+            if parent and parent.get("key_event"):
+                _entry_fields = (
+                    self.txn.rotations[0]
+                    if getattr(self.txn, "rotations", None)
+                    else self.txn
+                )
+                self.txn._branch_root_link = is_branch_link(
+                    parent["key_event"].txn, _entry_fields
+                )
+                if self.txn._branch_root_link and not branch_root_fork_active(
+                    block_index
+                ):
+                    raise KELException(
+                        "Branch root key event not allowed before fork height "
+                        f"{CHAIN.KEL_TREE_SPENDING_FORK}",
+                        txn=self.txn,
+                    )
             if not parent:
                 if is_confirming:
                     if use_mempool:
@@ -1492,20 +1915,21 @@ class KeyEvent:
 
             txn = Transaction.from_dict(result[0]["transactions"])
             # When the child declares a prev, the parent must be that address.
-            # A fused v8 parent's confirming half is the actual KEL tip.
-            if prev and txn.public_key_hash != prev:
-                if getattr(txn, "rotations", None):
-                    halves = iter_key_event_txns(txn)
-                    match = next(
-                        (half for half in halves if half.public_key_hash == prev),
-                        None,
-                    )
-                    if match is not None:
-                        txn = match
-                    else:
-                        return None
-                else:
+            # A fused v8 parent is resolved to the matching rotation element:
+            # the first half can carry a relationship (e.g. a branch
+            # announcement), while the last half is the normal KEL tip.
+            if prev and getattr(txn, "rotations", None):
+                halves = iter_key_event_txns(txn)
+                match = next(
+                    (half for half in halves if half.public_key_hash == prev),
+                    None,
+                )
+                if match is not None:
+                    txn = match
+                elif txn.public_key_hash != prev:
                     return None
+            elif prev and txn.public_key_hash != prev:
+                return None
             try:
                 block_proxy = type(
                     "BlockProxy",
@@ -1566,15 +1990,22 @@ class KeyEvent:
             return {"key_event": key_event}
         return None
 
-    def _txn_is_kel_child(self, txn, exclude_txn_sig=None, direct_only=False):
+    def _txn_is_kel_child(
+        self, txn, exclude_txn_sig=None, direct_only=False, include_branch=False
+    ):
         """True if *txn* links as a KEL child of this entry (not self).
 
         When ``direct_only`` is True, only ``prev_public_key_hash == our
         public_key_hash`` counts.  Used for same-block batch checks where a
         single direct child is valid and prerotated/twice hop matches would
         false-positive on unconfirmed+confirming pairs.
+
+        Branch-root children are excluded unless ``include_branch`` is set;
+        they occupy a committed branch slot rather than the normal next slot.
         """
         if txn is None:
+            return False
+        if not include_branch and is_branch_link(self.txn, txn):
             return False
         pkh = self.txn.public_key_hash or ""
         pre = self.txn.prerotated_key_hash or ""
@@ -1842,21 +2273,31 @@ class KELHashCollection:
                 )
             self.public_key_hashes[transaction.public_key_hash] = transaction
 
+        existing_prev = self.prev_public_key_hashes.get(
+            transaction.prev_public_key_hash
+        )
+        branch_exempt = (
+            is_branch_root_entry(transaction)
+            or getattr(transaction, "_branch_root_link", False)
+            or is_branch_link(
+                self.public_key_hashes.get(transaction.prev_public_key_hash),
+                transaction,
+            )
+        )
         if transaction.prev_public_key_hash:
-            # Branch-root entries (forward-looking on-chain first branch txn)
-            # and recovers-inceptions intentionally share a prev_public_key_hash
-            # with main-line structure; exclude them from the blunt uniqueness rule.
+            # Branch roots share their predecessor with normal-line structure
+            # (the branch root names the announcing entry while the announcement
+            # also confirms the next main key); exclude verified branch links
+            # from the blunt uniqueness rule.
             if (
                 not is_recovers_inception(transaction)
-                and not is_branch_root_entry(transaction)
-                and transaction.prev_public_key_hash in self.prev_public_key_hashes
+                and not branch_exempt
+                and existing_prev is not None
             ):
                 raise KELHashCollectionException(
                     "Duplication key event in mempool. Removing. (prev_public_key_hash)"
                 )
-            if not is_recovers_inception(transaction) and not is_branch_root_entry(
-                transaction
-            ):
+            if not is_recovers_inception(transaction) and not branch_exempt:
                 self.prev_public_key_hashes[transaction.prev_public_key_hash] = (
                     transaction
                 )
@@ -1944,14 +2385,42 @@ class KeyEventLog:
         # use is entire_log[-1]), so get_latest is used instead of rebuilding
         # the whole chain.
         latest_entry = await KeyEventLog.get_latest(key_event.txn.public_key)
+        branch_link = bool(
+            result
+            and result["key_event"]
+            and is_branch_link(result["key_event"].txn, key_event.txn)
+        )
+        if branch_link and not branch_root_fork_active(block_index):
+            raise FatalKeyEventException(
+                "Branch root key event not allowed before fork height "
+                f"{CHAIN.KEL_TREE_SPENDING_FORK}"
+            )
         if result and result["key_event"]:
             # step 1.1: If found, check that this entry is the latest entry, if not, raise exception
-            onchain_child = await result["key_event"].get_onchain_child(
-                block_index=block_index,
-                batch_txns=batch_txns,
-                extra_blocks=extra_blocks,
-                exclude_txn_sig=getattr(key_event.txn, "transaction_signature", None),
-            )
+            if branch_link:
+                existing_branch = await IdentityChainView(
+                    block_index=block_index,
+                    batch_txns=batch_txns,
+                    extra_blocks=extra_blocks,
+                    use_mempool=bool(use_mempool and block_index is None),
+                ).find_by_pkh(key_event.txn.public_key_hash)
+                if existing_branch is not None and getattr(
+                    existing_branch, "transaction_signature", None
+                ) != getattr(key_event.txn, "transaction_signature", None):
+                    raise FatalKeyEventException(
+                        "branch root key is already used on chain.",
+                        other_txn_to_delete=hash_collection.prerotated_key_hashes.get(
+                            key_event.txn.twice_prerotated_key_hash
+                        ),
+                    )
+                onchain_child = None
+            else:
+                onchain_child = await result["key_event"].get_onchain_child(
+                    block_index=block_index,
+                    batch_txns=batch_txns,
+                    extra_blocks=extra_blocks,
+                    exclude_txn_sig=getattr(key_event.txn, "transaction_signature", None),
+                )
             if onchain_child:
                 # Parent already extended on-chain.  Allow only the identical
                 # already-on-chain entry (re-validation); any other child means
@@ -2555,6 +3024,38 @@ class KeyEventLog:
             self.confirming_key_event.verify_confirming(latest_entry)
             self.verify_links()
 
+        # 10. Branch root: signed BranchAnnouncement is the base and the
+        # branch's first entry is an unconfirmed spend with its confirming
+        # sibling in the same batch/mempool.
+        elif (
+            self.base_key_event
+            and self.unconfirmed_key_event
+            and self.confirming_key_event
+            and is_branch_link(
+                self.base_key_event.txn, self.unconfirmed_key_event.txn
+            )
+        ):
+            if self.base_key_event.status == KeyEventChainStatus.MEMPOOL:
+                self.base_key_event.verify_unconfirmed()
+            self.unconfirmed_key_event.verify_unconfirmed()
+            self.confirming_key_event.verify_confirming(latest_entry)
+            self.verify_links()
+
+        # 11. Branch root that is itself confirming-shaped (single-output
+        # rotation) with an unconfirmed announcing base.
+        elif (
+            self.base_key_event
+            and self.confirming_key_event
+            and not self.unconfirmed_key_event
+            and is_branch_link(
+                self.base_key_event.txn, self.confirming_key_event.txn
+            )
+        ):
+            if self.base_key_event.status == KeyEventChainStatus.MEMPOOL:
+                self.base_key_event.verify_unconfirmed()
+            self.confirming_key_event.verify_confirming(latest_entry)
+            self.verify_links()
+
         else:
             raise KELException(
                 "Invalid KEL scenario",
@@ -2581,6 +3082,18 @@ class KeyEventLog:
             return
 
     def verify_base_and_unconfirmed(self):
+        if is_branch_link(
+            self.base_key_event.txn, self.unconfirmed_key_event.txn
+        ):
+            if (
+                self.base_key_event.txn.public_key_hash
+                != self.unconfirmed_key_event.txn.prev_public_key_hash
+            ):
+                raise KELException(
+                    "Mismatch: branch announcement does not match branch root predecessor",
+                    txn=self.base_key_event.txn,
+                )
+            return
         if (
             self.base_key_event.txn.twice_prerotated_key_hash
             != self.unconfirmed_key_event.txn.prerotated_key_hash
@@ -2633,6 +3146,18 @@ class KeyEventLog:
             )
 
     def verify_base_and_confirming(self):
+        if is_branch_link(
+            self.base_key_event.txn, self.confirming_key_event.txn
+        ):
+            if (
+                self.base_key_event.txn.public_key_hash
+                != self.confirming_key_event.txn.prev_public_key_hash
+            ):
+                raise KELException(
+                    "Mismatch: branch announcement does not match branch root predecessor",
+                    txn=self.base_key_event.txn,
+                )
+            return
         if (
             self.base_key_event.txn.twice_prerotated_key_hash
             != self.confirming_key_event.txn.prerotated_key_hash
@@ -2985,7 +3510,7 @@ class KeyEventLog:
 
     @staticmethod
     async def is_identity_tree_tip(address, inception_pkh):
-        """True when *address* is the live tip of any branch of the identity.
+        """Local branch discovery only. This is not spending authority.
 
         The live tip is the highest-counter non-superseded doc for a branch;
         its ``public_key_hash`` is the current signer and its
@@ -3053,9 +3578,9 @@ class KeyEventLog:
         addresses = set(KeyEventLog.addresses_from_log(log))
         if address:
             addresses.add(address)
-        # Identity tree: include branch addresses (off-chain branch docs) so
-        # any address in the tree reports the full identity balance and UTXO
-        # selection can spend from the whole tree.
+        if onchain_only:
+            return frozenset(addresses)
+        # Include local branch addresses for discovery, not ledger validation.
         try:
             tree_inception = None
             for entry in log:
@@ -3266,6 +3791,75 @@ class KeyEventLog:
         return None
 
     @staticmethod
+    async def spending_addresses(txn, *, block_index=None, batch_txns=None, extra_blocks=None):
+        """Revealed signers on the spend's signed predecessor path.
+
+        A commitment to a future key is not proof that its owner joined this
+        identity. Neither local branch logs nor unsigned inception/counter tags
+        are part of this walk. The block validator verifies each event's signatures.
+        """
+        address = public_key_address(txn.public_key)
+        if not txn.are_kel_fields_populated():
+            return frozenset({address})
+
+        candidates = {}
+        replaced = set()
+
+        def add_candidate(entry):
+            tip = entry.rotations[-1] if entry.rotations else entry
+            if tip.public_key_hash:
+                candidates[tip.public_key_hash] = entry
+
+        for block in extra_blocks or ():
+            replaced.add(block.index)
+            if block_index is None or block.index < block_index:
+                for entry in block.transactions:
+                    add_candidate(entry)
+        for entry in batch_txns or ():
+            add_candidate(entry)
+
+        bounds = {}
+        if block_index is not None:
+            bounds["$lt"] = block_index
+        if replaced:
+            bounds["$nin"] = sorted(replaced)
+        addresses = set()
+        current = txn
+        while True:
+            for event in current.rotations or (current,):
+                signer = event.public_key_hash
+                if not signer or signer != public_key_address(event.public_key):
+                    raise KELException("KEL spend requires a revealed signer", txn=txn)
+                if signer in addresses:
+                    raise KELException("Repeated signer in spending history", txn=txn)
+                addresses.add(signer)
+
+            prev = current.prev_public_key_hash
+            if not prev:
+                return frozenset(addresses)
+            parent = candidates.get(prev)
+            if parent is None:
+                query = _blocks_kel_or("PUBLIC_KEY_HASH", prev)
+                if bounds:
+                    query["index"] = bounds
+                row = await Config().mongo.async_db.blocks.find_one(
+                    query,
+                    {"transactions": {"$elemMatch": _mempool_kel_or("PUBLIC_KEY_HASH", prev)}},
+                    sort=[("index", -1)],
+                )
+                if not row or not row.get("transactions"):
+                    raise KELException("Missing signed spending ancestor", txn=txn)
+                parent = Transaction.from_dict(row["transactions"][0])
+
+            tip = parent.rotations[-1] if parent.rotations else parent
+            if is_recovers_inception(current):
+                if tip.public_key_hash != prev:
+                    raise KELException("Unlinked recovery predecessor", txn=txn)
+            else:
+                kel_hash_links_ok(tip, current)
+            current = parent
+
+    @staticmethod
     async def is_same_kel(public_key_hash_a, public_key_hash_b, onchain_only=False):
         """Return True if *public_key_a* and *public_key_b* are in the same
         KEL (i.e., share the same inception), False otherwise.
@@ -3281,9 +3875,8 @@ class KeyEventLog:
         )
         if inception_a is None or inception_b is None:
             return False
-        return getattr(inception_a, "inception_public_key_hash", None) == getattr(
-            inception_b, "inception_public_key_hash", None
-        )
+        root = KeyEventLog._inception_tag(inception_a)
+        return bool(root and root == KeyEventLog._inception_tag(inception_b))
 
     @staticmethod
     async def kel_spend_conflict(
@@ -3320,52 +3913,24 @@ class KeyEventLog:
         except Exception:
             addr_b = None
 
-        # Authoritative path: both addresses resolve to inceptions.
-        if addr_a is not None and addr_b is not None:
-            try:
-                inception_obj_a = await KeyEventLog.get_inception(
-                    address=addr_a, onchain_only=onchain_only
-                )
-                inception_obj_b = await KeyEventLog.get_inception(
-                    address=addr_b, onchain_only=onchain_only
-                )
-            except Exception:
-                inception_obj_a = None
-                inception_obj_b = None
-            if inception_obj_a is not None and inception_obj_b is not None:
-                resolved_a = KeyEventLog._inception_tag(inception_obj_a)
-                resolved_b = KeyEventLog._inception_tag(inception_obj_b)
-                if resolved_a is not None and resolved_b is not None:
-                    return resolved_a == resolved_b
+        if addr_a and addr_a == addr_b:
+            return True
+        if not (addr_a or tag_a) or not (addr_b or tag_b):
+            return False
 
-        # One side tagged, other resolved on-chain.
-        if tag_a and not tag_b and addr_b:
-            try:
-                other = await KeyEventLog.get_inception(
-                    address=addr_b, onchain_only=onchain_only
-                )
-            except Exception:
-                other = None
-            other_tag = KeyEventLog._inception_tag(other)
-            if other_tag is not None:
-                return tag_a == other_tag
-        if tag_b and not tag_a and addr_a:
-            try:
-                other = await KeyEventLog.get_inception(
-                    address=addr_a, onchain_only=onchain_only
-                )
-            except Exception:
-                other = None
-            other_tag = KeyEventLog._inception_tag(other)
-            if other_tag is not None:
-                return tag_b == other_tag
+        # Resolve each side independently. A missing tip can use its locally
+        # derived tag; a failed lookup must not turn into permission to spend.
+        async def identity(address, tag):
+            if not address:
+                return tag
+            entry = await KeyEventLog.get_inception(
+                address=address, onchain_only=onchain_only
+            )
+            return KeyEventLog._inception_tag(entry) or tag or address
 
-        # Unresolvable tips: local tags only (must be derived, not peer-supplied).
-        if tag_a and tag_b:
-            return tag_a == tag_b
-
-        # Cannot prove same KEL for distinct keys (e.g. multi-recipient parent).
-        return False
+        a = await identity(addr_a, tag_a)
+        b = await identity(addr_b, tag_b)
+        return bool(a and a == b)
 
     @staticmethod
     async def get_latest(
@@ -4153,31 +4718,27 @@ class KeyEventLog:
                     inception.inception_public_key_hash = inception_pkh
                     return inception
 
-        # Off-chain branch fast path: branch docs (roots and ratchet entries)
-        # tag the main identity inception via inception_public_key_hash, so
-        # any address in the identity tree resolves to the identity root.
-        try:
-            branch_doc = await config.mongo.async_db.key_event_log.find_one(
-                {
-                    "$or": [
-                        {"public_key_hash": address},
-                        {"prerotated_key_hash": address},
-                        {"branch_commit": address},
-                        {"branch_commit_next": address},
-                    ],
-                    "inception_public_key_hash": {"$exists": True, "$ne": ""},
-                }
-            )
-        except Exception:
-            branch_doc = None
-        if isinstance(branch_doc, dict):
-            branch_inc = branch_doc.get("inception_public_key_hash")
-            if branch_inc and branch_inc != address:
-                inception = await KeyEventLog._load_inception_by_tag(
-                    branch_inc, onchain_only=onchain_only
+            # Wallet discovery only. Nodes need not share a branch log.
+            try:
+                branch_doc = await config.mongo.async_db.key_event_log.find_one(
+                    {
+                        "$or": [
+                            {"public_key_hash": address},
+                            {"prerotated_key_hash": address},
+                            {"branch_commit": address},
+                            {"branch_commit_next": address},
+                        ],
+                        "inception_public_key_hash": {"$exists": True, "$ne": ""},
+                    }
                 )
-                if inception is not None:
-                    return inception
+            except Exception:
+                branch_doc = None
+            if isinstance(branch_doc, dict):
+                branch_inc = branch_doc.get("inception_public_key_hash")
+                if branch_inc and branch_inc != address:
+                    inception = await KeyEventLog._load_inception_by_tag(branch_inc)
+                    if inception is not None:
+                        return inception
 
         if hasattr(config, "key_log_debug") and config.key_log_debug:
             config.app_log.debug("get_inception: fast_path miss, walking backward")

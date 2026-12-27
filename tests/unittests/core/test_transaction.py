@@ -175,11 +175,7 @@ class TestTransaction(AsyncTestCase):
             outputs=[Output(value=1, to="1iNw3QHVs45woB9TmXL1XWHyKniTJhzC4")]
         )
         my_address = "1iNw3QHVs45woB9TmXL1XWHyKniTJhzC4"
-        inputs = [
-            Input(
-                signature="MEUCIQDZbaCDMmJJ+QJHldj1EWu0yG7enlwRAXoO1/B617KaxgIgBLB4L2ICWpDZf5Eo2bcXgUmKd91ayrOG/6jhaIZAPb0="
-            )
-        ]
+        inputs = []
         outputs_and_fee_total = 1
 
         txn = await Transaction.generate(
@@ -193,6 +189,7 @@ class TestTransaction(AsyncTestCase):
             input_obj, input_txn, my_address, 0, inputs, outputs_and_fee_total
         )
         self.assertEqual(input_sum, outputs_and_fee_total)
+        self.assertEqual(inputs, [input_obj])
 
         ### Test exact match, Too much input
 
@@ -203,11 +200,7 @@ class TestTransaction(AsyncTestCase):
             outputs=[Output(value=2, to="1iNw3QHVs45woB9TmXL1XWHyKniTJhzC4")]
         )
         my_address = "1iNw3QHVs45woB9TmXL1XWHyKniTJhzC4"
-        inputs = [
-            Input(
-                signature="MEUCIQDZbaCDMmJJ+QJHldj1EWu0yG7enlwRAXoO1/B617KaxgIgBLB4L2ICWpDZf5Eo2bcXgUmKd91ayrOG/6jhaIZAPb0="
-            )
-        ]
+        inputs = []
         outputs_and_fee_total = 1
 
         txn = await Transaction.generate(
@@ -231,11 +224,7 @@ class TestTransaction(AsyncTestCase):
             outputs=[Output(value=2, to="1iNw3QHVs45woB9TmXL1XWHyKniTJhzC4")]
         )
         my_address = "1iNw3QHVs45woB9TmXL1XWHyKniTJhzC4"
-        inputs = [
-            Input(
-                signature="MEUCIQDZbaCDMmJJ+QJHldj1EWu0yG7enlwRAXoO1/B617KaxgIgBLB4L2ICWpDZf5Eo2bcXgUmKd91ayrOG/6jhaIZAPb0="
-            )
-        ]
+        inputs = []
         outputs_and_fee_total = 1
         txn = await Transaction.generate(
             public_key=yadacoin.core.config.CONFIG.public_key,
@@ -248,6 +237,11 @@ class TestTransaction(AsyncTestCase):
             input_obj, input_txn, my_address, 0, inputs, outputs_and_fee_total
         )
         self.assertEqual(input_sum2, 2)
+        repeated = await txn.sum_inputs(
+            Input(input_obj.id), input_txn, my_address, input_sum2, inputs, outputs_and_fee_total
+        )
+        self.assertEqual(repeated, input_sum2)
+        self.assertEqual(len(inputs), 1)
 
 
 class TestTransactionPureMethods(AsyncTestCase):
@@ -815,11 +809,11 @@ class TestTransactionPureMethods(AsyncTestCase):
         self.assertEqual(d, {"id": "abc123"})
 
     def test_input_from_dict(self):
-        """Lines 1368-1373: Input.from_dict"""
+        """Wire inputs carry references, not a trusted copy of the parent."""
         d = {"id": "sig123", "input_txn": "txn_data"}
         inp = Input.from_dict(d)
         self.assertEqual(inp.id, "sig123")
-        self.assertEqual(inp.input_txn, "txn_data")
+        self.assertIsNone(inp.input_txn)
 
     # --- Output class ---
 

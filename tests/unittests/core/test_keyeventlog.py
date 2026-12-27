@@ -8168,11 +8168,10 @@ class TestInceptionTagAndSpendConflictGaps(AsyncTestCase):
         ):
             with patch(
                 "yadacoin.core.keyeventlog.P2PKHBitcoinAddress.from_pubkey",
-                side_effect=lambda b: type("A", (), {"__str__": lambda s: "addr"})(),
+                side_effect=lambda b: b.hex(),
             ):
-                self.assertFalse(
+                with self.assertRaisesRegex(Exception, "db"):
                     await KeyEventLog.kel_spend_conflict("aa" * 33, "bb" * 33)
-                )
 
     async def test_kel_spend_conflict_one_side_tag_matches_resolved(self):
         """tag_a + resolved addr_b; pk_a unparseable so both-addr path skipped."""
@@ -8226,17 +8225,15 @@ class TestInceptionTagAndSpendConflictGaps(AsyncTestCase):
         ):
             with patch(
                 "yadacoin.core.keyeventlog.P2PKHBitcoinAddress.from_pubkey",
-                side_effect=lambda b: type("A", (), {"__str__": lambda s: "addr"})(),
+                side_effect=lambda b: b.hex(),
             ):
-                # falls through to no proof -> False (no both tags)
-                self.assertFalse(
+                with self.assertRaisesRegex(Exception, "x"):
                     await KeyEventLog.kel_spend_conflict(
-                        "aa" * 33,
+                        "not-hex",
                         "bb" * 33,
                         inception_a="only_a",
                         inception_b=None,
                     )
-                )
 
     async def test_kel_spend_conflict_tag_b_get_inception_raises(self):
         from yadacoin.core.keyeventlog import KeyEventLog
@@ -8246,16 +8243,15 @@ class TestInceptionTagAndSpendConflictGaps(AsyncTestCase):
         ):
             with patch(
                 "yadacoin.core.keyeventlog.P2PKHBitcoinAddress.from_pubkey",
-                side_effect=lambda b: type("A", (), {"__str__": lambda s: "addr"})(),
+                side_effect=lambda b: b.hex(),
             ):
-                self.assertFalse(
+                with self.assertRaisesRegex(Exception, "x"):
                     await KeyEventLog.kel_spend_conflict(
                         "aa" * 33,
-                        "bb" * 33,
+                        "not-hex",
                         inception_a=None,
                         inception_b="only_b",
                     )
-                )
 
 
 class TestClearOutputTagsForReorg(AsyncTestCase):

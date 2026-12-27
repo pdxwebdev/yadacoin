@@ -26,6 +26,7 @@ from coincurve.utils import verify_signature
 
 import yadacoin.core.config
 from yadacoin.core.chain import CHAIN
+from yadacoin.core.branchannouncement import BranchAnnouncement
 from yadacoin.core.config import Config
 from yadacoin.core.dualrotation import (
     document_kel_field,
@@ -46,11 +47,13 @@ from yadacoin.core.latestblock import LatestBlock
 from yadacoin.core.nodestester import NodesTester
 from yadacoin.core.recoveryannouncement import RecoveryProof, RecoveryTransition
 from yadacoin.core.transaction import (
+    UNITS_PER_COIN,
     InvalidTransactionException,
     Output,
     TotalValueMismatchException,
     Transaction,
     TransactionAddressInvalidException,
+    amount_units,
 )
 
 
@@ -292,19 +295,16 @@ class Block(object):
             transactions = [Transaction.from_dict(txn) for txn in transactions]
         pending_txns.extend(transactions)
 
-        coinbase_txn = await block.pay_masternodes(
-            pending_txns,
-            triplet,
-            block_reward,
-        )
-        if coinbase_txn is not None:
-            pending_txns.append(coinbase_txn)
+        tree_rules = index >= CHAIN.KEL_TREE_SPENDING_FORK
+        if not tree_rules:
+            coinbase_txn = await block.pay_masternodes(pending_txns, triplet, block_reward)
+            if coinbase_txn is not None:
+                pending_txns.append(coinbase_txn)
 
-        # Pool settlement is template-only: same-block KEL extension after the
-        # coinbase U/C pair.  If this template loses, payout never happened.
-        await Block._maybe_attach_pool_settlement(
-            block, config, pending_txns, triplet, coinbase_txn
-        )
+            # Legacy templates can extend the coinbase KEL with pool settlement.
+            await Block._maybe_attach_pool_settlement(
+                block, config, pending_txns, triplet, coinbase_txn
+            )
 
         if config.LatestBlock.block.index + 1 >= CHAIN.ALLOW_SAME_BLOCK_SPENDING_FORK:
             items_indexed = {x.transaction_signature: x for x in pending_txns}
@@ -324,13 +324,27 @@ class Block(object):
             await Block.select_kel_chains_for_block(
                 pending_txns,
                 block_index=index,
-                max_transactions=1000,
+                max_transactions=999 if tree_rules else 1000,
             )
 
         await Block.validate_transactions(
             block, pending_txns, transaction_objs, used_sigs, used_inputs, index, xtime
         )
 
+        if tree_rules:
+            # The v8 coinbase is independent of the KEL. Sign it once, after
+            # selection, so rejected and deferred transactions pay no fees.
+            transaction_objs = transaction_objs[:999]
+            removed = {t.transaction_signature for t in transactions} - {
+                t.transaction_signature for t in transaction_objs
+            }
+            while removed:
+                removed = {
+                    t.transaction_signature for t in transaction_objs
+                    if any(i.id in removed for i in t.inputs)
+                }
+                transaction_objs = [t for t in transaction_objs if t.transaction_signature not in removed]
+            transaction_objs.append(await block.pay_masternodes(transaction_objs, triplet, block_reward))
         block.transactions = transaction_objs
 
         txn_hashes = block.get_transaction_hashes()
@@ -451,7 +465,20 @@ class Block(object):
                 reward_nodes.append((n, address))
             self_output = None
             updated_outputs = []
-            if reward_nodes:
+            if index >= CHAIN.KEL_TREE_SPENDING_FORK:
+                reward = amount_units(block_reward)
+                fees = sum(amount_units(t.fee) for t in non_coinbase)
+                mn_fees = sum(amount_units(t.masternode_fee) for t in non_coinbase)
+                miner = reward + fees + mn_fees
+                if reward_nodes:
+                    pool = reward // 10 + mn_fees
+                    miner -= pool
+                    share, remainder = divmod(pool, len(reward_nodes))
+                    for i, (_, address) in enumerate(reward_nodes):
+                        value = (share + (i < remainder)) / UNITS_PER_COIN
+                        updated_outputs.append(Output(to=address, value=value))
+                self_output = Output(to=triplet.coinbase_prerotated, value=miner / UNITS_PER_COIN)
+            elif reward_nodes:
                 self_output = Output.from_dict(
                     {
                         "value": (block_reward * 0.9) + fee_sum,
@@ -805,7 +832,12 @@ class Block(object):
         root_parents = {}
         for txn in kel_candidates:
             try:
-                is_root, parent = await is_mempool_kel_root(txn)
+                if block_index is None:
+                    is_root, parent = await is_mempool_kel_root(txn)
+                else:
+                    is_root, parent = await is_mempool_kel_root(
+                        txn, block_index=block_index
+                    )
             except Exception:
                 is_root, parent = False, None
             if is_root:
@@ -1204,7 +1236,12 @@ class Block(object):
         root_parents = {}  # sig -> onchain parent txn or None
         for txn in kel_candidates:
             try:
-                is_root, parent = await is_mempool_kel_root(txn)
+                if block_index is None:
+                    is_root, parent = await is_mempool_kel_root(txn)
+                else:
+                    is_root, parent = await is_mempool_kel_root(
+                        txn, block_index=block_index
+                    )
             except Exception as exc:
                 config.app_log.warning(
                     f"select_kel_chains_for_block: root check failed for "
@@ -1372,6 +1409,48 @@ class Block(object):
         return accepted, rejected
 
     @staticmethod
+    async def record_input_spends(txn, spent_by_id):
+        """One parent can pay several identities. Each may spend its share once."""
+        ids = set()
+        for item in txn.inputs:
+            if item.id in ids:
+                raise InvalidTransactionException("double spend: duplicate input")
+            ids.add(item.id)
+            for prior in spent_by_id.get(item.id, ()):
+                current_root = getattr(txn, "_identity_root", None)
+                prior_root = getattr(prior, "_identity_root", None)
+                if (
+                    isinstance(current_root, str)
+                    and current_root
+                    and isinstance(prior_root, str)
+                    and prior_root
+                ):
+                    if current_root == prior_root:
+                        raise InvalidTransactionException("double spend in block")
+                    continue
+                try:
+                    conflict = (
+                        txn.public_key == prior.public_key
+                        or await KeyEventLog.kel_spend_conflict(
+                            txn.public_key,
+                            prior.public_key,
+                            inception_a=getattr(txn, "inception_public_key_hash", None),
+                            inception_b=getattr(prior, "inception_public_key_hash", None),
+                            onchain_only=True,
+                        )
+                    )
+                except Exception as exc:
+                    raise InvalidTransactionException(
+                        "Cannot rule out a KEL double spend"
+                    ) from exc
+                if conflict:
+                    raise InvalidTransactionException("double spend in block")
+
+        # A rejected candidate must not reserve any of its other inputs.
+        for input_id in ids:
+            spent_by_id.setdefault(input_id, []).append(txn)
+
+    @staticmethod
     async def validate_transactions(
         block, txns, transaction_objs, used_sigs, used_inputs, index, xtime
     ):
@@ -1381,6 +1460,8 @@ class Block(object):
         # can be manipulated by attackers to cause valid transactions to be rejected)
         config = Config()
         used_inputs_by_id = {}
+        for (input_id, _), prior in used_inputs.items():
+            used_inputs_by_id.setdefault(input_id, []).append(prior)
         # Use a minimal block proxy so Transaction.verify() calls
         # has_key_event_log(block=proxy, mempool=False), mirroring Block.verify()'s
         # on-chain-only check.  Transactions whose KEL parent is only in the mempool
@@ -1575,42 +1656,16 @@ class Block(object):
                     )
 
                 if transaction_obj.inputs:
-                    failed = False
-                    input_ids = []
-                    spender_inc = getattr(
-                        transaction_obj, "inception_public_key_hash", None
-                    )
-                    for x in transaction_obj.inputs:
-                        if (x.id, transaction_obj.public_key) in used_inputs:
-                            failed = True
-                        elif x.id in used_inputs_by_id:
-                            from yadacoin.core.keyeventlog import KeyEventLog
-
-                            prior_pk, prior_inc = used_inputs_by_id[x.id]
-                            try:
-                                if await KeyEventLog.kel_spend_conflict(
-                                    transaction_obj.public_key,
-                                    prior_pk,
-                                    inception_a=spender_inc,
-                                    inception_b=prior_inc,
-                                    onchain_only=True,
-                                ):
-                                    failed = True
-                            except Exception:
-                                # Fail closed: cannot prove distinct KELs.
-                                failed = True
-                        used_inputs[(x.id, transaction_obj.public_key)] = (
-                            transaction_obj
-                        )
-                        used_inputs_by_id[x.id] = (
-                            transaction_obj.public_key,
-                            spender_inc,
-                        )
-                        input_ids.append(x.id)
-                    is_input_spent = await config.BU.is_input_spent(
+                    input_ids = [x.id for x in transaction_obj.inputs]
+                    if any((uid, transaction_obj.public_key) in used_inputs for uid in input_ids):
+                        raise InvalidTransactionException("double spend in block")
+                    # The tree verifier already checked the candidate's chain view.
+                    is_input_spent = index < CHAIN.KEL_TREE_SPENDING_FORK and await config.BU.is_input_spent(
                         input_ids,
                         transaction_obj.public_key,
-                        spender_inception=spender_inc,
+                        spender_inception=getattr(
+                            transaction_obj, "inception_public_key_hash", None
+                        ),
                     )
                     if is_input_spent:
                         if transaction_obj.public_key == config.public_key:
@@ -1625,13 +1680,12 @@ class Block(object):
                             if transaction_obj in txns:
                                 txns.remove(transaction_obj)
                             continue
-                        failed = True
-                    if len(input_ids) != len(list(set(input_ids))):
-                        failed = True
-                    if failed:
                         raise InvalidTransactionException(
                             f"Transaction has inputs already spent: {transaction_obj.transaction_signature}"
                         )
+                    await Block.record_input_spends(transaction_obj, used_inputs_by_id)
+                    for input_id in input_ids:
+                        used_inputs[(input_id, transaction_obj.public_key)] = transaction_obj
 
             except Exception as e:
                 await Transaction.handle_exception(e, transaction_obj)
@@ -1823,6 +1877,9 @@ class Block(object):
                 f"Block contains {len(self.transactions)} transactions, maximum is 1000"
             )
 
+        if self.index >= CHAIN.KEL_TREE_SPENDING_FORK:
+            for txn in self.transactions:
+                txn.coinbase = Block.is_coinbase(self, txn)
         coinbase_count = sum(1 for t in self.transactions if t.coinbase)
         if coinbase_count != 1:
             raise Exception(
@@ -1928,8 +1985,8 @@ class Block(object):
                         items_indexed[input_item.id].spent_in_txn = txn
 
         # verify reward
-        coinbase_sum = 0.0
-        fee_sum = 0.0
+        coinbase_sum = 0
+        fee_sum = 0
         masternode_fee_sum = 0.0
         masternode_sums = {}
         for txn in self.transactions:
@@ -1990,6 +2047,7 @@ class Block(object):
                             "transaction_signature": getattr(
                                 t, "transaction_signature", None
                             ),
+                            "relationship": getattr(t, "relationship", None),
                         }
 
                     # 1) Same-block sibling parent
@@ -2059,6 +2117,7 @@ class Block(object):
                                         "twice_prerotated_key_hash"
                                     ],
                                     "transaction_signature": pt.get("id"),
+                                    "relationship": pt.get("relationship"),
                                 }
                                 break
 
@@ -2092,6 +2151,26 @@ class Block(object):
                         parent_pre = parent_fields["prerotated_key_hash"]
                         parent_pkh = parent_fields["public_key_hash"] or prev_pkh
                         self_sig = txn.transaction_signature
+
+                        branch_rel = parent_fields.get("relationship")
+                        if isinstance(branch_rel, dict):
+                            branch_rel = branch_rel.get(
+                                BranchAnnouncement.RELATIONSHIP_KEY
+                            )
+                        if isinstance(branch_rel, BranchAnnouncement):
+                            branch_pkh = branch_rel.prerotated_key_hash
+                            branch_next = branch_rel.twice_prerotated_key_hash
+                        elif isinstance(branch_rel, dict):
+                            branch_pkh = branch_rel.get("prerotated_key_hash")
+                            branch_next = branch_rel.get("twice_prerotated_key_hash")
+                        else:
+                            branch_pkh = branch_next = None
+                        is_branch = bool(
+                            branch_pkh
+                            and branch_pkh == txn.public_key_hash
+                            and branch_next == txn.prerotated_key_hash
+                            and self.index >= CHAIN.KEL_TREE_SPENDING_FORK
+                        )
 
                         def _is_direct_child_of_parent(t):
                             if getattr(t, "transaction_signature", None) == self_sig:
@@ -2161,7 +2240,7 @@ class Block(object):
                                         break
                                 if already_extended:
                                     break
-                        if already_extended:
+                        if already_extended and not is_branch:
                             raise Exception(
                                 "KEL parent is not tip (second extension rejected): "
                                 f"parent {prev_pkh} already extended"
@@ -2197,9 +2276,18 @@ class Block(object):
                     for sibling in self.transactions:
                         if sibling.transaction_signature == txn.transaction_signature:
                             continue
+                        sibling_rel = getattr(sibling, "relationship", None)
                         if (
                             sibling.prerotated_key_hash == txn.public_key_hash
                             or sibling.twice_prerotated_key_hash == txn.public_key_hash
+                            or (
+                                isinstance(sibling_rel, BranchAnnouncement)
+                                and txn.public_key_hash
+                                in (
+                                    sibling_rel.prerotated_key_hash,
+                                    sibling_rel.twice_prerotated_key_hash,
+                                )
+                            )
                         ):
                             has_kel = True
                             break
@@ -2216,10 +2304,19 @@ class Block(object):
                                     == txn.transaction_signature
                                 ):
                                     continue
+                                sibling_rel = getattr(sibling, "relationship", None)
                                 if (
                                     sibling.prerotated_key_hash == txn.public_key_hash
                                     or sibling.twice_prerotated_key_hash
                                     == txn.public_key_hash
+                                    or (
+                                        isinstance(sibling_rel, BranchAnnouncement)
+                                        and txn.public_key_hash
+                                        in (
+                                            sibling_rel.prerotated_key_hash,
+                                            sibling_rel.twice_prerotated_key_hash,
+                                        )
+                                    )
                                 ):
                                     has_kel = True
                                     break
@@ -2272,7 +2369,17 @@ class Block(object):
                         f"Key event claims to have a key event log by specifying prev_public_key_hash, but no key event log found. ({txn.prev_public_key_hash})"
                     )
 
-            if txn.coinbase:
+            if self.index >= CHAIN.KEL_TREE_SPENDING_FORK:
+                if txn.coinbase:
+                    if txn.fee or txn.masternode_fee:
+                        raise InvalidTransactionException("Coinbase cannot charge fees")
+                    coinbase_sum = sum(amount_units(o.value) for o in txn.outputs)
+                else:
+                    fees = amount_units(txn.fee) + amount_units(txn.masternode_fee)
+                    if not txn.inputs and (fees or any(o.value for o in txn.outputs)):
+                        raise InvalidTransactionException("Unfunded outputs or fees")
+                    fee_sum += fees
+            elif txn.coinbase:
                 if self.index >= CHAIN.PAY_MASTER_NODES_FORK:
                     # Miner share may be paid to the block public_key address
                     # and/or the coinbase KEL prerotated_key_hash (KEL rotation
@@ -2348,6 +2455,11 @@ class Block(object):
                         )
 
         reward = CHAIN.get_block_reward(self.index)
+
+        if self.index >= CHAIN.KEL_TREE_SPENDING_FORK:
+            if coinbase_sum != amount_units(reward) + fee_sum:
+                raise TotalValueMismatchException("Coinbase must equal reward plus funded fees")
+            return
 
         # if Decimal(str(fee_sum)[:10]) != Decimal(str(coinbase_sum)[:10]) - Decimal(str(reward)[:10]):
         """
@@ -2457,7 +2569,7 @@ class Block(object):
         """Returns a sorted list of tx hash, so the merkle root is constant across nodes"""
         return sorted([str(x.hash) for x in self.transactions], key=str.lower)
 
-    async def save(self):
+    async def _verify_legacy_save(self):
         await self.verify()
         try:
             await Block.ensure_kel_tags(self.transactions)
@@ -2467,46 +2579,26 @@ class Block(object):
                     self.index, exc
                 )
             ) from exc
-        used_block_inputs = {}
         used_block_inputs_by_id = {}
         for txn in self.transactions:
             if txn.inputs:
-                failed = False
-                input_ids = []
-                spender_inc = getattr(txn, "inception_public_key_hash", None)
-                for x in txn.inputs:
-                    if (x.id, txn.public_key) in used_block_inputs:
-                        failed = True
-                    elif x.id in used_block_inputs_by_id:
-                        from yadacoin.core.keyeventlog import KeyEventLog
-
-                        prior_pk, prior_inc = used_block_inputs_by_id[x.id]
-                        try:
-                            if await KeyEventLog.kel_spend_conflict(
-                                txn.public_key,
-                                prior_pk,
-                                inception_a=spender_inc,
-                                inception_b=prior_inc,
-                                onchain_only=True,
-                            ):
-                                failed = True
-                        except Exception:
-                            # Fail closed: cannot prove distinct KELs.
-                            failed = True
-                    used_block_inputs[(x.id, txn.public_key)] = txn
-                    used_block_inputs_by_id[x.id] = (txn.public_key, spender_inc)
-                    input_ids.append(x.id)
+                await Block.record_input_spends(txn, used_block_inputs_by_id)
                 is_input_spent = await yadacoin.core.config.CONFIG.BU.is_input_spent(
-                    input_ids,
+                    [x.id for x in txn.inputs],
                     txn.public_key,
-                    spender_inception=spender_inc,
+                    spender_inception=getattr(txn, "inception_public_key_hash", None),
                 )
                 if is_input_spent:
-                    failed = True
-                if len(input_ids) != len(set(input_ids)):
-                    failed = True
-                if failed:
                     raise Exception("double spend", [x.id for x in txn.inputs])
+
+    async def save(self):
+        if self.index >= CHAIN.KEL_TREE_SPENDING_FORK:
+            from yadacoin.core.blockchain import Blockchain
+
+            if not await Blockchain.test_block(self):
+                raise InvalidTransactionException("Invalid block")
+        else:
+            await self._verify_legacy_save()
         res = await self.config.mongo.async_db.blocks.find_one(
             {"index": (int(self.index) - 1)}
         )

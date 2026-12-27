@@ -1864,10 +1864,17 @@ class BlockChainUtils(object):
         give_block=False,
         include_fastgraph=False,
         inc_mempool=False,
+        before_index=None,
+        extra_blocks=None,
     ):
         from yadacoin.core.transaction import Transaction
 
-        async for block in self.mongo.async_db.blocks.find({"transactions.id": id}):
+        query = {"transactions.id": id}
+        if before_index is not None:
+            query["index"] = {"$lt": before_index}
+        if extra_blocks:
+            query.setdefault("index", {})["$nin"] = [b.index for b in extra_blocks]
+        async for block in self.mongo.async_db.blocks.find(query):
             if give_block:
                 return block
             for txn in block["transactions"]:
@@ -1886,7 +1893,7 @@ class BlockChainUtils(object):
                 else:
                     return res2
             return None
-        else:
+        elif before_index is None:
             # fix for bug when unspent cache returns an input
             # that has been removed from the chain
             await self.mongo.async_db.unspent_cache.delete_many({})
@@ -1903,18 +1910,43 @@ class BlockChainUtils(object):
         from_index=None,
         extra_blocks=None,
         spender_inception=None,
+        exclude_txn_id=None,
+        batch_txns=None,
+        identity_root=None,
     ):
         if not isinstance(input_ids, list):
             input_ids = [input_ids]
         input_ids_set = set(input_ids)
 
-        from yadacoin.core.keyeventlog import KeyEventLog
+        from yadacoin.core.keyeventlog import (
+            IdentityChainView,
+            KeyEventLog,
+            identity_root_of_txn,
+        )
 
-        async def conflicts(other_public_key, other_inception=None):
-            # Non-KEL: exact public_key match only.
-            # KEL: True when both keys share the same inception. Prefer tags on
-            # the spending txns (pool tip keys often lack on-chain address
-            # resolution until confirmed).
+        _conflict_view = IdentityChainView(
+            block_index=from_index,
+            batch_txns=batch_txns,
+            extra_blocks=extra_blocks,
+            use_mempool=bool(inc_mempool and from_index is None),
+        )
+
+        async def conflicts(other):
+            if identity_root:
+                from yadacoin.core.transaction import Transaction
+
+                if isinstance(other, dict):
+                    other = Transaction.from_dict(other)
+                other_root = await identity_root_of_txn(other, _conflict_view)
+                if other_root is None:
+                    return getattr(other, "public_key", None) == public_key
+                return other_root == identity_root
+            if isinstance(other, dict):
+                other_public_key = other.get("public_key")
+                other_inception = other.get("inception_public_key_hash")
+            else:
+                other_public_key = getattr(other, "public_key", None)
+                other_inception = getattr(other, "inception_public_key_hash", None)
             return await KeyEventLog.kel_spend_conflict(
                 public_key,
                 other_public_key,
@@ -1935,10 +1967,7 @@ class BlockChainUtils(object):
                 for txn in block.transactions:
                     for txn_input in getattr(txn, "inputs", None) or []:
                         if getattr(txn_input, "id", None) in input_ids_set:
-                            other_inc = getattr(txn, "inception_public_key_hash", None)
-                            if await conflicts(
-                                getattr(txn, "public_key", None), other_inc
-                            ):
+                            if await conflicts(txn):
                                 return True
 
         # Search mongo by input id only. Heights covered by extra_blocks are
@@ -1961,33 +1990,44 @@ class BlockChainUtils(object):
             },
         ]
         if from_index is not None:
-            self.config.app_log.debug(f"from_index {from_index}")
             query.insert(0, {"$match": {"index": {"$lt": from_index}}})
         async for x in self.mongo.async_db.blocks.aggregate(query, allowDiskUse=True):
             if x.get("index") in fork_indices:
                 continue
             other_txn = x.get("transactions", {}) or {}
-            if await conflicts(
-                other_txn.get("public_key"),
-                other_txn.get("inception_public_key_hash"),
-            ):
+            if await conflicts(other_txn):
                 return True
 
         if inc_mempool:
+            for txn in batch_txns or ():
+                if txn.transaction_signature == exclude_txn_id:
+                    continue
+                if any(i.id in input_ids_set for i in txn.inputs) and await conflicts(txn):
+                    return True
+            if identity_root:
+                query = {"inputs.id": {"$in": input_ids}, "id": {"$ne": exclude_txn_id}}
+                async for doc in self.mongo.async_db.miner_transactions.find(query):
+                    if await conflicts(doc):
+                        return True
+                return False
             if await self.get_mempool_transactions(
-                public_key, input_ids, spender_inception=spender_inception
+                public_key,
+                input_ids,
+                spender_inception=spender_inception,
+                exclude_txn_id=exclude_txn_id,
             ):
                 return True
         return False
 
     async def get_mempool_transactions(
-        self, public_key, input_ids, spender_inception=None
+        self, public_key, input_ids, spender_inception=None, exclude_txn_id=None
     ):
         from yadacoin.core.keyeventlog import KeyEventLog
 
-        cursor = self.mongo.async_db.miner_transactions.find(
-            {"inputs.id": {"$in": input_ids}}
-        )
+        query = {"inputs.id": {"$in": input_ids}}
+        if exclude_txn_id:
+            query["id"] = {"$ne": exclude_txn_id}
+        cursor = self.mongo.async_db.miner_transactions.find(query)
         async for doc in cursor:
             other_pk = doc.get("public_key")
             if not other_pk:

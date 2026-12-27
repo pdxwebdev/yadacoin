@@ -718,7 +718,7 @@ async def mock_get_unspent_txns(self, query):
 
 
 async def mock_get_mempool_transactions(
-    self, public_key, input_ids, spender_inception=None
+    self, public_key, input_ids, spender_inception=None, exclude_txn_id=None
 ):
     async def get_txn():
         yield True

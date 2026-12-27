@@ -135,7 +135,11 @@ def test_pq_v8_builder_change_and_relationship():
     recipient = encode_pq_address(pqcrypto.pq_keypair_from_seed(bytes([3]) * 32)[1])
     _tip_priv, _tip_pub, tip_addr = pq_kel_key("kel-seed", "pin", 10)
     input_txn = SimpleNamespace(
-        outputs=[SimpleNamespace(value=5.0, to=encode_pq_address(input_public))]
+        outputs=[
+            SimpleNamespace(value=2.0, to=tip_addr),
+            SimpleNamespace(value=3.0, to=tip_addr),
+            SimpleNamespace(value=90.0, to=encode_pq_address(input_public)),
+        ]
     )
     tip = SimpleNamespace(
         public_key_hash=tip_addr,
@@ -154,9 +158,11 @@ def test_pq_v8_builder_change_and_relationship():
             ],
             outputs=[{"to": recipient, "value": 1.0}],
             relationship="claim",
+            fee=0.1,
+            masternode_fee=0.2,
         )
     )
-    assert sorted(out.value for out in txn.outputs) == [1.0, 4.0]
+    assert sorted(out.value for out in txn.outputs) == [1.0, 3.7]
     assert txn.relationship_hash
 
 

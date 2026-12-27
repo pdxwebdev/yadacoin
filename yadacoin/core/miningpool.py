@@ -497,6 +497,26 @@ class MiningPool(object):
             self.app_log.error("Exception {} mp.refresh".format(format_exc()))
             raise
 
+    async def purge_onchain_mempool_txs(self):
+        """Remove mempool entries whose id is already confirmed in a block."""
+        db = self.config.mongo.async_db
+        ids = [
+            doc.get("id")
+            async for doc in db.miner_transactions.find({}, {"id": 1})
+            if doc.get("id")
+        ]
+        if not ids:
+            return
+        confirmed = set(
+            await db.blocks.distinct(
+                "transactions.id", {"transactions.id": {"$in": ids}}
+            )
+        )
+        if confirmed:
+            await db.miner_transactions.delete_many(
+                {"id": {"$in": list(confirmed)}}
+            )
+
     async def ensure_fresh_factory(self):
         """Rebuild block_factory when missing or targeting an already-mined height."""
         if self.block_factory is None or self._factory_is_stale():

@@ -2779,7 +2779,10 @@ class TestNewCodeCoverageFinal(TransactionTestCase):
                 self.config.BU, "is_input_spent", new=AsyncMock(return_value=False)
             ) as spent2:
                 await txn.verify(check_input_spent=True, check_kel=False, block=None)
-                self.assertEqual(spent2.await_args.kwargs.get("from_index"), 99)
+                # A pending spend must include both the current tip and the
+                # entire extra-block view, not stop before its first height.
+                self.assertIsNone(spent2.await_args.kwargs["from_index"])
+                self.assertEqual(spent2.await_args.kwargs["extra_blocks"], [eb])
 
     def test_relationship_verify_height_fallbacks(self):
         from yadacoin.core.transaction import _relationship_verify_height
@@ -3404,5 +3407,4 @@ class TestCoverageGapsTo100(TransactionTestCase):
                         batch_txns=[foreign],
                     )
                 )
-
 
