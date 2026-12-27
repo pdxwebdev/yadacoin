@@ -1311,6 +1311,9 @@ class NodeApplication(Application):
             "yadacoinpool",
             "yadapasswordsignin",
             "passwordrotation",
+            "keymanager",
+            "secretvault",
+            "deviceprovision",
         ):
             return True
         disabled = getattr(self.config, "disabled_plugins", None) or []

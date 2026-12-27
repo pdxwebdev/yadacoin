@@ -1,0 +1,31 @@
+{
+  "id": "keymanager-kms",
+  "title": "Key manager sign/verify and hybrid data-key wrap",
+  "description": "Sign a digest with the node identity's ML-DSA key, verify it and reject a wrong context; generate a random data key, unwrap it with hybrid X25519+ML-KEM-768, and reject a wrong context on unwrap.",
+  "features": ["keymanager", "kemenvelope"],
+  "requires_mldsa": true,
+  "tags": ["keymanager", "kms", "smoke"],
+  "config": {
+    "height": 627000
+  },
+  "steps": [
+    {
+      "action": "keymanager.sign_verify",
+      "seed": "kms-lab",
+      "message": "hello",
+      "context": "docs",
+      "save_as": "signed"
+    },
+    {"action": "assert.equal", "actual": "$signed.valid", "expected": true},
+    {"action": "assert.equal", "actual": "$signed.algorithm", "expected": "ML-DSA-65"},
+    {"action": "assert.equal", "actual": "$signed.wrong_context_rejected", "expected": true},
+    {
+      "action": "keymanager.data_key",
+      "seed": "kms-lab",
+      "context": "app-1",
+      "save_as": "data_key"
+    },
+    {"action": "assert.equal", "actual": "$data_key.roundtrip", "expected": true},
+    {"action": "assert.equal", "actual": "$data_key.wrong_context_rejected", "expected": true}
+  ]
+}

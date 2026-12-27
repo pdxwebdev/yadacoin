@@ -20,3 +20,14 @@ Plugins are independently versioned. The table pins each plugin commit and its o
 | yadaarchdocs | main | d9310a7 | v1.0.4 | clean | https://github.com/pdxwebdev/yadaarchdocs.git |
 
 All plugin tags above are pushed to origin. Release builds resolve the latest tag per plugin.
+
+## Unreleased new plugins (14.0.8 candidate)
+
+These plugins are new in the keymanager/secretvault/deviceprovision work and
+have not yet been pushed/tagged in their separate repositories:
+
+| Plugin | State | Remote |
+| --- | --- | --- |
+| keymanager | new, local worktree | https://github.com/pdxwebdev/keymanager.git |
+| secretvault | new, local worktree | https://github.com/pdxwebdev/secretvault.git |
+| deviceprovision | new, local worktree | https://github.com/pdxwebdev/deviceprovision.git |

@@ -223,7 +223,7 @@ jobs:
         run: |
           set -euo pipefail
           sh scripts/sync-plugins.sh
-          essential="operator app nodeapi graphapi explorerapi kel apidocs product yadacoinwallet yadacoinpool yadapasswordsignin passwordrotation"
+          essential="operator app nodeapi graphapi explorerapi kel apidocs product yadacoinwallet yadacoinpool yadapasswordsignin passwordrotation keymanager secretvault deviceprovision"
           missing=""
           for name in $essential; do
             if [ ! -f "plugins/$name/handlers.py" ]; then

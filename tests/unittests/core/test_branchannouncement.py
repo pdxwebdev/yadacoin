@@ -259,6 +259,37 @@ class TestBranchAnnouncementType(unittest.TestCase):
         )
 
 
+class TestDeviceBranchAnnouncement(unittest.TestCase):
+    def test_device_type_appended_to_hash(self):
+        ba = BranchAnnouncement(
+            prerotated_key_hash=_PRE,
+            twice_prerotated_key_hash=_TWICE,
+            type="device",
+        )
+        self.assertEqual(ba.to_string(), _PRE + _TWICE + "device")
+        self.assertTrue(ba.is_device())
+        self.assertFalse(ba.is_livestream())
+        self.assertEqual(ba.to_dict()["type"], "device")
+
+    def test_device_type_from_dict_roundtrip(self):
+        ba = BranchAnnouncement(
+            prerotated_key_hash=_PRE,
+            twice_prerotated_key_hash=_TWICE,
+            type="device",
+        )
+        again = BranchAnnouncement.from_dict(ba.to_dict())
+        self.assertEqual(again.branch_type, "device")
+        self.assertEqual(again.to_string(), ba.to_string())
+
+    def test_unknown_type_rejected(self):
+        with self.assertRaises(ValueError):
+            BranchAnnouncement(
+                prerotated_key_hash=_PRE,
+                twice_prerotated_key_hash=_TWICE,
+                type="bogus",
+            )
+
+
 if __name__ == "__main__":
     unittest.main(argv=["first-arg-is-ignored"], exit=False)
 

@@ -9,6 +9,9 @@ graphapi	git@github.com:pdxwebdev/graphapi.git
 httpanalytics	git@github.com:pdxwebdev/httpanalytics.git
 kel	git@github.com:pdxwebdev/kel.git
 kelutilization	git@github.com:pdxwebdev/kelutilization.git
+keymanager	git@github.com:pdxwebdev/keymanager.git
+secretvault	git@github.com:pdxwebdev/secretvault.git
+deviceprovision	git@github.com:pdxwebdev/deviceprovision.git
 keyrotation	git@github.com:pdxwebdev/keyrotation.git
 livestreamannouncement	git@github.com:pdxwebdev/livestreamannouncement.git
 nodeapi	git@github.com:pdxwebdev/nodeapi.git

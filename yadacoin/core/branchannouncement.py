@@ -38,7 +38,10 @@ Off-chain first branch entry:
 
 BRANCH_TYPE_PEER = "peer"
 BRANCH_TYPE_LIVESTREAM = "livestream"
-KNOWN_BRANCH_TYPES = frozenset({BRANCH_TYPE_PEER, BRANCH_TYPE_LIVESTREAM, ""})
+BRANCH_TYPE_DEVICE = "device"
+KNOWN_BRANCH_TYPES = frozenset(
+    {BRANCH_TYPE_PEER, BRANCH_TYPE_LIVESTREAM, BRANCH_TYPE_DEVICE, ""}
+)
 
 
 def normalize_branch_type(type="") -> str:
@@ -54,6 +57,8 @@ def normalize_branch_type(type="") -> str:
         return ""
     if t == BRANCH_TYPE_LIVESTREAM:
         return BRANCH_TYPE_LIVESTREAM
+    if t == BRANCH_TYPE_DEVICE:
+        return BRANCH_TYPE_DEVICE
     raise ValueError(f"unknown branch type: {type!r}")
 
 
@@ -120,6 +125,9 @@ class BranchAnnouncement:
 
     def is_livestream(self) -> bool:
         return self.branch_type == BRANCH_TYPE_LIVESTREAM
+
+    def is_device(self) -> bool:
+        return self.branch_type == BRANCH_TYPE_DEVICE
 
     def to_dict(self) -> dict:
         d = {

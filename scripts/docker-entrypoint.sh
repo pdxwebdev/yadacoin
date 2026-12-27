@@ -15,7 +15,7 @@ export YADA_PLUGINS_DIR=$dest
 export PYTHONPATH=$deps${PYTHONPATH:+:$PYTHONPATH}
 
 manifest=${YADA_PLUGINS_MANIFEST:-/app/plugins.txt}
-essential="operator app nodeapi graphapi explorerapi kel apidocs product yadacoinwallet yadacoinpool yadapasswordsignin passwordrotation"
+essential="operator app nodeapi graphapi explorerapi kel apidocs product yadacoinwallet yadacoinpool yadapasswordsignin passwordrotation keymanager secretvault deviceprovision"
 
 https_url() {
   case "$1" in

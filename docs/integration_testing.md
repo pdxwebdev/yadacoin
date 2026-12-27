@@ -149,7 +149,12 @@ Step values starting with `$` resolve against the run context:
 | `pq.build_rotation_txn` / `pq.verify_rotation_txn` | build and verify a fused PQ KEL rotation transaction |
 | `pq.tamper_rotation` | corrupt an element signature or revealed key before a negative check |
 | `pq.available` | assert ML-DSA availability |
-| `fork.assert_order` / `fork.gate` | schedule invariant and per-feature height gates |
+| `fork.assert_order` / `fork.gate` | schedule invariant and per-feature height gates (including `secret_announcement`, `device_branch`) |
+| `secret.build` / `secret.roundtrip` | build a `SecretAnnouncement` anchor and round-trip it through `Transaction` |
+| `vault.put` / `vault.get` / `vault.versions` / `vault.delete` / `vault.resolve` | exercise the secretvault service with a fake Sia store and fake chain/mempool anchor ledger |
+| `keymanager.sign_verify` / `keymanager.data_key` | ML-DSA sign/verify with context binding and hybrid data-key wrap/unwrap |
+| `tree.add_branch` / `tree.addresses` / `tree.tip` / `tree.spend_auth` | identity-tree branch docs, tip detection and cross-key spending authorization |
+| `deviceprovision.roundtrip` | create a device request, validate/broadcast a signed rotation, reject a mismatch and unseal the seed |
 | `assert.equal` / `assert.not_equal` / `assert.var` | generic value assertions |
 
 ## Catalog
@@ -184,6 +189,15 @@ Active (must pass where available):
   map back to issuer/claim pairs.
 - `fork-schedule` — shipped constants satisfy the combined ordering invariant.
 - `fork-schedule-invalid` — broken override is rejected.
+- `secret-anchor` — secret anchor structure, preimage, Transaction round-trip
+  and `SECRET_ANNOUNCEMENT_FORK = 628000` gate.
+- `secretvault-lifecycle` — chain-authoritative put/get/versions/delete and
+  `vault://` resolution with mempool broadcast timing.
+- `keymanager-kms` — ML-DSA sign/verify, context binding and hybrid data-key wrap.
+- `identity-tree-spending` — branch docs, nested tree addresses, tip detection
+  and cross-key spending authorization.
+- `deviceprovision` — provisioning request, signed device-branch rotation,
+  software-wrap binding, mismatch rejection and unseal.
 
 Pending (blocked, reported as skipped with the blocking task from the quadruple
 plan): `token-pair-driver` (I2), `coinbase-v8-collapse` (I3). Feature scenarios

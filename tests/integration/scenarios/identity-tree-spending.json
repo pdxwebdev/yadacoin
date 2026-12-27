@@ -1,0 +1,103 @@
+{
+  "id": "identity-tree-spending",
+  "title": "Identity-wide tree balance and branch-tip spending",
+  "description": "One identity = main KEL plus all branches at any depth. Branch docs walk recursively (nested included, superseded excluded); a live branch tip (current or precommitted) is authorized to spend tree outputs, old/superseded keys are not, and the cross-key fork height still applies.",
+  "features": [],
+  "tags": ["kel", "branch", "tree", "device"],
+  "config": {
+    "height": 628000,
+    "KEL_CROSS_KEY_SPENDING_FORK": 627000,
+    "KEL_BRANCH_DEVICE_FORK": 628000
+  },
+  "steps": [
+    {"action": "fork.gate", "kind": "device_branch", "height": 627999, "expected": false},
+    {"action": "fork.gate", "kind": "device_branch", "height": 628000, "expected": true},
+    {
+      "action": "tree.add_branch",
+      "inception": "1TreeInc",
+      "branch": "1BrA",
+      "counter": 0,
+      "public_key_hash": "1A0",
+      "prerotated_key_hash": "1A1"
+    },
+    {
+      "action": "tree.add_branch",
+      "inception": "1TreeInc",
+      "branch": "1BrA",
+      "counter": 1,
+      "public_key_hash": "1A1",
+      "prerotated_key_hash": "1A2"
+    },
+    {
+      "action": "tree.add_branch",
+      "inception": "1TreeInc",
+      "branch": "1BrB",
+      "counter": 0,
+      "public_key_hash": "1B0",
+      "prerotated_key_hash": "1B1"
+    },
+    {
+      "action": "tree.add_branch",
+      "inception": "1TreeInc",
+      "inception_parent": "1BrA",
+      "branch": "1BrC",
+      "counter": 0,
+      "public_key_hash": "1C0",
+      "prerotated_key_hash": "1C1"
+    },
+    {
+      "action": "tree.add_branch",
+      "inception": "1TreeInc",
+      "branch": "1BrOld",
+      "counter": 0,
+      "public_key_hash": "1Old",
+      "prerotated_key_hash": "1OldNext",
+      "superseded": true
+    },
+    {
+      "action": "tree.addresses",
+      "inception": "1TreeInc",
+      "expect_contains": ["1A0", "1A1", "1A2", "1B0", "1B1", "1C0", "1C1"],
+      "expect_not_contains": ["1Old"],
+      "save_as": "tree_addrs"
+    },
+    {"action": "tree.tip", "inception": "1TreeInc", "address": "1A1", "expected": true},
+    {"action": "tree.tip", "inception": "1TreeInc", "address": "1A2", "expected": true},
+    {"action": "tree.tip", "inception": "1TreeInc", "address": "1B0", "expected": true},
+    {"action": "tree.tip", "inception": "1TreeInc", "address": "1C0", "expected": true},
+    {"action": "tree.tip", "inception": "1TreeInc", "address": "1A0", "expected": false},
+    {"action": "tree.tip", "inception": "1TreeInc", "address": "1Z", "expected": false},
+    {
+      "action": "tree.spend_auth",
+      "inception": "1TreeInc",
+      "address": "1A1",
+      "height": 628000,
+      "expected": true,
+      "label": "branch tip authorized to spend tree outputs"
+    },
+    {
+      "action": "tree.spend_auth",
+      "inception": "1TreeInc",
+      "address": "1C0",
+      "height": 628000,
+      "expected": true,
+      "label": "nested branch tip authorized"
+    },
+    {
+      "action": "tree.spend_auth",
+      "inception": "1TreeInc",
+      "address": "1A0",
+      "height": 628000,
+      "expected": false,
+      "label": "old tip not authorized"
+    },
+    {
+      "action": "tree.spend_auth",
+      "inception": "1TreeInc",
+      "address": "1A1",
+      "height": 626999,
+      "expected": false,
+      "label": "branch tip rejected before KEL_CROSS_KEY_SPENDING_FORK"
+    }
+  ]
+}

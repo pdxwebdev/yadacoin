@@ -25,6 +25,7 @@ essential_plugins = (
     'operator', 'app', 'nodeapi', 'graphapi', 'explorerapi', 'kel', 'apidocs',
     'product', 'yadacoinwallet', 'yadacoinpool', 'yadapasswordsignin',
     'passwordrotation',
+    'keymanager', 'secretvault', 'deviceprovision',
 )
 missing_plugins = [
     name for name in essential_plugins

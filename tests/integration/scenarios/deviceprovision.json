@@ -1,0 +1,45 @@
+{
+  "id": "deviceprovision",
+  "title": "Device provisioning request, signed rotation, binding and broadcast",
+  "description": "Creates a device provisioning request with a software-wrapped child seed, validates a device-type branch rotation, broadcasts it via the lab hook, rejects a mismatched request, and unseals the original seed.",
+  "features": [
+    "deviceprovision"
+  ],
+  "tags": [
+    "deviceprovision",
+    "device",
+    "smoke"
+  ],
+  "steps": [
+    {
+      "action": "deviceprovision.roundtrip",
+      "label": "lab-device",
+      "save_as": "dp"
+    },
+    {
+      "action": "assert.equal",
+      "actual": "$dp.backend",
+      "expected": "software_wrap"
+    },
+    {
+      "action": "assert.equal",
+      "actual": "$dp.status",
+      "expected": "broadcast"
+    },
+    {
+      "action": "assert.equal",
+      "actual": "$dp.mismatch_rejected",
+      "expected": true
+    },
+    {
+      "action": "assert.equal",
+      "actual": "$dp.keys_match",
+      "expected": true
+    },
+    {
+      "action": "assert.equal",
+      "actual": "$dp.broadcast_count",
+      "expected": 1
+    }
+  ]
+}

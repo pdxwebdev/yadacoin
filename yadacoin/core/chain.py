@@ -149,11 +149,20 @@ class CHAIN(object):
     # relationship_hash preimage. Untyped / peer branches keep the historical
     # pre+twice preimage. Below this height, a non-empty branch type is rejected.
     KEL_BRANCH_TYPE_FORK = 610000
+    # Device-provisioning branch type (BranchAnnouncement.type == "device").
+    # Device branches are a distinct typed branch: a wallet rotation signs the
+    # branch root committing the device's precommitments.
+    KEL_BRANCH_DEVICE_FORK = 628000
     # Optional BranchAnnouncement.identity_announcement (identity announcement
     # txn id) is included in the relationship_hash preimage when set. Absent
     # keeps the historical preimage. Below this height a non-empty value is
     # rejected. Placeholder height — set before mainnet activation.
     KEL_BRANCH_IDENTITY_FORK = 612000
+    # Secret announcement: on-chain anchor for a secretvault record
+    # ({"secret": {secret_id, version, content_hash, owner, key_version,
+    # acl_root, supersedes, tombstone}}).  Every field is in the
+    # relationship_hash preimage.  Active at 628000.
+    SECRET_ANNOUNCEMENT_FORK = 628000
     # On-chain CredentialAnnouncement (W3C VC + recovery Schnorr ZKP).
     CREDENTIAL_ANNOUNCEMENT_FORK = 610000
     CREDENTIAL_CLAIMS_FORK = 627000
@@ -170,10 +179,8 @@ class CHAIN(object):
     # KEL_ROTATION_PAIR_REMOVAL_FORK so in-flight pairs are not stranded.
     KEL_MULTI_ROTATION_FORK = 627000
     # Phase B: version 8 becomes the only accepted rotation format and
-    # standalone unconfirmed/confirming pairs are rejected.  Kept separate from
-    # the activation height to leave a migration buffer.  Placeholder height —
-    # set before mainnet activation.
-    KEL_ROTATION_PAIR_REMOVAL_FORK = 10**9  # dormant; v7 pairs remain valid
+    # standalone unconfirmed/confirming pairs are rejected.  Active at 628000.
+    KEL_ROTATION_PAIR_REMOVAL_FORK = 628000
     # Transaction version that carries the ``rotations`` array.
     MULTI_ROTATION_TXN_VERSION = 8
     # Upper bound on rotations per version 8 transaction, so verification cost

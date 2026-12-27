@@ -4,14 +4,15 @@ Status as of the `feat/quadruple-implementation` branch.
 
 ## Code gates
 
-- [x] `VERSION` is `14.0.7`; `MIN_VERSION` remains `11.0.27` until activation.
-- [x] All production activation heights are at or below `627000`.
+- [x] `VERSION` is `14.1.0`; `MIN_VERSION` remains `11.0.27` until activation.
+- [x] All production activation heights are at or below `628000` (`SECRET_ANNOUNCEMENT_FORK`, `KEL_BRANCH_DEVICE_FORK`, `KEL_ROTATION_PAIR_REMOVAL_FORK`).
 - [x] PQ-only v8: single ML-DSA transaction signatures (no per-input signatures), PQ KEL
   keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
 - [x] v8 block headers commit to the ML-DSA block public key with a 33-byte
   domain-separated SHA-256 value, preserving the 282-byte rx/yada mining header
   and nonce offset 147 at and after `627000`.
 - [x] v7 secp transactions remain valid and includable as non-coinbase.
+- [x] Keymanager KMS surface (sign/verify/encrypt/decrypt/data-key/random/policy/token scopes, operator-editable context allowlist, no local disabled state), secretvault broker (Sia-only hybrid envelope, chain-authoritative blocks→mempool anchors, `secret_read` tokens, operator-only writes/admin), and `deviceprovision` plugin (TPM 2.0 / VPS-wrap / software binding, signed device-branch rotation validation and mempool broadcast).
 - [x] Yada Password fetches chain height, switches to v8 site/inception transactions at activation, and derives parallel PQ branch keys while preserving the password-ratchet schema.
 - [x] P2P sessions negotiate hybrid X25519 + ML-KEM-768 and legacy sessions are dropped at `ML_KEM_FORK`.
 - [x] `/transaction` rejects PQ before activation and accepts PQ token and fused multi-rotation payloads after activation.
@@ -27,9 +28,9 @@ Status as of the `feat/quadruple-implementation` branch.
   the activation fork and keep the legacy U/C path before it.
 - [x] Tokens are permits-only with one-time nonces, expiry, ML-DSA owner proof,
   issuer/minter pause, recipient KEL inception, caps, and takedown exemption.
-- [x] `yadacoin.core` unit coverage: **100.00%**.
-- [x] Full unit suite: **3,639 passed**.
-- [x] In-process integration scenarios: **31 passed**.
+- [x] `yadacoin.core` unit coverage: **100.00%** (17,372 statements, 3,363 core tests).
+- [x] Full unit suite: **3,755 passed**.
+- [x] In-process integration scenarios: **24 passed**.
 - [x] Browser client transition (Playwright): v7 password inception before the
   fork, node-reported activation height, then v8 `yada1` site registration;
   scroller node-pay route after the fork, born-v8 rotate, peer propagation,

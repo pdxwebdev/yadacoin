@@ -13,6 +13,7 @@ Full license terms: see LICENSE.txt in this repository.
 
 import hashlib
 import time
+import types
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -708,6 +709,98 @@ class ClaimChainChecksTests(AsyncTestCase):
         )
         with self.assertRaises(InvalidTransactionException):
             await revocation.assert_revocation_issuer(block_index=10)
+
+    async def test_revocation_of_branch_announcement_allowed(self):
+        root = _pubkey("root")
+        revocation = _txn_with(
+            RevocationAnnouncement(
+                grant_transaction_id="branchA", reason="key_compromise", issued_at=NOW
+            ),
+            root,
+        )
+        branch = _txn_with(
+            {
+                "branch": {
+                    "prerotated_key_hash": "Kp0",
+                    "twice_prerotated_key_hash": "Kp1",
+                }
+            },
+            root,
+            signature="branchA",
+        )
+        with self._patch_inception():
+            await revocation.assert_revocation_issuer(
+                block_index=10, batch_txns=[branch]
+            )
+
+    async def test_revocation_of_branch_from_other_identity_rejected(self):
+        revocation = _txn_with(
+            RevocationAnnouncement(
+                grant_transaction_id="branchA", reason="key_compromise", issued_at=NOW
+            ),
+            _pubkey("attacker"),
+        )
+        branch = _txn_with(
+            {
+                "branch": {
+                    "prerotated_key_hash": "Kp0",
+                    "twice_prerotated_key_hash": "Kp1",
+                }
+            },
+            _pubkey("root"),
+            signature="branchA",
+        )
+        with self._patch_inception():
+            with self.assertRaises(InvalidTransactionException):
+                await revocation.assert_revocation_issuer(
+                    block_index=10, batch_txns=[branch]
+                )
+
+    async def test_revocation_of_non_branch_reference_rejected(self):
+        root = _pubkey("root")
+        revocation = _txn_with(
+            RevocationAnnouncement(
+                grant_transaction_id="rotA", reason="key_compromise", issued_at=NOW
+            ),
+            root,
+        )
+        main_rotation = _txn_with({}, root, signature="rotA")
+        with self._patch_inception():
+            with self.assertRaises(InvalidTransactionException):
+                await revocation.assert_revocation_issuer(
+                    block_index=10, batch_txns=[main_rotation]
+                )
+
+    async def test_revocation_of_nested_branch_by_main_identity_allowed(self):
+        main_key = _pubkey("main")
+        branch_key = _pubkey("branch")
+        revocation = _txn_with(
+            RevocationAnnouncement(
+                grant_transaction_id="nestedBranch", reason="key_compromise", issued_at=NOW
+            ),
+            main_key,
+        )
+        branch = _txn_with(
+            {
+                "branch": {
+                    "prerotated_key_hash": "KpChild",
+                    "twice_prerotated_key_hash": "KpChildNext",
+                }
+            },
+            branch_key,
+            signature="nestedBranch",
+        )
+
+        async def _same_inception(*args, **kwargs):
+            return types.SimpleNamespace(inception_public_key_hash="Inc1")
+
+        with patch(
+            "yadacoin.core.keyeventlog.KeyEventLog.get_inception",
+            new=AsyncMock(side_effect=_same_inception),
+        ):
+            await revocation.assert_revocation_issuer(
+                block_index=10, batch_txns=[branch]
+            )
 
     async def test_claim_reference_in_same_block_allowed(self):
         credential = CredentialAnnouncement.from_dict(_credential().to_dict())

@@ -2756,6 +2756,266 @@ class KeyEventLog:
         return frozenset(addresses)
 
     @staticmethod
+    async def get_branch_tree_docs(inception_pkh):
+        """Return off-chain branch docs (``key_event_log``) under *inception_pkh*.
+
+        Branch docs (roots and ratchet entries) carry
+        ``inception_public_key_hash`` pointing at the main identity inception
+        and ``branch_inception_public_key_hash`` naming the branch root key.
+        Superseded branch roots and their entries are excluded. Nested
+        branches are followed to a fixed point through the branch commit
+        addresses so the whole identity tree is walked.
+        """
+        if not inception_pkh:
+            return []
+        config = Config()
+        if getattr(config, "mongo", None) is None:
+            return []
+        collection = config.mongo.async_db.key_event_log
+        docs = {}
+        branch_roots = {inception_pkh}
+        expanded = set()
+
+        async def _load(query):
+            try:
+                rows = await collection.find(query).to_list(2000)
+            except Exception:
+                return
+            for row in rows or []:
+                if not isinstance(row, dict):
+                    continue
+                if row.get("superseded") is True:
+                    continue
+                key = (
+                    row.get("branch_inception_public_key_hash") or "",
+                    int(row.get("counter") or 0),
+                    row.get("id") or row.get("public_key_hash") or "",
+                )
+                docs[key] = row
+                for field in (
+                    "branch_inception_public_key_hash",
+                    "branch_commit",
+                    "branch_commit_next",
+                ):
+                    val = row.get(field)
+                    if isinstance(val, str) and val:
+                        branch_roots.add(val)
+
+        await _load({"inception_public_key_hash": inception_pkh})
+        for _ in range(8):
+            pending = sorted(branch_roots - expanded)
+            if not pending:
+                break
+            expanded.update(pending)
+            await _load({"branch_inception_public_key_hash": {"$in": pending}})
+            await _load({"inception_public_key_hash": {"$in": pending}})
+        docs_list = list(docs.values())
+        revoked = await KeyEventLog.get_revoked_branch_inceptions(
+            inception_pkh, docs_list
+        )
+        if revoked:
+            branch_ids = {
+                row.get("branch_inception_public_key_hash") or ""
+                for row in docs_list
+            }
+            address_to_branch = {}
+            for row in docs_list:
+                bid = row.get("branch_inception_public_key_hash") or ""
+                if not bid:
+                    continue
+                for field in (
+                    "public_key_hash",
+                    "prerotated_key_hash",
+                    "twice_prerotated_key_hash",
+                ):
+                    val = row.get(field)
+                    if isinstance(val, str) and val:
+                        address_to_branch[val] = bid
+            parent = {}
+            for row in docs_list:
+                bid = row.get("branch_inception_public_key_hash") or ""
+                if not bid:
+                    continue
+                candidate = row.get("inception_public_key_hash") or ""
+                if candidate not in branch_ids:
+                    candidate = ""
+                txn = row.get("txn")
+                if isinstance(txn, dict):
+                    signer = txn.get("public_key_hash") or ""
+                    if not signer and txn.get("public_key"):
+                        try:
+                            from bitcoin.wallet import P2PKHBitcoinAddress
+
+                            signer = str(
+                                P2PKHBitcoinAddress.from_pubkey(
+                                    bytes.fromhex(str(txn.get("public_key")))
+                                )
+                            )
+                        except Exception:
+                            signer = ""
+                    parent_bid = address_to_branch.get(signer) if signer else ""
+                    if parent_bid and parent_bid != bid:
+                        candidate = parent_bid
+                if candidate:
+                    parent[bid] = candidate
+            filtered = []
+            for row in docs_list:
+                bid = row.get("branch_inception_public_key_hash") or ""
+                seen = set()
+                cur = bid
+                is_revoked = False
+                while cur and cur not in seen:
+                    if cur in revoked:
+                        is_revoked = True
+                        break
+                    seen.add(cur)
+                    nxt = parent.get(cur) or ""
+                    if not nxt or nxt == inception_pkh:
+                        break
+                    cur = nxt
+                if not is_revoked:
+                    filtered.append(row)
+            return filtered
+        return docs_list
+
+    @staticmethod
+    async def get_revoked_branch_inceptions(inception_pkh, docs=None):
+        """Branch root keys (``prerotated_key_hash``) revoked on-chain/mempool.
+
+        A ``RevocationAnnouncement`` whose reference resolves to a
+        ``BranchAnnouncement`` transaction revokes that branch root. Matching
+        branch docs and all nested descendants are excluded from the identity
+        tree.
+        """
+        config = Config()
+        if getattr(config, "mongo", None) is None:
+            return set()
+        db = config.mongo.async_db
+        references = set()
+        try:
+            cursor = db.blocks.find(
+                {"transactions.relationship.revocation": {"$exists": True}},
+                {"transactions": 1},
+            )
+            async for block in cursor:
+                for txn in block.get("transactions") or []:
+                    rel = txn.get("relationship")
+                    if not isinstance(rel, dict):
+                        continue
+                    inner = rel.get("revocation")
+                    if isinstance(inner, dict) and inner.get("grant_transaction_id"):
+                        references.add(str(inner["grant_transaction_id"]))
+        except Exception:
+            pass
+        try:
+            cursor = db.miner_transactions.find(
+                {"relationship.revocation": {"$exists": True}},
+                {"relationship": 1, "id": 1, "transaction_signature": 1},
+            )
+            async for txn in cursor:
+                rel = txn.get("relationship")
+                if not isinstance(rel, dict):
+                    continue
+                inner = rel.get("revocation")
+                if isinstance(inner, dict) and inner.get("grant_transaction_id"):
+                    references.add(str(inner["grant_transaction_id"]))
+        except Exception:
+            pass
+        if not references:
+            return set()
+        referenced = {}
+
+        async def _collect(query, id_fields):
+            try:
+                cursor = db.blocks.find(query, {"transactions": 1})
+            except Exception:
+                return
+            try:
+                async for block in cursor:
+                    for txn in block.get("transactions") or []:
+                        tid = txn.get("id") or txn.get("transaction_signature") or ""
+                        if tid in references:
+                            referenced[tid] = txn
+            except Exception:
+                pass
+
+        await _collect({"transactions.id": {"$in": sorted(references)}}, None)
+        try:
+            cursor = db.miner_transactions.find(
+                {"id": {"$in": sorted(references)}},
+                {"relationship": 1, "id": 1, "transaction_signature": 1},
+            )
+            async for txn in cursor:
+                tid = txn.get("id") or txn.get("transaction_signature") or ""
+                if tid in references:
+                    referenced[tid] = txn
+        except Exception:
+            pass
+        revoked = set()
+        for txn in referenced.values():
+            rel = txn.get("relationship")
+            if not isinstance(rel, dict):
+                continue
+            inner = rel.get("branch")
+            if not isinstance(inner, dict):
+                continue
+            kp0 = inner.get("prerotated_key_hash")
+            if isinstance(kp0, str) and kp0:
+                revoked.add(kp0)
+        return revoked
+
+    @staticmethod
+    def branch_tree_addresses_from_docs(docs):
+        """Collect every address that appears in a branch tree doc."""
+        addresses = set()
+        for doc in docs or []:
+            if not isinstance(doc, dict):
+                continue
+            for field in (
+                "public_key_hash",
+                "prerotated_key_hash",
+                "twice_prerotated_key_hash",
+                "prev_public_key_hash",
+                "branch_commit",
+                "branch_commit_next",
+                "confirming_public_key_hash",
+            ):
+                val = doc.get(field)
+                if isinstance(val, str) and val:
+                    addresses.add(val)
+        return frozenset(addresses)
+
+    @staticmethod
+    async def is_identity_tree_tip(address, inception_pkh):
+        """True when *address* is the live tip of any branch of the identity.
+
+        The live tip is the highest-counter non-superseded doc for a branch;
+        its ``public_key_hash`` is the current signer and its
+        ``prerotated_key_hash`` the precommitted next key.
+        """
+        if not address or not inception_pkh:
+            return False
+        docs = await KeyEventLog.get_branch_tree_docs(inception_pkh)
+        if not docs:
+            return False
+        tips = {}
+        for doc in docs:
+            branch = doc.get("branch_inception_public_key_hash") or ""
+            if not branch:
+                continue
+            counter = int(doc.get("counter") or 0)
+            current = tips.get(branch)
+            if current is None or counter >= current[0]:
+                tips[branch] = (counter, doc)
+        for _counter, doc in tips.values():
+            if address in (
+                doc.get("public_key_hash"),
+                doc.get("prerotated_key_hash"),
+            ):
+                return True
+        return False
+
+    @staticmethod
     async def get_kel_addresses(
         address=None,
         public_key=None,
@@ -2795,6 +3055,29 @@ class KeyEventLog:
         addresses = set(KeyEventLog.addresses_from_log(log))
         if address:
             addresses.add(address)
+        # Identity tree: include branch addresses (off-chain branch docs) so
+        # any address in the tree reports the full identity balance and UTXO
+        # selection can spend from the whole tree.
+        try:
+            tree_inception = None
+            for entry in log:
+                ip = getattr(entry, "inception_public_key_hash", None)
+                if ip:
+                    tree_inception = ip
+                    break
+            if not tree_inception:
+                tree_inception = getattr(
+                    log[0], "inception_public_key_hash", None
+                ) or getattr(log[0], "public_key_hash", None)
+            if tree_inception:
+                branch_docs = await KeyEventLog.get_branch_tree_docs(
+                    tree_inception
+                )
+                addresses |= KeyEventLog.branch_tree_addresses_from_docs(
+                    branch_docs
+                )
+        except Exception:
+            pass
         return frozenset(addresses)
 
     @staticmethod
@@ -3651,6 +3934,50 @@ class KeyEventLog:
         )
 
     @staticmethod
+    async def _load_inception_by_tag(inception_pkh, onchain_only=False):
+        """Load the inception (counter 0) txn tagged with *inception_pkh*."""
+        config = Config()
+        if not inception_pkh or getattr(config, "mongo", None) is None:
+            return None
+        try:
+            inception_doc = await config.mongo.async_db.blocks.find_one(
+                {
+                    "transactions.inception_public_key_hash": inception_pkh,
+                    "transactions.counter": 0,
+                },
+                {"transactions": 1},
+            )
+        except Exception:
+            inception_doc = None
+        if isinstance(inception_doc, dict) and inception_doc.get("transactions"):
+            matching = [
+                t
+                for t in inception_doc["transactions"]
+                if t.get("inception_public_key_hash") == inception_pkh
+                and t.get("counter") == 0
+            ]
+            if matching:
+                inception = Transaction.from_dict(matching[0])
+                inception.inception_public_key_hash = inception_pkh
+                return inception
+        if not onchain_only:
+            try:
+                mem = await config.mongo.async_db.miner_transactions.find_one(
+                    {
+                        "inception_public_key_hash": inception_pkh,
+                        "counter": 0,
+                    }
+                )
+            except Exception:
+                mem = None
+            if isinstance(mem, dict):
+                inception = Transaction.from_dict(mem)
+                inception.mempool = True
+                inception.inception_public_key_hash = inception_pkh
+                return inception
+        return None
+
+    @staticmethod
     async def get_inception(
         public_key=None,
         address=None,
@@ -3826,6 +4153,32 @@ class KeyEventLog:
                     inception = Transaction.from_dict(inception_mempool)
                     inception.mempool = True
                     inception.inception_public_key_hash = inception_pkh
+                    return inception
+
+        # Off-chain branch fast path: branch docs (roots and ratchet entries)
+        # tag the main identity inception via inception_public_key_hash, so
+        # any address in the identity tree resolves to the identity root.
+        try:
+            branch_doc = await config.mongo.async_db.key_event_log.find_one(
+                {
+                    "$or": [
+                        {"public_key_hash": address},
+                        {"prerotated_key_hash": address},
+                        {"branch_commit": address},
+                        {"branch_commit_next": address},
+                    ],
+                    "inception_public_key_hash": {"$exists": True, "$ne": ""},
+                }
+            )
+        except Exception:
+            branch_doc = None
+        if isinstance(branch_doc, dict):
+            branch_inc = branch_doc.get("inception_public_key_hash")
+            if branch_inc and branch_inc != address:
+                inception = await KeyEventLog._load_inception_by_tag(
+                    branch_inc, onchain_only=onchain_only
+                )
+                if inception is not None:
                     return inception
 
         if hasattr(config, "key_log_debug") and config.key_log_debug:

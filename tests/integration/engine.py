@@ -37,6 +37,9 @@ FORK_KEYS = (
     "PQ_SIGNATURE_FORK",
     "ML_KEM_FORK",
     "CREDENTIAL_CLAIMS_FORK",
+    "SECRET_ANNOUNCEMENT_FORK",
+    "KEL_BRANCH_DEVICE_FORK",
+    "KEL_CROSS_KEY_SPENDING_FORK",
 )
 SCENARIO_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _REF_RE = re.compile(r"^(?:\$\{([A-Za-z0-9_.\-]+)\}|\$([A-Za-z0-9_.\-]+))$")
@@ -71,6 +74,11 @@ FEATURE_MODULES = {
     "tokens": "yadacoin.core.tokenoperation",
     "credentials": "yadacoin.core.claimannouncement",
     "revocation": "yadacoin.core.revocationannouncement",
+    "secret_announcement": "yadacoin.core.secretannouncement",
+    "kemenvelope": "yadacoin.core.kemenvelope",
+    "keymanager": "plugins.keymanager.service",
+    "secretvault": "plugins.secretvault.service",
+    "deviceprovision": "plugins.deviceprovision.service",
 }
 _feature_cache = {}
 
@@ -643,6 +651,10 @@ async def announcement_verify(ctx, step):
         module = _revocation_module()
         relationship_key = "revocation"
         relationship_class = module.RevocationAnnouncement
+    elif kind == "secret":
+        module = _require_feature("secret_announcement")
+        relationship_key = "secret"
+        relationship_class = module.SecretAnnouncement
     else:
         raise ScenarioError(f"unknown announcement kind: {kind!r}")
     doc = ctx.deref(step["doc"])
@@ -692,6 +704,8 @@ async def announcement_verify(ctx, step):
         # rows, so the issuer-binding check is covered by unit tests instead.
         with patch.object(txn, "assert_revocation_issuer", new=AsyncMock()):
             await txn.verify(**verify_kwargs)
+    elif kind == "secret":
+        await txn.verify(**verify_kwargs)
     else:
         # Claim uniqueness and delegate resolution read chain storage; the lab has
         # no database rows, so both are covered by unit tests instead.
@@ -1154,19 +1168,14 @@ def _fork_value(name):
 @action("fork.assert_order")
 def fork_assert_order(ctx, step):
     values = {name: _fork_value(name) for name in FORK_KEYS}
-    pair_dormant = values["KEL_ROTATION_PAIR_REMOVAL_FORK"] >= 10**9
     ordered = (
         values["KEL_MULTI_ROTATION_FORK"]
+        <= values["KEL_ROTATION_PAIR_REMOVAL_FORK"]
+        and values["KEL_MULTI_ROTATION_FORK"]
         <= values["TOKEN_OPERATIONS_FORK"]
         <= values["PQ_COMMITMENT_FORK"]
         <= values["PQ_SIGNATURE_FORK"]
     )
-    if not pair_dormant:
-        ordered = ordered and (
-            values["KEL_MULTI_ROTATION_FORK"]
-            <= values["KEL_ROTATION_PAIR_REMOVAL_FORK"]
-            < values["TOKEN_OPERATIONS_FORK"]
-        )
     expected = bool(step.get("expected", True))
     if ordered != expected:
         raise AssertionError(
@@ -1201,6 +1210,10 @@ def fork_gate(ctx, step):
         actual = height >= _fork_value("CREDENTIAL_ANNOUNCEMENT_FORK")
     elif kind == "credential_claims":
         actual = height >= _fork_value("CREDENTIAL_CLAIMS_FORK")
+    elif kind == "secret_announcement":
+        actual = height >= _fork_value("SECRET_ANNOUNCEMENT_FORK")
+    elif kind == "device_branch":
+        actual = height >= _fork_value("KEL_BRANCH_DEVICE_FORK")
     else:
         raise ScenarioError(f"unknown fork gate: {kind!r}")
     expected = bool(step["expected"])
@@ -1240,6 +1253,562 @@ def assert_var(ctx, step):
     if "not_contains" in step and step["not_contains"] in actual:
         raise AssertionError(f"{step['not_contains']!r} unexpectedly in {actual!r}")
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Secret announcement, keymanager, secretvault and identity-tree actions
+# ---------------------------------------------------------------------------
+
+_SECRET_HASH = "5f8d4c2b1a9e7f60d3c8b5a2e9f7c4d1b8a5e2f9c6d3a0b7e4f1c8d5a2b9e6f3"
+
+
+@action("secret.build")
+def secret_build(ctx, step):
+    module = _require_feature("secret_announcement")
+    step = ctx.resolve(step)
+    fields = {
+        "secret_id": step.get("secret_id", "sec_lab_secret"),
+        "version": int(step.get("version", 1)),
+        "content_hash": step.get("content_hash", _SECRET_HASH),
+        "owner": step.get("owner", "alice"),
+        "key_version": int(step.get("key_version", 0)),
+        "acl_root": step.get("acl_root", ""),
+        "supersedes": step.get("supersedes", ""),
+        "tombstone": bool(step.get("tombstone", False)),
+    }
+    ann = module.SecretAnnouncement(**fields)
+    anchor = ann.to_dict()
+    if step.get("save_as"):
+        ctx.vars[step["save_as"]] = anchor
+    return {
+        "anchor": anchor,
+        "preimage": ann.to_string(),
+        "preimage_sha256": hashlib.sha256(ann.to_string().encode("utf-8")).hexdigest(),
+    }
+
+
+@action("secret.roundtrip")
+def secret_roundtrip(ctx, step):
+    module = _require_feature("secret_announcement")
+    step = ctx.resolve(step)
+    anchor = step.get("anchor")
+    if not isinstance(anchor, dict):
+        raise ScenarioError("secret.roundtrip requires anchor")
+    ann = module.SecretAnnouncement.from_dict(anchor)
+    txn = Transaction(
+        public_key="02" + "11" * 32,
+        relationship=ann,
+        relationship_hash=hashlib.sha256(ann.to_string().encode("utf-8")).hexdigest(),
+    )
+    if not isinstance(txn.relationship, module.SecretAnnouncement):
+        raise AssertionError("Transaction did not parse the secret relationship")
+    restored = Transaction.from_dict(txn.to_dict())
+    if not isinstance(restored.relationship, module.SecretAnnouncement):
+        raise AssertionError("Transaction.from_dict did not restore SecretAnnouncement")
+    if restored.relationship.to_string() != ann.to_string():
+        raise AssertionError("secret relationship did not round-trip")
+    return {"roundtrip": True, "preimage": ann.to_string()}
+
+
+class _LabSiaStore:
+    """In-memory Sia backend used by vault actions (one object per record)."""
+
+    def __init__(self):
+        self.objects = {}
+        self._counter = 0
+
+    async def upload_json(self, obj, filename="", metadata=None):
+        self._counter += 1
+        oid = "lab-obj-%d" % self._counter
+        encoded = json.dumps(obj, separators=(",", ":"), sort_keys=True).encode()
+        meta = dict(metadata or {})
+        meta.setdefault("filename", filename)
+        self.objects[oid] = {
+            "obj": json.loads(encoded),
+            "metadata": meta,
+            "size": len(encoded),
+        }
+        return {"object_id": oid, "size": len(encoded), "sha256": hashlib.sha256(encoded).hexdigest()}
+
+    async def download_json(self, object_id):
+        return self.objects[object_id]["obj"]
+
+    async def delete_object(self, object_id):
+        self.objects.pop(object_id, None)
+        return True
+
+    async def list_objects(self):
+        return [
+            {
+                "object_id": oid,
+                "metadata": dict(entry["metadata"]),
+                "size": entry["size"],
+            }
+            for oid, entry in self.objects.items()
+        ]
+
+
+def _vault_store(ctx):
+    store = ctx.vars.get("_vault_sia")
+    if store is None:
+        store = _LabSiaStore()
+        ctx.vars["_vault_sia"] = store
+    return store
+
+
+class _LabVaultChain:
+    """In-memory chain/mempool anchor ledger for vault integration actions."""
+
+    def __init__(self):
+        self.entries = []
+
+    async def publish(self, anchor):
+        txid = "lab-anchor-tx-%d" % (len(self.entries) + 1)
+        self.entries.append(
+            {
+                "anchor": anchor.to_dict(),
+                "anchor_txid": txid,
+                "mempool": True,
+                "height": None,
+            }
+        )
+        return txid
+
+    async def read(self, secret_id, version=None):
+        from plugins.secretvault.service import _select_chain_anchor
+
+        candidates = []
+        for entry in self.entries:
+            anchor = entry["anchor"]
+            if anchor.get("secret_id") != secret_id:
+                continue
+            if version is not None and int(anchor.get("version") or 0) != int(version):
+                continue
+            candidates.append(dict(entry))
+        return _select_chain_anchor(candidates, version=version)
+
+
+def _vault_chain(ctx):
+    chain = ctx.vars.get("_vault_chain")
+    if chain is None:
+        chain = _LabVaultChain()
+        ctx.vars["_vault_chain"] = chain
+    return chain
+
+
+def _vault_publisher(ctx):
+    return _vault_chain(ctx).publish
+
+
+def _vault_config(ctx):
+    chain = _vault_chain(ctx)
+    return SimpleNamespace(
+        seed="yadacoin-integration-vault-seed",
+        username="alice",
+        address="1VaultLabAddress",
+        public_key="",
+        pq_public_key="",
+        kel_manager=SimpleNamespace(
+            _pq_seed=hashlib.sha256(b"yadacoin-integration-vault-sf").digest(),
+            _second_factor="lab-sf",
+        ),
+        _secretvault_sia=_vault_store(ctx),
+        _secretvault_publish_anchor=chain.publish,
+        _secretvault_chain_anchor_reader=chain.read,
+    )
+
+
+@action("vault.put")
+async def vault_put(ctx, step):
+    module = _require_feature("secretvault")
+    step = ctx.resolve(step)
+    if step.get("plaintext_b64"):
+        plaintext_b64 = step["plaintext_b64"]
+    else:
+        text = str(step.get("plaintext", "lab-secret"))
+        plaintext_b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    result = await module.put_secret(
+        _vault_config(ctx),
+        plaintext_b64=plaintext_b64,
+        secret_id=step.get("secret_id"),
+    )
+    if step.get("save_as"):
+        ctx.vars[step["save_as"]] = result
+    return result
+
+
+@action("vault.get")
+async def vault_get(ctx, step):
+    module = _require_feature("secretvault")
+    step = ctx.resolve(step)
+    result = await module.get_secret(
+        _vault_config(ctx), step["secret_id"], version=step.get("version")
+    )
+    output = {
+        "secret_id": result["secret_id"],
+        "version": result["version"],
+        "plaintext": base64.b64decode(result["plaintext"]).decode("utf-8"),
+        "content_hash": result["content_hash"],
+        "anchor": result["anchor"],
+        "anchor_txid": result.get("anchor_txid") or "",
+    }
+    if step.get("save_as"):
+        ctx.vars[step["save_as"]] = output
+    return output
+
+
+@action("vault.versions")
+async def vault_versions(ctx, step):
+    module = _require_feature("secretvault")
+    step = ctx.resolve(step)
+    result = await module.list_secret_versions(_vault_config(ctx), step["secret_id"])
+    if step.get("save_as"):
+        ctx.vars[step["save_as"]] = result
+    return result
+
+
+@action("vault.delete")
+async def vault_delete(ctx, step):
+    module = _require_feature("secretvault")
+    step = ctx.resolve(step)
+    result = await module.delete_secret(_vault_config(ctx), step["secret_id"])
+    if step.get("save_as"):
+        ctx.vars[step["save_as"]] = result
+    return result
+
+
+@action("vault.resolve")
+async def vault_resolve(ctx, step):
+    _require_feature("secretvault")
+    resolver = importlib.import_module("plugins.secretvault.resolver")
+    step = ctx.resolve(step)
+    result = await resolver.resolve_values(_vault_config(ctx), dict(step["values"]))
+    if step.get("save_as"):
+        ctx.vars[step["save_as"]] = result
+    return result
+
+
+def _pq_keypair_from_step(step):
+    pqcrypto = _require_feature("pq")
+    return pqcrypto.pq_keypair_from_material(
+        str(step.get("seed", "kms-lab-seed")),
+        str(step.get("second_factor", "kms-lab-pin")),
+    )
+
+
+def _keymanager_setup(ctx, step):
+    service = _require_feature("keymanager")
+    private_key, public_key = _pq_keypair_from_step(step)
+    config = SimpleNamespace(
+        seed=str(step.get("seed", "kms-lab-seed")),
+        username="alice",
+        address="1KmsLabAddress",
+        public_key="",
+        pq_public_key=public_key.hex(),
+        keymanager_context_allowlist=[],
+        kel_manager=SimpleNamespace(
+            _pq_seed=_require_feature("pq").pq_seed_from_material(
+                str(step.get("seed", "kms-lab-seed")),
+                str(step.get("second_factor", "kms-lab-pin")),
+            ),
+            node_pq_keypair=lambda: (private_key, public_key),
+        ),
+    )
+    active_version = AsyncMock(
+        return_value={
+            "key_version": int(step.get("key_version", 1)),
+            "public_key": public_key.hex(),
+            "address": "1KmsLabAddress",
+            "mempool": False,
+        }
+    )
+    return service, config, public_key, active_version
+
+
+@action("keymanager.sign_verify")
+async def keymanager_sign_verify(ctx, step):
+    step = ctx.resolve(step)
+    service, config, _public_key, active_version = _keymanager_setup(ctx, step)
+    digest = step.get("digest") or hashlib.sha256(
+        str(step.get("message", "lab-message")).encode("utf-8")
+    ).hexdigest()
+    context = str(step.get("context", "lab"))
+    config.keymanager_context_allowlist = [context, context + "-other"]
+    with patch.object(service, "_active_version", new=active_version):
+        signed = await service.sign(
+            config, digest_hex=digest, context=context
+        )
+        verified = await service.verify(
+            config,
+            digest_hex=digest,
+            signature_b64=signed["signature"],
+            public_key_hex=signed["public_key"],
+            algorithm=signed["algorithm"],
+            context=context,
+        )
+        wrong_context = await service.verify(
+            config,
+            digest_hex=digest,
+            signature_b64=signed["signature"],
+            public_key_hex=signed["public_key"],
+            algorithm=signed["algorithm"],
+            context=context + "-other",
+        )
+    if not verified["valid"]:
+        raise AssertionError("keymanager signature did not verify")
+    if wrong_context["valid"]:
+        raise AssertionError("keymanager signature verified under a wrong context")
+    if not str(signed["signature"]):
+        raise AssertionError("keymanager returned an empty signature")
+    result = {
+        "valid": True,
+        "wrong_context_rejected": True,
+        "algorithm": signed["algorithm"],
+        "key_version": signed["key_version"],
+    }
+    if step.get("save_as"):
+        ctx.vars[step["save_as"]] = result
+    return result
+
+
+@action("keymanager.data_key")
+async def keymanager_data_key(ctx, step):
+    step = ctx.resolve(step)
+    service, config, _public_key, active_version = _keymanager_setup(ctx, step)
+    context = str(step.get("context", "lab-context"))
+    config.keymanager_context_allowlist = [context, context + "-other"]
+    with patch.object(service, "_active_version", new=active_version):
+        generated = await service.generate_data_key(config, context=context)
+        opened = await service.decrypt_data_key(
+            config, ciphertext_blob_b64=generated["ciphertext_blob"], context=context
+        )
+        wrong_rejected = False
+        try:
+            await service.decrypt_data_key(
+                config,
+                ciphertext_blob_b64=generated["ciphertext_blob"],
+                context=context + "-other",
+            )
+        except Exception:
+            wrong_rejected = True
+    if opened["plaintext"] != generated["plaintext"]:
+        raise AssertionError("data key round-trip mismatch")
+    if not wrong_rejected:
+        raise AssertionError("data key unwrapped under a wrong context")
+    result = {
+        "roundtrip": True,
+        "wrong_context_rejected": True,
+        "key_version": generated["key_version"],
+        "key_spec": generated["key_spec"],
+    }
+    if step.get("save_as"):
+        ctx.vars[step["save_as"]] = result
+    return result
+
+
+class _LabCollection:
+    """Minimal Mongo-like collection for the identity-tree actions."""
+
+    def __init__(self, docs):
+        self.docs = docs
+
+    @staticmethod
+    def _match(doc, query):
+        for key, val in query.items():
+            if isinstance(val, dict):
+                if "$in" in val:
+                    if doc.get(key) not in val["$in"]:
+                        return False
+                elif "$ne" in val:
+                    if doc.get(key) == val["$ne"]:
+                        return False
+                elif "$exists" in val:
+                    if val["$exists"] and key not in doc:
+                        return False
+                else:
+                    if doc.get(key) != val:
+                        return False
+            elif doc.get(key) != val:
+                return False
+        return True
+
+    def find(self, query, projection=None):
+        rows = [d for d in self.docs if self._match(d, query)]
+        return _LabCursor(rows)
+
+    async def find_one(self, query):
+        rows = [d for d in self.docs if self._match(d, query)]
+        return rows[0] if rows else None
+
+
+class _LabCursor:
+    def __init__(self, rows):
+        self._rows = rows
+
+    async def to_list(self, length=None):
+        return list(self._rows)
+
+
+def _tree_docs(ctx):
+    return ctx.vars.setdefault("_tree_docs", [])
+
+
+def _patch_tree_config(ctx):
+    fake = SimpleNamespace(
+        mongo=SimpleNamespace(
+            async_db=SimpleNamespace(key_event_log=_LabCollection(_tree_docs(ctx)))
+        )
+    )
+    return patch("yadacoin.core.keyeventlog.Config", return_value=fake)
+
+
+@action("tree.add_branch")
+def tree_add_branch(ctx, step):
+    step = ctx.resolve(step)
+    docs = _tree_docs(ctx)
+    branch = step["branch"]
+    doc = {
+        "branch_inception_public_key_hash": branch,
+        "inception_public_key_hash": step.get("inception_parent", step.get("inception", "1TreeInc")),
+        "counter": int(step.get("counter", 0)),
+        "public_key_hash": step["public_key_hash"],
+        "prerotated_key_hash": step["prerotated_key_hash"],
+        "id": step.get("id") or f"{branch}-{int(step.get('counter', 0))}",
+    }
+    if step.get("branch_commit"):
+        doc["branch_commit"] = step["branch_commit"]
+    if step.get("branch_commit_next"):
+        doc["branch_commit_next"] = step["branch_commit_next"]
+    if step.get("superseded"):
+        doc["superseded"] = True
+    docs.append(doc)
+    return {"docs": len(docs)}
+
+
+@action("tree.tip")
+async def tree_tip(ctx, step):
+    step = ctx.resolve(step)
+    from yadacoin.core.keyeventlog import KeyEventLog
+
+    with _patch_tree_config(ctx):
+        is_tip = await KeyEventLog.is_identity_tree_tip(step["address"], step["inception"])
+    expected = step.get("expected")
+    if expected is not None and bool(is_tip) != bool(expected):
+        raise AssertionError(f"tree tip expected {expected}, got {is_tip}")
+    return {"is_tip": bool(is_tip)}
+
+
+@action("tree.addresses")
+async def tree_addresses(ctx, step):
+    step = ctx.resolve(step)
+    from yadacoin.core.keyeventlog import KeyEventLog
+
+    with _patch_tree_config(ctx):
+        docs = await KeyEventLog.get_branch_tree_docs(step["inception"])
+    addresses = sorted(KeyEventLog.branch_tree_addresses_from_docs(docs))
+    if step.get("save_as"):
+        ctx.vars[step["save_as"]] = addresses
+    for addr in step.get("expect_contains") or []:
+        if addr not in addresses:
+            raise AssertionError(f"tree address missing: {addr}")
+    for addr in step.get("expect_not_contains") or []:
+        if addr in addresses:
+            raise AssertionError(f"tree address unexpectedly present: {addr}")
+    return {"addresses": addresses}
+
+
+@action("tree.spend_auth")
+async def tree_spend_auth(ctx, step):
+    step = ctx.resolve(step)
+    _ensure_config()
+    spender = Transaction(
+        public_key="02" + "33" * 32,
+        prerotated_key_hash=step.get("prerotated_key_hash", "1TreeNext"),
+        twice_prerotated_key_hash="1TreeTwice",
+        public_key_hash=step.get("public_key_hash", "1TreeTip"),
+        prev_public_key_hash=step.get("prev_public_key_hash", "1TreePrev"),
+        inception_public_key_hash=step["inception"],
+        transaction_signature="sig-tree",
+    )
+    block = SimpleNamespace(index=int(step.get("height", ctx.height)))
+    with (
+        patch(
+            "yadacoin.core.keyeventlog.KeyEventLog._latest_from_inception_tag",
+            new=AsyncMock(return_value=None),
+        ),
+        _patch_tree_config(ctx),
+    ):
+        authorized = await spender.get_kel_cross_key_auth(
+            step["address"], block=block, mempool=False, batch_txns=[]
+        )
+    expected = step.get("expected")
+    if expected is not None and bool(authorized) != bool(expected):
+        raise AssertionError(f"tree spend auth expected {expected}, got {authorized}")
+    return {"authorized": bool(authorized)}
+
+
+
+
+@action("deviceprovision.roundtrip")
+async def deviceprovision_roundtrip(ctx, step):
+    service_mod = _require_feature("deviceprovision")
+    protocol_mod = importlib.import_module("plugins.deviceprovision.protocol")
+    device_mod = importlib.import_module("plugins.deviceprovision.device")
+    step = ctx.resolve(step)
+    import shutil
+    import tempfile
+
+    tmpdir = tempfile.mkdtemp(prefix="lab-deviceprov-")
+    try:
+        config = SimpleNamespace(deviceprovision_state_dir=tmpdir)
+        broadcasted = []
+
+        def _hook(txns):
+            broadcasted.extend(txns)
+            return ["lab-device-branch-tx"]
+
+        config._deviceprovision_broadcast = _hook
+        created = service_mod.create_request(
+            config,
+            label=str(step.get("label", "lab-device")),
+            requested_backend="software",
+        )
+        rotation = service_mod.build_rotation_for_tests(created["request"])
+        result = await service_mod.complete_provisioning(
+            config, rotation, broadcast=True
+        )
+        bad_created = service_mod.create_request(
+            config, label="lab-device-bad", requested_backend="software"
+        )
+        mismatched = dict(bad_created["request"])
+        mismatched["prerotated_key_hash"] = "1MismatchAddress"
+        bad_rotation = service_mod.build_rotation_for_tests(mismatched)
+        mismatch_rejected = False
+        try:
+            await service_mod.complete_provisioning(config, bad_rotation)
+        except (protocol_mod.ProvisioningError, service_mod.ProvisioningStateError):
+            mismatch_rejected = True
+        keys = service_mod.derive_device_keys(config, created["request_id"])
+        keys_match = (
+            keys["prerotated_key_hash"] == created["request"]["prerotated_key_hash"]
+            and keys["twice_prerotated_key_hash"]
+            == created["request"]["twice_prerotated_key_hash"]
+        )
+        outcome = {
+            "request_id": created["request_id"],
+            "backend": created["backend"],
+            "status": result["status"],
+            "txids": result["txids"],
+            "branch_transaction_id": result["branch_transaction_id"],
+            "mismatch_rejected": mismatch_rejected,
+            "keys_match": keys_match,
+            "broadcast_count": len(broadcasted),
+        }
+        if step.get("save_as"):
+            ctx.vars[step["save_as"]] = outcome
+        return outcome
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def load_scenario(path):

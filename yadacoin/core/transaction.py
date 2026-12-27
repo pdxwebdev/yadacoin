@@ -46,6 +46,7 @@ from yadacoin.core.dualrotation import (
     validate_rotations,
 )
 from yadacoin.core.fileannouncement import FileAnnouncement
+from yadacoin.core.secretannouncement import SecretAnnouncement
 from yadacoin.core.identityannouncement import IdentityAnnouncement
 from yadacoin.core.nodeannouncement import NodeAnnouncement
 from yadacoin.core.recoveryannouncement import (
@@ -282,6 +283,13 @@ class Transaction(object):
             and FileAnnouncement.RELATIONSHIP_KEY in self.relationship
         ):
             self.relationship = FileAnnouncement.from_relationship(self.relationship)
+        elif (
+            isinstance(self.relationship, dict)
+            and SecretAnnouncement.RELATIONSHIP_KEY in self.relationship
+        ):
+            self.relationship = SecretAnnouncement.from_relationship(
+                self.relationship
+            )
         elif (
             isinstance(self.relationship, dict)
             and CredentialAnnouncement.RELATIONSHIP_KEY in self.relationship
@@ -1875,6 +1883,14 @@ class Transaction(object):
                         f"Typed branch announcement transactions not allowed before "
                         f"fork height {CHAIN.KEL_BRANCH_TYPE_FORK}"
                     )
+                if (
+                    self.relationship.branch_type == "device"
+                    and height < CHAIN.KEL_BRANCH_DEVICE_FORK
+                ):
+                    raise InvalidTransactionException(
+                        f"Device branch announcement transactions not allowed "
+                        f"before fork height {CHAIN.KEL_BRANCH_DEVICE_FORK}"
+                    )
             if self.relationship.identity_announcement:
                 height = _relationship_verify_height(block)
                 if height < CHAIN.KEL_BRANCH_IDENTITY_FORK:
@@ -1903,6 +1919,16 @@ class Transaction(object):
                 )
         elif isinstance(self.relationship, FileAnnouncement):
             relationship = self.relationship.to_string()
+        elif isinstance(self.relationship, SecretAnnouncement):
+            relationship = self.relationship.to_string()
+            if (
+                _relationship_verify_height(block)
+                < CHAIN.SECRET_ANNOUNCEMENT_FORK
+            ):
+                raise InvalidTransactionException(
+                    f"Secret announcement transactions not allowed before fork "
+                    f"height {CHAIN.SECRET_ANNOUNCEMENT_FORK}"
+                )
         elif isinstance(self.relationship, CredentialAnnouncement):
             relationship = self.relationship.to_string()
             height = _relationship_verify_height(block)
@@ -2160,6 +2186,8 @@ class Transaction(object):
         elif isinstance(self.relationship, TokenOperation):
             relationship = self.relationship.to_string()
         elif isinstance(self.relationship, FileAnnouncement):
+            relationship = self.relationship.to_string()
+        elif isinstance(self.relationship, SecretAnnouncement):
             relationship = self.relationship.to_string()
         elif isinstance(self.relationship, CredentialAnnouncement):
             relationship = self.relationship.to_string()
@@ -3063,6 +3091,43 @@ class Transaction(object):
                     return True
         return False
 
+    @staticmethod
+    def _branch_announcement_of(txn):
+        relationship = (
+            txn.get("relationship")
+            if isinstance(txn, dict)
+            else getattr(txn, "relationship", None)
+        )
+        if isinstance(relationship, BranchAnnouncement):
+            return relationship
+        if isinstance(relationship, dict):
+            inner = relationship.get(BranchAnnouncement.RELATIONSHIP_KEY)
+            if isinstance(inner, dict) and inner.get("prerotated_key_hash"):
+                return inner
+        return None
+
+    async def _find_referenced_transaction(
+        self, reference, block_index=None, batch_txns=None, extra_blocks=None
+    ):
+        for txn in batch_txns or []:
+            if Transaction._txn_reference_id(txn) == reference:
+                return txn
+        for extra_block in Transaction._extra_blocks_before(extra_blocks, block_index):
+            for txn in getattr(extra_block, "transactions", None) or []:
+                if Transaction._txn_reference_id(txn) == reference:
+                    return txn
+        query = {"transactions.id": reference}
+        if block_index is not None:
+            query["index"] = {"$lt": int(block_index)}
+        cursor = self.config.mongo.async_db.blocks.find(
+            query, {"index": 1, "transactions": 1}
+        )
+        async for doc in cursor:
+            for stored in doc.get("transactions") or []:
+                if Transaction._txn_reference_id(stored) == reference:
+                    return stored
+        return None
+
     async def _find_grant(
         self, reference, block_index=None, batch_txns=None, extra_blocks=None
     ):
@@ -3170,7 +3235,13 @@ class Transaction(object):
     async def assert_revocation_issuer(
         self, block_index=None, batch_txns=None, extra_blocks=None
     ):
-        """A revocation must be signed by the issuer of the grant it names."""
+        """A revocation must be signed by the issuer's/same identity's KEL.
+
+        References may name a credential grant (existing behaviour) or any
+        branch announcement transaction (device/peer/livestream/nested).
+        Main-KEL keys are never revoked this way: non-branch, non-grant
+        references are rejected.
+        """
         reference = self.relationship.grant_transaction_id
         grant = await self._find_grant(
             reference,
@@ -3179,10 +3250,61 @@ class Transaction(object):
             extra_blocks=extra_blocks,
         )
         if grant is None:
-            raise InvalidTransactionException(
-                f"Revocation grant {reference!r} is not a credential announcement "
-                "on-chain, in the same block, or in the candidate chain"
+            referenced = await self._find_referenced_transaction(
+                reference,
+                block_index=block_index,
+                batch_txns=batch_txns,
+                extra_blocks=extra_blocks,
             )
+            if referenced is None:
+                raise InvalidTransactionException(
+                    f"Revocation reference {reference!r} is not a credential "
+                    "announcement or branch announcement on-chain, in the same "
+                    "block, or in the candidate chain"
+                )
+            if Transaction._branch_announcement_of(referenced) is None:
+                raise InvalidTransactionException(
+                    f"Revocation reference {reference!r} is neither a credential "
+                    "grant nor a branch announcement"
+                )
+            branch_key = Transaction._txn_public_key(referenced)
+            if not branch_key:
+                raise InvalidTransactionException(
+                    "Revocation branch announcement is missing its signing public key"
+                )
+            branch_tag = await Transaction._issuer_identity_tag(self, branch_key)
+            my_tag = await Transaction._issuer_identity_tag(
+                self, getattr(self, "public_key", "")
+            )
+            if not branch_tag or my_tag != branch_tag:
+                raise InvalidTransactionException(
+                    "Revocation must be signed by the same identity's KEL as the "
+                    "branch announcement"
+                )
+            # Branch keys share the identity tag; revoking a branch must be
+            # done by a main-KEL key, not by another (possibly compromised or
+            # revoked) branch key.
+            revoker_pub = str(getattr(self, "public_key", "") or "")
+            try:
+                revoker_address = str(
+                    P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(revoker_pub))
+                )
+                from yadacoin.core.keyeventlog import KeyEventLog
+
+                tree_docs = await KeyEventLog.get_branch_tree_docs(branch_tag)
+                branch_addresses = KeyEventLog.branch_tree_addresses_from_docs(
+                    tree_docs
+                )
+                if revoker_address in branch_addresses:
+                    raise InvalidTransactionException(
+                        "Revocation must be signed by the main identity KEL, not a "
+                        "branch key"
+                    )
+            except InvalidTransactionException:
+                raise
+            except Exception:
+                pass
+            return
         grant_key = Transaction._txn_public_key(grant)
         if not grant_key:  # pragma: no cover - integration
             raise InvalidTransactionException(
@@ -4042,11 +4164,19 @@ class Transaction(object):
         )
 
         # When verifying an inbound fork, tip may only exist in extra_blocks.
+        branch_tip_authorized = False
+        try:
+            branch_tip_authorized = await KeyEventLog.is_identity_tree_tip(
+                address, inception_pkh
+            )
+        except Exception:
+            branch_tip_authorized = False
+
         tip_states, walk_txns = self._kel_tip_states_from_candidates(
             inception_pkh, remaining, latest
         )
         if not tip_states:
-            return False
+            return branch_tip_authorized
 
         queue = deque(tip_states)
         seen = set(tip_states)
@@ -4075,7 +4205,9 @@ class Transaction(object):
                     if state not in seen:
                         seen.add(state)
                         queue.append(state)
-        return False
+        # Identity-tree spending: the live tip of any branch under the same
+        # identity is an effective tip that may spend any tree output.
+        return branch_tip_authorized
 
     def _kel_txn_matching_address(
         self, address, batch_txns=None, extra_blocks=None, block=None
@@ -4369,6 +4501,8 @@ class Transaction(object):
                 relationship = {BranchAnnouncement.RELATIONSHIP_KEY: relationship}
             elif isinstance(self.relationship, FileAnnouncement):
                 relationship = {FileAnnouncement.RELATIONSHIP_KEY: relationship}
+            elif isinstance(self.relationship, SecretAnnouncement):
+                relationship = {SecretAnnouncement.RELATIONSHIP_KEY: relationship}
             elif isinstance(self.relationship, CredentialAnnouncement):
                 relationship = {CredentialAnnouncement.RELATIONSHIP_KEY: relationship}
             elif isinstance(self.relationship, RevocationAnnouncement):

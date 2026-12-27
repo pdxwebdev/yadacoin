@@ -62,6 +62,11 @@ class Config:
         self.seed = config.get("seed", "")
         self.xprv = config.get("xprv", "")
         self.username = config.get("username", "")
+        self.keymanager_context_allowlist = (
+            config.get("keymanager_context_allowlist", []) or []
+        )
+        self.sia_app_key = config.get("sia_app_key", "") or ""
+        self.sia_indexer_url = config.get("sia_indexer_url", "") or ""
         self.second_factor_file = config.get("second_factor_file", "") or ""
         self.username_signature = config.get("username_signature", "")
         self.network = config.get("network", "mainnet")
