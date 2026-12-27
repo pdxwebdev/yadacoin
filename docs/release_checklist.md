@@ -4,10 +4,13 @@ Status as of the `feat/quadruple-implementation` branch.
 
 ## Code gates
 
-- [x] `VERSION` is `14.0.6`; `MIN_VERSION` remains `11.0.27` until activation.
+- [x] `VERSION` is `14.0.7`; `MIN_VERSION` remains `11.0.27` until activation.
 - [x] All production activation heights are at or below `627000`.
 - [x] PQ-only v8: single ML-DSA transaction signatures (no per-input signatures), PQ KEL
   keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
+- [x] v8 block headers commit to the ML-DSA block public key with a 33-byte
+  domain-separated SHA-256 value, preserving the 282-byte rx/yada mining header
+  and nonce offset 147 at and after `627000`.
 - [x] v7 secp transactions remain valid and includable as non-coinbase.
 - [x] Yada Password fetches chain height, switches to v8 site/inception transactions at activation, and derives parallel PQ branch keys while preserving the password-ratchet schema.
 - [x] P2P sessions negotiate hybrid X25519 + ML-KEM-768 and legacy sessions are dropped at `ML_KEM_FORK`.

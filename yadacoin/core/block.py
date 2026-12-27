@@ -1639,12 +1639,25 @@ class Block(object):
 
             transaction_objs.append(transaction_obj)
 
+    def header_public_key(self):
+        if int(self.index) < CHAIN.KEL_MULTI_ROTATION_FORK:
+            return self.public_key
+        public_key = str(self.public_key or "")
+        try:
+            raw = bytes.fromhex(public_key)
+        except (TypeError, ValueError):
+            raw = public_key.encode("utf-8")
+        digest = hashlib.sha256(
+            b"yadacoin/pq-block-header/v1" + raw
+        ).hexdigest()
+        return "00" + digest
+
     def generate_header(self):
         if int(self.version) < 3:
             return (
                 str(self.version)
                 + str(self.time)
-                + self.public_key
+                + self.header_public_key()
                 + str(self.index)
                 + self.prev_hash
                 + "{nonce}"
@@ -1659,7 +1672,7 @@ class Block(object):
             return (
                 str(self.version)
                 + str(self.time)
-                + self.public_key
+                + self.header_public_key()
                 + str(self.index)
                 + self.prev_hash
                 + "{nonce}"

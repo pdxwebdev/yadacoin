@@ -169,3 +169,49 @@ def test_invalid_legacy_hybrid_block_signature():
     )
     with pytest.raises(Exception, match="hybrid block signatures are not allowed"):
         block.verify_signature(None)
+
+
+def _header_test_block(index, public_key):
+    block = Block()
+    block.index = index
+    block.version = 5
+    block.time = 1798175427
+    block.public_key = public_key
+    block.prev_hash = "11" * 32
+    block.target = int(
+        "0000001a3e30ff8acd2900000000000000000000000000000000000000000000", 16
+    )
+    block.merkle_root = "22" * 32
+    return block
+
+
+def test_pq_block_header_commits_to_public_key_fixed_width():
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes(range(32)))
+    block = _header_test_block(CHAIN.KEL_MULTI_ROTATION_FORK, public_key.hex())
+    header = block.generate_header()
+    assert len(header.encode("utf-8")) == 282
+    assert len(header.encode("utf-8")) <= 408
+    assert header.index("{nonce}") == 147
+    assert len(block.header_public_key()) == 66
+    assert block.header_public_key() != public_key.hex()
+    assert header == block.generate_header()
+
+
+def test_pq_block_header_hashes_non_hex_public_key():
+    block = _header_test_block(CHAIN.KEL_MULTI_ROTATION_FORK, "not-hex")
+    assert len(block.header_public_key()) == 66
+    assert block.header_public_key().startswith("00")
+
+
+def test_prefork_block_header_keeps_public_key_inline():
+    from coincurve import PrivateKey
+
+    public_key = (
+        PrivateKey.from_hex("08" * 32).public_key.format(compressed=True).hex()
+    )
+    block = _header_test_block(CHAIN.KEL_MULTI_ROTATION_FORK - 1, public_key)
+    header = block.generate_header()
+    assert len(header.encode("utf-8")) == 282
+    assert public_key in header
+    assert header.index("{nonce}") == 147
+    assert block.header_public_key() == public_key
