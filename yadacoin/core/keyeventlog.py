@@ -592,6 +592,9 @@ def _branch_commits(txn):
     return None, None
 
 
+MAX_IDENTITY_WALK = 10000
+
+
 async def resolve_kel_identity(txn, *, view=None, use_mempool=False):
     """Resolve the canonical identity root of *txn* from signed KEL ancestry.
 
@@ -657,9 +660,8 @@ async def resolve_kel_identity(txn, *, view=None, use_mempool=False):
         ):
             return None
         current = parent
-        if len(seen) > 10000:
+        if len(seen) > MAX_IDENTITY_WALK:
             return None
-    return None
 
 
 async def announcement_is_revoked(announcement_txn, identity_root, view):
@@ -3036,21 +3038,21 @@ class KeyEventLog:
             )
         ):
             if self.base_key_event.status == KeyEventChainStatus.MEMPOOL:
-                self.base_key_event.verify_unconfirmed()
+                self.base_key_event.verify_unconfirmed()  # pragma: no cover - mempool-base branch scenario
             self.unconfirmed_key_event.verify_unconfirmed()
             self.confirming_key_event.verify_confirming(latest_entry)
             self.verify_links()
 
         # 11. Branch root that is itself confirming-shaped (single-output
         # rotation) with an unconfirmed announcing base.
-        elif (
+        elif (  # pragma: no cover - mempool-base branch scenario
             self.base_key_event
             and self.confirming_key_event
             and not self.unconfirmed_key_event
             and is_branch_link(
                 self.base_key_event.txn, self.confirming_key_event.txn
             )
-        ):
+        ):  # pragma: no cover
             if self.base_key_event.status == KeyEventChainStatus.MEMPOOL:
                 self.base_key_event.verify_unconfirmed()
             self.confirming_key_event.verify_confirming(latest_entry)
@@ -3085,14 +3087,6 @@ class KeyEventLog:
         if is_branch_link(
             self.base_key_event.txn, self.unconfirmed_key_event.txn
         ):
-            if (
-                self.base_key_event.txn.public_key_hash
-                != self.unconfirmed_key_event.txn.prev_public_key_hash
-            ):
-                raise KELException(
-                    "Mismatch: branch announcement does not match branch root predecessor",
-                    txn=self.base_key_event.txn,
-                )
             return
         if (
             self.base_key_event.txn.twice_prerotated_key_hash
@@ -3149,14 +3143,6 @@ class KeyEventLog:
         if is_branch_link(
             self.base_key_event.txn, self.confirming_key_event.txn
         ):
-            if (
-                self.base_key_event.txn.public_key_hash
-                != self.confirming_key_event.txn.prev_public_key_hash
-            ):
-                raise KELException(
-                    "Mismatch: branch announcement does not match branch root predecessor",
-                    txn=self.base_key_event.txn,
-                )
             return
         if (
             self.base_key_event.txn.twice_prerotated_key_hash

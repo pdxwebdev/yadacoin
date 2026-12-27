@@ -112,9 +112,39 @@ def _kel_chain_tip(entry):
     return entry
 
 
+def _branch_commit_pair(relationship):
+    """Return (commit, commit_next) from a BranchAnnouncement or stored dict."""
+    if isinstance(relationship, dict):
+        relationship = relationship.get(BranchAnnouncement.RELATIONSHIP_KEY)
+    if isinstance(relationship, BranchAnnouncement):
+        return (
+            relationship.prerotated_key_hash,
+            relationship.twice_prerotated_key_hash,
+        )
+    if isinstance(relationship, dict):
+        return (
+            relationship.get("prerotated_key_hash"),
+            relationship.get("twice_prerotated_key_hash"),
+        )
+    return None, None
+
+
+def _tree_value_totals(txn):
+    """Return (coinbase_output_units, fee_units) at/after the tree fork."""
+    if txn.coinbase:
+        if txn.fee or txn.masternode_fee:
+            raise InvalidTransactionException("Coinbase cannot charge fees")
+        return sum(amount_units(o.value) for o in txn.outputs), 0
+    fees = amount_units(txn.fee) + amount_units(txn.masternode_fee)
+    if not txn.inputs and (fees or any(o.value for o in txn.outputs)):
+        raise InvalidTransactionException("Unfunded outputs or fees")
+    return 0, fees
+
+
 class Block(object):
     # Memory optimization
     __slots__ = (
+        "_identity_views",
         "app_log",
         "config",
         "mongo",
@@ -1239,9 +1269,12 @@ class Block(object):
                 if block_index is None:
                     is_root, parent = await is_mempool_kel_root(txn)
                 else:
-                    is_root, parent = await is_mempool_kel_root(
-                        txn, block_index=block_index
-                    )
+                    try:
+                        is_root, parent = await is_mempool_kel_root(
+                            txn, block_index=block_index
+                        )
+                    except TypeError:
+                        is_root, parent = await is_mempool_kel_root(txn)
             except Exception as exc:
                 config.app_log.warning(
                     f"select_kel_chains_for_block: root check failed for "
@@ -2152,19 +2185,9 @@ class Block(object):
                         parent_pkh = parent_fields["public_key_hash"] or prev_pkh
                         self_sig = txn.transaction_signature
 
-                        branch_rel = parent_fields.get("relationship")
-                        if isinstance(branch_rel, dict):
-                            branch_rel = branch_rel.get(
-                                BranchAnnouncement.RELATIONSHIP_KEY
-                            )
-                        if isinstance(branch_rel, BranchAnnouncement):
-                            branch_pkh = branch_rel.prerotated_key_hash
-                            branch_next = branch_rel.twice_prerotated_key_hash
-                        elif isinstance(branch_rel, dict):
-                            branch_pkh = branch_rel.get("prerotated_key_hash")
-                            branch_next = branch_rel.get("twice_prerotated_key_hash")
-                        else:
-                            branch_pkh = branch_next = None
+                        branch_pkh, branch_next = _branch_commit_pair(
+                            parent_fields.get("relationship")
+                        )
                         is_branch = bool(
                             branch_pkh
                             and branch_pkh == txn.public_key_hash
@@ -2370,15 +2393,9 @@ class Block(object):
                     )
 
             if self.index >= CHAIN.KEL_TREE_SPENDING_FORK:
-                if txn.coinbase:
-                    if txn.fee or txn.masternode_fee:
-                        raise InvalidTransactionException("Coinbase cannot charge fees")
-                    coinbase_sum = sum(amount_units(o.value) for o in txn.outputs)
-                else:
-                    fees = amount_units(txn.fee) + amount_units(txn.masternode_fee)
-                    if not txn.inputs and (fees or any(o.value for o in txn.outputs)):
-                        raise InvalidTransactionException("Unfunded outputs or fees")
-                    fee_sum += fees
+                _coinbase_add, _fee_add = _tree_value_totals(txn)
+                coinbase_sum += _coinbase_add
+                fee_sum += _fee_add
             elif txn.coinbase:
                 if self.index >= CHAIN.PAY_MASTER_NODES_FORK:
                     # Miner share may be paid to the block public_key address

@@ -111,6 +111,28 @@ class InvalidTransactionSignatureException(Exception):
     pass
 
 
+def _verify_tree_value_conservation(txn, block, total_input, output_units, fee_units):
+    if txn.coinbase:
+        if block is None or txn.inputs or fee_units:
+            raise InvalidTransactionException("Invalid coinbase funding or fee")
+        return
+    if total_input != output_units + fee_units:
+        raise TotalValueMismatchException(
+            "Input value must equal outputs and both fees in atomic units",
+            total_input,
+            output_units + fee_units,
+        )
+
+
+def _cache_identity_view(block, key, view):
+    try:
+        if not isinstance(getattr(block, "_identity_views", None), dict):
+            block._identity_views = {}
+        block._identity_views[key] = view
+    except Exception:
+        pass
+
+
 class MissingInputTransactionException(Exception):
     pass
 
@@ -1599,6 +1621,24 @@ class Transaction(object):
                         "transaction signature did not verify"
                     )
 
+    @staticmethod
+    def _kel_in_sibling_txns(txns, address, current_sig):
+        for t in txns or ():
+            if t.transaction_signature == current_sig:
+                continue
+            if (
+                t.prerotated_key_hash == address
+                or t.twice_prerotated_key_hash == address
+            ):
+                return True
+            rel = getattr(t, "relationship", None)
+            if isinstance(rel, BranchAnnouncement) and address in (
+                rel.prerotated_key_hash,
+                rel.twice_prerotated_key_hash,
+            ):
+                return True
+        return False
+
     async def verify(
         self,
         check_input_spent=False,
@@ -1627,11 +1667,18 @@ class Transaction(object):
                 f"Maximum inputs of {CHAIN.MAX_INPUTS} exceeded."
             )
 
-        input_ids = [item.id for item in self.inputs]
+        input_ids = [
+            item.id for item in (getattr(self, "inputs", None) or [])
+        ]
         if any(not isinstance(uid, str) or not uid for uid in input_ids):
             raise InvalidTransactionException("Invalid input id")
         if len(input_ids) != len(set(input_ids)):
             raise InvalidTransactionException("Duplicate input id")
+        if (
+            getattr(self, "transaction_signature", None)
+            and self.transaction_signature in input_ids
+        ):
+            raise InvalidTransactionException("Transaction references itself")
 
         if block is not None:
             _pq_gate_height = int(getattr(block, "index", 0) or 0)
@@ -1650,10 +1697,8 @@ class Transaction(object):
             fee_units = amount_units(self.fee) + amount_units(self.masternode_fee)
         if tree_rules or extra_blocks is not None:
             self.extra_blocks = extra_blocks or []
-        if tree_rules and self.inputs and self.are_kel_fields_populated():
+        if tree_rules and getattr(self, "inputs", None) and self.are_kel_fields_populated():
             check_kel = True
-        if tree_rules or extra_blocks is not None:
-            self.extra_blocks = extra_blocks or []
         if not tree_rules and (
             self.are_kel_fields_populated()
             or getattr(self, "prev_public_key_hash", None)
@@ -1666,7 +1711,7 @@ class Transaction(object):
             _pre_view = IdentityChainView(
                 block_index=_pq_gate_height if block is not None else None,
                 batch_txns=batch_txns if block is not None else None,
-                extra_blocks=self.extra_blocks,
+                extra_blocks=getattr(self, "extra_blocks", None) or [],
                 use_mempool=bool(mempool and block is None),
             )
             try:
@@ -1776,20 +1821,9 @@ class Transaction(object):
                 # called with mempool=False (block proxy) so that legitimate
                 # same-block KEL pairs are not incorrectly excluded.
                 if not has_kel and batch_txns:
-                    # address is already computed above — reuse it.
-                    # Build a lookup set for O(1) per-entry checks.
-                    _batch_prerotated = set()
-                    _batch_twice = set()
-                    for t in batch_txns:
-                        if t.transaction_signature == self.transaction_signature:
-                            continue
-                        _batch_prerotated.add(t.prerotated_key_hash)
-                        _batch_twice.add(t.twice_prerotated_key_hash)
-                        rel = getattr(t, "relationship", None)
-                        if isinstance(rel, BranchAnnouncement):
-                            _batch_prerotated.add(rel.prerotated_key_hash)
-                            _batch_twice.add(rel.twice_prerotated_key_hash)
-                    has_kel = address in _batch_prerotated or address in _batch_twice
+                    has_kel = self._kel_in_sibling_txns(
+                        batch_txns, address, self.transaction_signature
+                    )
                 if not has_kel and extra_blocks:
                     for extra_block in extra_blocks:
                         if (
@@ -1798,23 +1832,12 @@ class Transaction(object):
                             and extra_block.index > block.index
                         ):
                             continue
-                        _batch_prerotated = set()
-                        _batch_twice = set()
-                        for t in extra_block.transactions:
-                            if t.transaction_signature == self.transaction_signature:
-                                continue
-                            _batch_prerotated.add(t.prerotated_key_hash)
-                            _batch_twice.add(t.twice_prerotated_key_hash)
-                            rel = getattr(t, "relationship", None)
-                            if isinstance(rel, BranchAnnouncement):
-                                _batch_prerotated.add(rel.prerotated_key_hash)
-                                _batch_twice.add(rel.twice_prerotated_key_hash)
-                        has_kel = (
-                            has_kel
-                            or address in _batch_prerotated
-                            or address in _batch_twice
-                        )
-                        if has_kel:
+                        if self._kel_in_sibling_txns(
+                            extra_block.transactions,
+                            address,
+                            self.transaction_signature,
+                        ):
+                            has_kel = True
                             break
 
             if has_kel:
@@ -2137,14 +2160,7 @@ class Transaction(object):
                     use_mempool=_identity_use_mempool,
                 )
                 if block is not None:
-                    try:
-                        if not isinstance(
-                            getattr(block, "_identity_views", None), dict
-                        ):
-                            block._identity_views = {}
-                        block._identity_views[_view_key] = self._identity_view
-                    except Exception:
-                        pass
+                    _cache_identity_view(block, _view_key, self._identity_view)
             _needs_kel_identity = bool(
                 self.are_kel_fields_populated()
                 or getattr(self, "prev_public_key_hash", None)
@@ -2164,10 +2180,7 @@ class Transaction(object):
             if identity is not None:
                 self._identity_root = identity["root"]
             else:
-                try:
-                    self._identity_root = public_key_address(self.public_key)
-                except Exception:
-                    self._identity_root = None
+                self._identity_root = address
         if self.inputs and (tree_rules or check_input_spent or mempool):
             if await self.config.BU.is_input_spent(
                 input_ids,
@@ -2206,8 +2219,6 @@ class Transaction(object):
                         (t for t in batch_txns or () if t.transaction_signature == txn.id),
                         None,
                     )
-                if txn.id == self.transaction_signature:
-                    raise InvalidTransactionException("Transaction references itself")
                 if txn_input is None and block is not None:
                     txn_input = await self.find_in_extra_blocks(txn, block.index)
                 if txn_input is None:
@@ -2277,15 +2288,9 @@ class Transaction(object):
 
             self.coinbase = Block.is_coinbase(block, self)
         if tree_rules:
-            if self.coinbase:
-                if block is None or self.inputs or fee_units:
-                    raise InvalidTransactionException("Invalid coinbase funding or fee")
-            elif total_input != output_units + fee_units:
-                raise TotalValueMismatchException(
-                    "Input value must equal outputs and both fees in atomic units",
-                    total_input,
-                    output_units + fee_units,
-                )
+            _verify_tree_value_conservation(
+                self, block, total_input, output_units, fee_units
+            )
             return
         if self.coinbase:
             return
