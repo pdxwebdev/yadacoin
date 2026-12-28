@@ -229,7 +229,9 @@ class Block(object):
         return self
 
     async def copy(self):
-        return await Block.from_json(self.to_json())
+        block = await Block.from_json(self.to_json())
+        block.pool_settlement_meta = getattr(self, "pool_settlement_meta", None)
+        return block
 
     @staticmethod
     async def _maybe_attach_pool_settlement(
@@ -241,7 +243,6 @@ class Block(object):
             getattr(config, "pool_payout", False)
             and getattr(config, "pp", None) is not None
             and coinbase_txn is not None
-            and triplet is not None
         ):
             return
         try:
@@ -374,7 +375,14 @@ class Block(object):
                     if any(i.id in removed for i in t.inputs)
                 }
                 transaction_objs = [t for t in transaction_objs if t.transaction_signature not in removed]
-            transaction_objs.append(await block.pay_masternodes(transaction_objs, triplet, block_reward))
+            coinbase_txn = await block.pay_masternodes(transaction_objs, triplet, block_reward)
+            if coinbase_txn is not None:
+                transaction_objs.append(coinbase_txn)
+            # V8 coinbases are independent of the KEL; pool settlement is a
+            # plain ML-DSA payout spending the v8 coinbase outputs.
+            await Block._maybe_attach_pool_settlement(
+                block, config, transaction_objs, triplet, coinbase_txn
+            )
         block.transactions = transaction_objs
 
         txn_hashes = block.get_transaction_hashes()
@@ -406,6 +414,45 @@ class Block(object):
                     )
                     self.transactions.remove(txn)
 
+    async def _miner_pq_chain_tip(self, root_address):
+        """Return the latest on-chain v8 miner-chain entry for this node."""
+        import inspect
+
+        try:
+            db = getattr(getattr(self.config, "mongo", None), "async_db", None)
+            blocks = getattr(db, "blocks", None)
+            if blocks is None:
+                return None
+            query = {
+                "transactions": {
+                    "$elemMatch": {
+                        "version": 8,
+                        "inception_public_key_hash": root_address,
+                    }
+                }
+            }
+            result = blocks.find_one(query, sort=[("index", -1)])
+            if not inspect.isawaitable(result):
+                return None
+            doc = await result
+        except Exception:
+            return None
+        if not doc:
+            return None
+        best = None
+        for txn in doc.get("transactions") or []:
+            if not isinstance(txn, dict):
+                continue
+            if txn.get("version") != 8:
+                continue
+            if txn.get("inception_public_key_hash") != root_address:
+                continue
+            if txn.get("counter") is None:
+                continue
+            if best is None or int(txn["counter"]) > int(best["counter"]):
+                best = txn
+        return best
+
     async def pay_masternodes(self, tranaction_objs, triplet, block_reward):
         """Build the coinbase transaction.
 
@@ -435,16 +482,58 @@ class Block(object):
                         "v8 coinbase requires an ML-DSA node key"
                     )
                 pq_priv, pq_pub = pair
-                miner_address = encode_pq_address(pq_pub)
+                root_address = encode_pq_address(pq_pub)
+                tip = await self._miner_pq_chain_tip(root_address)
+                if tip is not None:
+                    chain_index = int(tip.get("counter") or 0) + 2
+                    prev_pkh = (
+                        tip.get("confirming_public_key_hash")
+                        or tip.get("prerotated_key_hash")
+                        or ""
+                    )
+                    expected = (
+                        tip.get("confirming_prerotated_key_hash")
+                        or tip.get("twice_prerotated_key_hash")
+                        or ""
+                    )
+                else:
+                    chain_index = 0
+                    prev_pkh = ""
+                    expected = ""
+                chain_priv, chain_pub = _pqcrypto.pq_chain_keypair_at(
+                    pq_priv, chain_index
+                )
+                confirming_priv, confirming_pub = _pqcrypto.pq_chain_keypair_at(
+                    pq_priv, chain_index + 1
+                )
+                miner_address = encode_pq_address(chain_pub)
+                if prev_pkh and expected and miner_address != expected:
+                    raise KelMiningRatchetNotReady(
+                        "v8 miner PQ chain link mismatch: "
+                        f"expected {expected}, derived {miner_address}"
+                    )
+                precommit_1, precommit_2, precommit_3 = (
+                    _pqcrypto.pq_chain_precommitment_addresses(
+                        pq_priv, chain_index, 3
+                    )
+                )
                 triplet = SimpleNamespace(
-                    coinbase_prerotated=miner_address,
-                    coinbase_twice_prerotated="",
-                    coinbase_public_key_hash="",
-                    coinbase_prev_public_key_hash="",
-                    coinbase_counter=None,
-                    coinbase_inception_public_key_hash="",
-                    signer_public_key=pq_pub.hex(),
-                    signer_private_key=pq_priv,
+                    coinbase_prerotated=precommit_1,
+                    coinbase_twice_prerotated=precommit_2,
+                    coinbase_public_key_hash=miner_address,
+                    coinbase_prev_public_key_hash=prev_pkh,
+                    coinbase_counter=chain_index,
+                    coinbase_inception_public_key_hash=root_address,
+                    coinbase_precommitment_hashes=(
+                        precommit_1,
+                        precommit_2,
+                        precommit_3,
+                    ),
+                    confirming_public_key=confirming_pub.hex(),
+                    confirming_private_key=confirming_priv,
+                    confirming_address=encode_pq_address(confirming_pub),
+                    signer_public_key=chain_pub.hex(),
+                    signer_private_key=chain_priv,
                 )
             if triplet is None or not getattr(triplet, "coinbase_prerotated", None):
                 raise KelMiningRatchetNotReady(
@@ -565,10 +654,56 @@ class Block(object):
                     triplet.coinbase_inception_public_key_hash
                 )
             new_coinbase.template_kel = True
-        # Post-fork coinbases are non-KEL v8 transactions (no rotations and no
-        # scalar KEL fields) per docs/quadruple_implementation_plan.md:194.
-        # Attaching a rotations[0] inception here collided with the miner's
-        # own inception/rotation txns in the same block.
+        else:
+            from yadacoin.core.dualrotation import KELRotationElement
+
+            precommit_1, precommit_2, precommit_3 = (
+                triplet.coinbase_precommitment_hashes
+            )
+            new_coinbase.public_key_hash = (
+                triplet.coinbase_public_key_hash or self_output.to
+            )
+            new_coinbase.prerotated_key_hash = precommit_1
+            new_coinbase.twice_prerotated_key_hash = precommit_2
+            new_coinbase.prev_public_key_hash = (
+                getattr(triplet, "coinbase_prev_public_key_hash", "") or ""
+            )
+            if getattr(triplet, "coinbase_counter", None) is not None:
+                new_coinbase.counter = triplet.coinbase_counter
+            if getattr(triplet, "coinbase_inception_public_key_hash", None):
+                new_coinbase.inception_public_key_hash = (
+                    triplet.coinbase_inception_public_key_hash
+                )
+            confirming_address = (
+                getattr(triplet, "confirming_address", None) or precommit_1
+            )
+            new_coinbase.rotations = [
+                KELRotationElement(
+                    public_key_hash=new_coinbase.public_key_hash,
+                    prerotated_key_hash=precommit_1,
+                    twice_prerotated_key_hash=precommit_2,
+                    prev_public_key_hash=new_coinbase.prev_public_key_hash,
+                    public_key=triplet.signer_public_key,
+                ),
+                KELRotationElement(
+                    public_key_hash=confirming_address,
+                    prerotated_key_hash=precommit_2,
+                    twice_prerotated_key_hash=precommit_3,
+                    prev_public_key_hash=new_coinbase.public_key_hash,
+                    public_key=getattr(triplet, "confirming_public_key", "")
+                    or "",
+                ),
+            ]
+            new_coinbase.confirming_prev_public_key_hash = (
+                new_coinbase.public_key_hash
+            )
+            new_coinbase.confirming_public_key_hash = confirming_address
+            new_coinbase.confirming_prerotated_key_hash = precommit_2
+            new_coinbase.confirming_twice_prerotated_key_hash = precommit_3
+            new_coinbase.confirming_public_key = getattr(
+                triplet, "confirming_public_key", ""
+            ) or ""
+            new_coinbase.template_kel = True
         self_output.to = triplet.coinbase_prerotated
 
         new_coinbase.hash = await new_coinbase.generate_hash()
@@ -577,6 +712,16 @@ class Block(object):
                 new_coinbase.hash.encode("utf-8"),
                 triplet.signer_private_key,
             )
+            if len(new_coinbase.rotations) > 1:
+                confirming_priv = getattr(
+                    triplet, "confirming_private_key", None
+                )
+                if confirming_priv is not None:
+                    confirming_sig = _pqcrypto.mldsa_sign(
+                        new_coinbase.hash.encode("utf-8"), confirming_priv
+                    )
+                    new_coinbase.rotations[1].signature = confirming_sig
+                    new_coinbase.confirming_signature = confirming_sig
         else:
             new_coinbase.transaction_signature = NodeKeyRotationManager._sign(
                 triplet.signer_private_key,
@@ -847,6 +992,8 @@ class Block(object):
             are_kel = getattr(txn, "are_kel_fields_populated", None)
             if not are_kel or not txn.are_kel_fields_populated():
                 continue
+            if getattr(txn, "is_plain_precommitted_v8", lambda: False)():
+                continue
             kel_candidates.append(txn)
 
         if not kel_candidates:
@@ -1034,6 +1181,8 @@ class Block(object):
             if not getattr(txn, "are_kel_fields_populated", None):
                 continue
             if not txn.are_kel_fields_populated():
+                continue
+            if getattr(txn, "is_plain_precommitted_v8", lambda: False)():
                 continue
             kel_candidates.append(txn)
 

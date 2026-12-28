@@ -365,3 +365,32 @@ def test_pq_v8_builder_canonical_single_and_explicit_rotations():
     assert multi_dict["confirming_prev_public_key_hash"] == address
     assert multi_dict["confirming_public_key_hash"] == pre
     assert multi_dict["confirming_public_key"] == public_key.hex()
+
+
+def test_v8_builder_derives_missing_precommitment_hashes():
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([23]) * 32)
+    address = encode_pq_address(public_key)
+    pre_addr, twice_addr = pqcrypto.pq_precommitment_addresses(private_key, 2)
+    txn = asyncio.run(
+        build_pq_v8_transaction(
+            inputs=[],
+            outputs=[],
+            private_key=private_key,
+            public_key=public_key,
+            public_key_hash=address,
+            prerotated_key_hash=pre_addr,
+        )
+    )
+    assert txn.prerotated_key_hash == pre_addr
+    assert txn.twice_prerotated_key_hash == twice_addr
+    txn2 = asyncio.run(
+        build_pq_v8_transaction(
+            inputs=[],
+            outputs=[],
+            private_key=private_key,
+            public_key=public_key,
+            public_key_hash=address,
+        )
+    )
+    assert txn2.prerotated_key_hash == pre_addr
+    assert txn2.twice_prerotated_key_hash == twice_addr

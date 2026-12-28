@@ -402,7 +402,7 @@ Fork-627000 failure mode (fixed in v14.0.7):
   bytes, blob 564 hex, nonce offset 147, so existing XMRig miners work
   unchanged.
 
-Inventory checklist for any block/header-affecting change:
+Inventory checklist for any block/header/transaction/coinbase-affecting change (including major updates such as the v8/PQ fork):
 
 - [ ] Recompute header byte length, nonce offset and stratum blob size; keep
   blob under 408 bytes and nonce offset at 147 unless a coordinated XMRig
@@ -420,6 +420,25 @@ Inventory checklist for any block/header-affecting change:
 - [ ] Treat external miners as clients that do not auto-upgrade; either
   preserve header compatibility or ship and distribute a miner update before
   activating.
+- [ ] Update the pool payout path end to end whenever the coinbase or
+  transaction format changes: coinbase reward detection
+  (`PoolPayer.is_pool_won_coinbase`, `pool_reward_value`), unpaid-win discovery
+  and spent detection (`collect_settlement_batches`,
+  `get_same_kel_spent_coinbase_ids`), template payout construction, coinbase
+  fee bump/re-sign, and settlement metadata recording after `Block.copy()`
+  (`pool_settlement_meta`).
+- [ ] Exercise pool settlement in both template paths (pre-tree legacy and
+  `tree_rules`) with a real `Block.generate` -> `Blockchain.test_block` round
+  trip at `h-1/h/h+1`, plus catch-up of previously unpaid wins and miner-share
+  accounting (`share_payout` rows and settled-share cleanup).
+- [ ] Update pool consumers in lockstep: share/job protocol
+  (`tcpsocket/pool.py`, `miningpool.py`), pool accounting plugins
+  (`plugins/yadacoinpool_plugin`), explorer pool views, and every reader of
+  `prerotated_key_hash`, `inception_public_key_hash`, or coinbase version.
+- [ ] Sweep for silent payout regressions: a template that builds and verifies
+  while attaching no payout transaction (without an error log) is a pool outage
+  even though block verification stays green. Assert the winning template
+  carries payout txn ids and settled indexes at the activation boundary.
 
 ## 3. Merge provenance and conflict resolution
 
@@ -469,7 +488,6 @@ Still gated off / not wired:
 - No hybrid element signatures (I4).
 - No PQ commitment resolution across `rotations` elements (I4).
 - No block-template changes for fused/token units (I3).
-- Coinbase/pool payout v8 collapse not done (kel P3.3).
 
 ## 5. Integration work, dependency-ordered
 
@@ -518,8 +536,17 @@ Exit: v8 accepted at/after fork and rejected below; token ops rejected below
    step; never split or defer half of it (kel P3.1).
 2. Token fee/priority: one fused unit per op; no pair ranking once v8 is
    mandatory (replaces token risk 16).
-3. Coinbase re-anchor and pool payout collapse to one v8 transaction each
-   (kel P3.3); pool protocol updated in lockstep.
+3. Coinbase re-anchor and pool payout v8 collapse (kel P3.3) — **done**:
+   every v8 coinbase and pool payout carries non-empty flat precommitments
+   (no empty `public_key_hash` / `prerotated_key_hash` /
+   `twice_prerotated_key_hash` / `confirming_*`) and is a fused two-rotation
+   event on the node's deterministic ML-DSA miner chain. `PoolPayer` chains
+   payout batches after the coinbase, bumps/re-signs both rotations for
+   settlement fees, and `Block.generate` attaches settlement in both the legacy
+   and `tree_rules` template paths. `Block.copy()` preserves
+   `pool_settlement_meta` so `record_template_settlement` writes `share_payout`
+   rows and deletes settled shares. Pool protocol and accounting plugins must
+   still be verified in lockstep for any format change.
 4. `Block.validate_transactions`: enforce Phase B legacy-pair rejection.
    Exit: mixed-format blocks accepted during the buffer; legacy pairs rejected
    after `KEL_ROTATION_PAIR_REMOVAL_FORK`; miner/pool round trips green.
@@ -587,6 +614,12 @@ Combined regressions must cover:
 - Mining header/XMRig compatibility (§2.12): pre/post-fork header length,
   nonce offset 147, blob `< 408` bytes, pool job parse and share/hash
   round-trip.
+- Pool payout v8: every coinbase/plain v8 transaction carries non-empty flat
+  precommitments; fused two-rotation miner-chain coinbase and chained payout
+  batches spend prior/template outputs, fee bump/re-sign both rotations,
+  `share_payout` rows, `pool_settlement_meta` survival through `Block.copy()`,
+  and `Block.generate` -> `Blockchain.test_block` at both `627xxx` (legacy
+  template path) and `628xxx` (`tree_rules`).
 
 Verified in this worktree so far:
 

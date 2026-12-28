@@ -162,6 +162,32 @@ class MiningPool(object):
             return True
         return False
 
+    def _v8_block_signing_pair(self, block_candidate):
+        """Return the ML-DSA pair matching the block's coinbase chain index."""
+        from yadacoin.core import pqcrypto as _pqcrypto
+
+        pair = self.config.kel_manager.node_pq_keypair()
+        if not pair:
+            return None
+        root_priv, root_pub = pair
+        counter = None
+        try:
+            coinbase = block_candidate.get_coinbase()
+            if coinbase is not None and getattr(coinbase, "counter", None) is not None:
+                counter = int(coinbase.counter)
+        except Exception:
+            counter = None
+        if counter:
+            try:
+                candidate_pair = _pqcrypto.pq_chain_keypair_at(root_priv, counter)
+                if getattr(block_candidate, "public_key", "").lower() == (
+                    candidate_pair[1].hex()
+                ):
+                    return candidate_pair
+            except Exception:
+                pass
+        return pair
+
     async def process_nonce(self, miner, nonce, job, body):
         await self.ensure_fresh_factory()
         if self.block_factory is None:
@@ -264,7 +290,7 @@ class MiningPool(object):
             if (
                 block_candidate.index >= CHAIN.KEL_MULTI_ROTATION_FORK
             ):  # pragma: no cover - regnet
-                pair = self.config.kel_manager.node_pq_keypair()
+                pair = self._v8_block_signing_pair(block_candidate)
                 if not pair:
                     self.app_log.error(
                         "v8 block signing requires an ML-DSA node key; "
@@ -338,7 +364,7 @@ class MiningPool(object):
             if (
                 block_candidate.index >= CHAIN.KEL_MULTI_ROTATION_FORK
             ):  # pragma: no cover - regnet
-                pair = self.config.kel_manager.node_pq_keypair()
+                pair = self._v8_block_signing_pair(block_candidate)
                 if not pair:
                     self.app_log.error(
                         "v8 block signing requires an ML-DSA node key; "

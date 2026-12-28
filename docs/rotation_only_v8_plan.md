@@ -56,8 +56,11 @@ scalars), preserving legacy root-only single-step hashes.
   `twice_prerotated_key_hash` / `prev_public_key_hash` must be updated to match
   `transactions.rotations.*` (with legacy `$or` compatibility during rollout).
 - PQ wallet-init / off-chain single-step v8 transactions are rotation-bearing:
-  `rotations` contains one element with all four hash fields. Empty `rotations`
-  is reserved for non-KEL v8 transactions (coinbase, plain PQ spend).
+  `rotations` contains one element with all four hash fields. Precommitment
+  fields must be populated on every newly produced v8 transaction; coinbase and
+  value-bearing pool payouts are fused two-rotation events on the miner PQ
+  chain, and only optional `confirming_*` fields may be blank on single-step
+  events.
 
 ## 3. Parallel workstreams
 
@@ -68,8 +71,13 @@ Files: `yadacoin/core/transaction.py`, `dualrotation.py`, `keyeventlog.py`,
 - Add `prev_public_key_hash` to rotation element serialization/validation.
 - Make v8 `to_dict` rotation-only; make `from_dict` reconstruct/verify root fields.
 - Update KEL/block/Mongo queries and indexes.
+- Sweep pool payout consumers of coinbase/KEL fields (`miningpoolpayout.py`,
+  `miningpool.py`, pool accounting plugin) whenever the v8 envelope/schema
+  changes; keep reward detection, spent detection, payout builder, fee
+  bump/re-sign, and settlement metadata propagation in the change inventory.
 - Unit tests: v7 compatibility, v8 canonical serialization, legacy input
-  migration, mismatch rejection, hash/signature stability.
+  migration, mismatch rejection, hash/signature stability, pool payout
+  round-trip.
 
 ### Agent B — Builders and clients
 Files: `pqv8.py`, `keyrotation.py`,
@@ -95,6 +103,8 @@ Files: `tests/integration/scenarios/*`, `tests/integration/engine.py`,
 ### Agent D — Release/deployment (after A–C)
 - Bump core patch version/tag (likely `v14.0.4`), refresh independent plugin tags.
 - Rebuild/sync wallet UI, deploy controlled nodes, rerun activation/soak/Playwright gates.
+- Verify a real pool win at the activation boundary attaches and records a v8
+  payout transaction; include pool payout in the major-update inventory.
 
 ## 5. Validation evidence (branch state)
 

@@ -76,12 +76,15 @@ scalars unchanged):
 ```
 
 A single-element `rotations` array is canonical for standalone one-step v8 KEL
-events (hardware-wallet PQ inception, off-chain password branch step). Empty
-`rotations` is only valid for non-KEL v8 transactions (coinbase, plain PQ
-spend). `Transaction.from_dict()` accepts the transitional legacy root-field
-form, fills missing per-element `prev_public_key_hash` links, derives the
-internal scalar mirrors from `rotations[0]`, and rejects a root/rotation
-mismatch. `Transaction.to_dict()` always emits canonical rotation-only v8.
+events (hardware-wallet PQ inception, off-chain password branch step). **No
+newly produced v8 transaction may carry empty precommitment fields:**
+`public_key_hash`, `prerotated_key_hash`, and `twice_prerotated_key_hash` are
+always non-empty, and value-bearing transactions (coinbase and pool payouts)
+are fused two-element events with populated `confirming_*` fields.
+`Transaction.from_dict()` accepts the transitional legacy root-field form,
+fills missing per-element `prev_public_key_hash` links, derives the internal
+scalar mirrors from `rotations[0]`, and rejects a root/rotation mismatch.
+`Transaction.to_dict()` always emits canonical flat v8 (no `rotations` key).
 
 > Naming trap: `Transaction.transaction_signature` is serialized as `"id"` by
 > `to_dict` (`transaction.py:2905`, flagged in-place as error-prone). The element
@@ -91,8 +94,10 @@ mismatch. `Transaction.to_dict()` always emits canonical rotation-only v8.
 Invariant rules (implemented in `yadacoin/core/dualrotation.py`, enforced in
 `Transaction._verify_multi_rotation`, `yadacoin/core/transaction.py:2043`):
 
-1. `version == CHAIN.MULTI_ROTATION_TXN_VERSION` (8) KEL transactions carry a
-   non-empty `rotations` array; non-KEL v8 transactions carry none.
+1. `version == CHAIN.MULTI_ROTATION_TXN_VERSION` (8) transactions always carry
+   non-empty flat precommitments derived from the signer PQ chain; coinbase and
+   value-bearing pool payouts are fused two-rotation events, and single-step
+   events leave only the optional `confirming_*` half blank.
 2. `1 ≤ len(rotations) ≤ CHAIN.MAX_ROTATIONS_PER_TXN` (currently 2). Two
    elements represent a fused unconfirmed+confirming advance; one element is a
    standalone one-step event.
@@ -263,11 +268,27 @@ Ordered; each phase is independently reviewable.
    unpaired halves.
 2. `Block.validate_transactions` (`block.py:1257`) — pass
    `check_multi_rotation`, and reject legacy pairs after Phase B.
-3. Coinbase re-anchor (`keyrotation.py:2683-2739`, `coinbase_confirming_txn` at `:2694`,
-   `ReanchorTriplet.coinbase_confirming` at `:108`) and pool payout pairs
-   (`miningpoolpayout.py:320-500`, `confirming` at `:472`) — after Phase B, the template pair must
-   collapse into one v8 coinbase + one v8 payout, or mining/pool payouts break.
-   Pool protocol (`tcpsocket/pool.py`) shares need updating in lockstep.
+3. Coinbase re-anchor and pool payout v8 collapse — **done**:
+   every v8 coinbase and pool payout carries non-empty flat precommitments and
+   is a fused two-rotation event on the node's deterministic ML-DSA miner chain
+   (`pqcrypto.pq_chain_keypair_at` / `pq_chain_precommitment_addresses`). The
+   coinbase pays its precommitted next-key address; each settlement batch
+   builds a chained fused payout (miner shares plus change back to its
+   prerotated key), bumps/re-signs both rotations for settlement fees, and runs
+   from both template paths (`Block.generate` legacy and `tree_rules`).
+   `Block.copy()` preserves `pool_settlement_meta` for
+   `record_template_settlement`.
+   **Coupled-surface inventory for any future major update:** keep the whole
+   payout path in the checklist — coinbase reward detection
+   (`is_pool_won_coinbase`, `pool_reward_value`), unpaid-win discovery and
+   spent detection (`collect_settlement_batches`,
+   `get_same_kel_spent_coinbase_ids`), payout builder and fee bump/re-sign,
+   settlement metadata propagation, pool job/share protocol
+   (`tcpsocket/pool.py`, `miningpool.py`), accounting plugins
+   (`plugins/yadacoinpool_plugin`), explorer pool views, and readers of legacy
+   KEL tags (`prerotated_key_hash`, `inception_public_key_hash`). A template
+   format change that skips this inventory verifies cleanly while miners go
+   unpaid.
 4. Branch announcements build their own U/C pair
    (`keyrotation.py:1452-1510`, `confirming_txn` at `:1477`) — a fused branch announcement needs the
    `BranchAnnouncement` payload bound to element 0 while element 1 stays a
@@ -359,7 +380,10 @@ Must add:
   silently locks funds).
 - UTXO set: 0-value link outputs to Kn+3/Kn+4 still resolvable after fusion.
 - Mining: `select_kel_chains_for_block` prefers fused, drops mis-linked fused;
-  coinbase/pool payout behaviour while both formats coexist.
+  coinbase/pool payout behaviour while both formats coexist; v8 payout
+  round-trip (`Block.generate` -> `Blockchain.test_block`) at both legacy and
+  tree-spending template heights, including catch-up batches and
+  `share_payout` accounting.
 - P2P: peer with v8 tip + peer without it (protocol version mismatch path);
   KEL resync range negotiation after a multi-element advance.
 - `run-tests.sh` must stay green at 100% coverage on `yadacoin.core`, so every
@@ -372,7 +396,7 @@ Must add:
 |---|---|
 | `key_event_log` assumes one entry per transaction everywhere; multi-entry writing may break tip lookups | Ship P1 behind the fork, dual-read (scalar + element) before P2 writes anything |
 | Missing array indexes → funds locked at a fused tip | P2.2 lands **before** P5.1 lets a wallet produce v8; add the P8 spend round-trip test |
-| Pool/miner payout pairs assume U/C templates | P3.3 gate; keep pool protocol on legacy format until Phase B |
+| Pool/miner payout paths silently skip settlement or leave empty precommitments when coinbase/tx format changes | P3.3 implemented (fused precommitted v8 payouts); keep pool payout in the major-update inventory, assert payout txn ids + settled indexes + non-empty precommitments in activation rehearsal, and keep pool protocol/plugins in lockstep |
 | Branch announcements embed payloads in element 0 semantics | P3.4, plus `verify_branch_announcement_payload` collision rules against *all* element hashes, not just scalars |
 | Old nodes accept v8 as a legacy-version transaction | Preimage divergence makes the signature fail closed (§2.4); still bump `MIN_VERSION`/`protocol_version` at Phase B |
 | Fee displacement: v8 cheaper per key event than pairs | P6.3 |
@@ -419,8 +443,10 @@ Definition of done per phase:
   with the same transaction id, `counter` tip+1/tip+2, and `get_latest` returns
   the **second** element; a UTXO paid to Kn+3 or Kn+4 is found and spendable.
 - **P3** — blocks containing fused transactions are produced by this node and
-  accepted by a second node; pool shares and coinbase re-anchor still work while
-  both formats are valid.
+  accepted by a second node; pool shares, v8 pool payouts, and coinbase
+  re-anchor still work while both formats are valid (verified by
+  `tests/unittests/core/test_miningpoolpayout.py` v8 builders and
+  `Block.generate` + `Blockchain.test_block` round trips at 627xxx/628xxx).
 - **P4** — two nodes at different versions sync a chain containing v8; resync
   after a multi-element advance converges on the same tip.
 - **P5** — operator config selects the format; anchor bookkeeping advances two

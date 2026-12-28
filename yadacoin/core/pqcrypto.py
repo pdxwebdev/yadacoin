@@ -131,6 +131,75 @@ def branch_pq_keypair_from_seed(seed32: bytes, subject: bytes | str):
     return pq_keypair_from_seed(seed)
 
 
+_PQ_PRECOMMIT_SALT = b"yadacoin-pq-precommit-v1"
+
+
+def _pq_private_seed32(private_key) -> bytes:
+    """Return the 32-byte ML-DSA seed for a private key object or raw bytes."""
+    raw = None
+    if hasattr(private_key, "private_bytes_raw"):
+        raw = bytes(private_key.private_bytes_raw())
+    elif hasattr(private_key, "private_bytes"):
+        raw = bytes(private_key.private_bytes())
+    elif isinstance(private_key, (bytes, bytearray, memoryview)):
+        raw = bytes(private_key)
+    if raw is None:
+        raise ValueError("unsupported ML-DSA private key")
+    if len(raw) >= 32:
+        return raw[:32]
+    raise ValueError("ML-DSA private seed must be at least 32 bytes")
+
+
+def pq_precommitment_keypairs(private_key, count: int = 2):
+    """Derive the next ``count`` precommitted ML-DSA keys in the signer chain.
+
+    Each child seed is HKDF-derived from the previous seed with a dedicated
+    domain, so every v8 signer key has deterministic, non-empty next/twice
+    precommitment addresses (``prerotated_key_hash`` / ``twice_prerotated_key_hash``).
+    """
+    if count < 0:
+        raise ValueError("count must be non-negative")
+    from yadacoin.core.pqaddress import encode_pq_address
+
+    cur = _pq_private_seed32(private_key)
+    out = []
+    for _ in range(count):
+        cur = _hkdf_sha256(cur, _PQ_PRECOMMIT_SALT, b"next", 32)
+        priv, pub = pq_keypair_from_seed(cur)
+        out.append((priv, pub, encode_pq_address(pub)))
+    return out
+
+
+def pq_precommitment_addresses(private_key, count: int = 2):
+    """Return the next ``count`` precommitted PQ addresses for ``private_key``."""
+    return [entry[2] for entry in pq_precommitment_keypairs(private_key, count)]
+
+
+def pq_chain_keypair_at(root_private_key, index: int):
+    """Return the ML-DSA keypair at ``index`` in the deterministic signer chain.
+
+    Index 0 is the root key itself; each next index is the HKDF-derived child of
+    the previous key, matching :func:`pq_precommitment_keypairs`.
+    """
+    if index < 0:
+        raise ValueError("index must be non-negative")
+    seed = _pq_private_seed32(root_private_key)
+    for _ in range(int(index)):
+        seed = _hkdf_sha256(seed, _PQ_PRECOMMIT_SALT, b"next", 32)
+    return pq_keypair_from_seed(seed)
+
+
+def pq_chain_precommitment_addresses(root_private_key, index: int, count: int = 2):
+    """Addresses of the next ``count`` precommitted keys after chain ``index``."""
+    from yadacoin.core.pqaddress import encode_pq_address
+
+    out = []
+    for offset in range(1, int(count) + 1):
+        _priv, pub = pq_chain_keypair_at(root_private_key, int(index) + offset)
+        out.append(encode_pq_address(pub))
+    return out
+
+
 def normalize_ml_dsa_public_key(value) -> bytes | None:
     """Return a 1952-byte ML-DSA-65 public key from hex/bytes, or None."""
     if value in (None, ""):

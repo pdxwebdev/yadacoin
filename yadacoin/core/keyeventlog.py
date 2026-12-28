@@ -481,9 +481,17 @@ class IdentityChainView:
         key = (field, value)
         if key in self._cache:
             return self._cache[key]
-        candidate = self._batch(lambda t: getattr(t, field, None) == value)
+
+        def _matches(txn):
+            parts = _kel_entry_parts(txn)
+            for entry in parts or (txn,):
+                if getattr(entry, field, None) == value:
+                    return True
+            return getattr(txn, field, None) == value
+
+        candidate = self._batch(_matches)
         if candidate is None:
-            candidate = self._extra(lambda t: getattr(t, field, None) == value)
+            candidate = self._extra(_matches)
         if candidate is None:
             candidate = await self._query_field(field, value)
         self._cache[key] = candidate
@@ -837,17 +845,21 @@ def looks_like_confirming_key_event(txn: Transaction) -> bool:
     Transaction.from_dict clears coinbase; callers that load from blocks must
     set it via Block.is_coinbase before classify_key_event_flag.
     """
+    index = synthesized_rotation_index(txn)
+    if index is not None:
+        # Expanded confirming halves of a fused transaction carry no outputs
+        # of their own; they are confirming events by construction (even when
+        # the expanded transaction is a fused coinbase).
+        return index > 0
     if getattr(txn, "coinbase", False):
         return False
     rotations = getattr(txn, "rotations", None)
     if isinstance(rotations, (list, tuple)) and rotations:
-        # A fused v8 transaction carries its own confirming half.
-        return True
-    index = synthesized_rotation_index(txn)
-    if index is not None:
-        # Expanded confirming halves of a fused transaction carry no outputs
-        # of their own; they are confirming events by construction.
-        return index > 0
+        # Fused v8 transactions carry their own confirming half; a single-step
+        # flat element is classified by its output shape below (value-bearing
+        # spends with several outputs are unconfirmed).
+        if len(rotations) > 1:
+            return True
     if txn.relationship:
         return False
     if len(txn.outputs) != 1:
@@ -1727,6 +1739,12 @@ class KeyEvent:
                                     for t in batch_txns
                                     if t.public_key_hash
                                     == self.txn.prev_public_key_hash
+                                    or getattr(
+                                        t,
+                                        "confirming_public_key_hash",
+                                        None,
+                                    )
+                                    == self.txn.prev_public_key_hash
                                 ),
                                 None,
                             )
@@ -1770,6 +1788,12 @@ class KeyEvent:
                                 t
                                 for t in batch_txns
                                 if t.public_key_hash == self.txn.prev_public_key_hash
+                                or getattr(
+                                    t,
+                                    "confirming_public_key_hash",
+                                    None,
+                                )
+                                == self.txn.prev_public_key_hash
                             ),
                             None,
                         )
@@ -2246,6 +2270,17 @@ class KELHashCollection:
                 await self.config.mongo.async_db.miner_transactions.delete_one(
                     {"id": transaction.transaction_signature}
                 )
+                continue
+            for half in iter_key_event_txns(transaction):
+                if half is transaction:
+                    continue
+                try:
+                    self.add(half)
+                except KELHashCollectionException:
+                    # The fused transaction's root scalars already occupy the
+                    # element-0 keys; only non-overlapping confirming halves are
+                    # needed for parent lookup.
+                    pass
         return self
 
     def add(self, transaction):

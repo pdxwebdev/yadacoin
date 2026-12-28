@@ -390,3 +390,43 @@ def test_sign_with_node_key_propagates_signing_failure():
             pqcrypto.sign_with_node_key(b"message", "zz")
     finally:
         pqcrypto.unregister_node_pq_key()
+
+
+def test_pq_precommitment_chain_helpers():
+    private_key, public_key = pqcrypto.pq_keypair_from_seed(bytes([21]) * 32)
+    chain = pqcrypto.pq_precommitment_keypairs(private_key, 2)
+    assert len(chain) == 2
+    addresses = pqcrypto.pq_precommitment_addresses(private_key, 2)
+    assert addresses == [entry[2] for entry in chain]
+    assert len(set(addresses)) == 2
+    assert all(addr.startswith("yada1") for addr in addresses)
+    # Random access derivation matches the sequential precommitment chain.
+    assert pqcrypto.pq_chain_keypair_at(private_key, 0)[1] == public_key
+    assert pqcrypto.pq_chain_keypair_at(private_key, 1)[1] == chain[0][1]
+    assert pqcrypto.pq_chain_keypair_at(private_key, 2)[1] == chain[1][1]
+    assert pqcrypto.pq_chain_precommitment_addresses(private_key, 1, 2) == [
+        pqcrypto.pq_precommitment_addresses(chain[0][0], 1)[0],
+        pqcrypto.pq_precommitment_addresses(chain[0][0], 2)[1],
+    ]
+    # Raw seed bytes are accepted for private-key inputs.
+    raw_seed = private_key.private_bytes_raw()
+    assert pqcrypto.pq_precommitment_addresses(raw_seed, 2) == addresses
+    with pytest.raises(ValueError):
+        pqcrypto.pq_precommitment_keypairs(private_key, -1)
+    with pytest.raises(ValueError):
+        pqcrypto.pq_chain_keypair_at(private_key, -1)
+    with pytest.raises(ValueError):
+        pqcrypto.pq_precommitment_addresses(object(), 1)
+    with pytest.raises(ValueError):
+        pqcrypto.pq_precommitment_addresses(b"short", 1)
+
+
+def test_pq_precommitment_accepts_private_bytes_object():
+    private_key, _public_key = pqcrypto.pq_keypair_from_seed(bytes([22]) * 32)
+    expected = pqcrypto.pq_precommitment_addresses(private_key, 2)
+
+    class _PrivateBytesOnly:
+        def private_bytes(self):
+            return private_key.private_bytes_raw()
+
+    assert pqcrypto.pq_precommitment_addresses(_PrivateBytesOnly(), 2) == expected

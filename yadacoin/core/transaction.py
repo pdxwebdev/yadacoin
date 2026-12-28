@@ -2164,7 +2164,7 @@ class Transaction(object):
             _needs_kel_identity = bool(
                 self.are_kel_fields_populated()
                 or getattr(self, "prev_public_key_hash", None)
-            )
+            ) and not self.is_plain_precommitted_v8()
             identity = (
                 await resolve_authorized_identity(
                     self, view=self._identity_view, use_mempool=_identity_use_mempool
@@ -2633,6 +2633,28 @@ class Transaction(object):
             return True
         return False
 
+    def is_plain_precommitted_v8(self):
+        """True for a v8 coinbase/plain spend carrying root precommitments.
+
+        V8 transactions always commit their next two PQ keys, but a coinbase or
+        ordinary spend does not advance/log a KEL event: it has no
+        ``prev_public_key_hash`` and no confirming half.  Those transactions
+        must not occupy a KEL slot or be rejected as duplicate inceptions.
+        """
+        if getattr(self, "version", None) != CHAIN.MULTI_ROTATION_TXN_VERSION:
+            return False
+        if not (getattr(self, "coinbase", False) or getattr(self, "inputs", None)):
+            return False
+        if not self.are_kel_fields_populated():
+            return False
+        if self.prev_public_key_hash or self.confirming_public_key_hash:
+            return False
+        return bool(
+            self.public_key_hash
+            and self.prerotated_key_hash
+            and self.twice_prerotated_key_hash
+        )
+
     def is_multi_rotation(self):
         """True for a version 8 transaction carrying a rotations array."""
         return self.version == CHAIN.MULTI_ROTATION_TXN_VERSION and bool(self.rotations)
@@ -2764,6 +2786,8 @@ class Transaction(object):
             txn = Transaction.from_dict(self.to_dict())
             txn.rotations = []
             txn.version = 7
+            txn.coinbase = bool(getattr(self, "coinbase", False))
+            txn.template_kel = bool(getattr(self, "template_kel", False))
             txn.public_key_hash = element.public_key_hash
             txn.prerotated_key_hash = element.prerotated_key_hash
             txn.twice_prerotated_key_hash = element.twice_prerotated_key_hash
@@ -2810,6 +2834,8 @@ class Transaction(object):
         the transaction id differs.
         """
         if not self.are_kel_fields_populated():
+            return
+        if self.is_plain_precommitted_v8():
             return
         # Recovery / rotation entries carry prev; only bare inceptions.
         if self.prev_public_key_hash:
@@ -3789,6 +3815,8 @@ class Transaction(object):
             return False
         if getattr(self, "coinbase", False) or getattr(self, "template_kel", False):
             return False
+        if self.is_plain_precommitted_v8():
+            return False
         return bool(self.public_key_hash)
 
     def kel_slot_matches(self, other):
@@ -4491,6 +4519,9 @@ class Transaction(object):
     ):
         from yadacoin.core.keyeventlog import KeyEventLogQueryFields
 
+        if self.is_plain_precommitted_v8():
+            return False
+
         # this function is the primary method for catching transactions which attempt
         # sign a transaction with a stolen key. We must check if the transaction's
         # public key is logged in the
@@ -4575,6 +4606,9 @@ class Transaction(object):
             KELMissingParentUTXOException,
             KELSelfSendException,
         )
+
+        if self.is_plain_precommitted_v8():
+            return
 
         # If KEL fields indicate this is a key event, it must not send back to its own address
         if self.are_kel_fields_populated():

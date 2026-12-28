@@ -188,7 +188,11 @@ the network needs all of the following:
    including the mining header/pool job contract: the rx/yada XMRig block
    header must stay within `kMaxBlobSize` (408 bytes), keep the nonce at byte
    offset 147, and preserve the 282-byte v5 header layout (see
-   `docs/quadruple_implementation_plan.md` §2.12).
+   `docs/quadruple_implementation_plan.md` §2.12). Pool payout/settlement must
+   be part of the same update: coinbase reward detection, payout transaction
+   construction, fee bump/re-sign, spent-coinbase detection, and share
+   accounting are coupled to the coinbase/transaction format and fail silently
+   for miners if omitted.
 7. Network-wide readiness metrics and an abort plan.
 
 Until those exist, keep the height placeholder disabled. The block and

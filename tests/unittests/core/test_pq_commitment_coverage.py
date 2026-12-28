@@ -657,8 +657,9 @@ class TestBlockCoinbaseNonKel(AsyncTestCase):
         txn.outputs = []
         return await block.pay_masternodes([txn], triplet, 50.0)
 
-    async def test_post_fork_coinbase_has_no_rotations_or_kel_fields(self):
+    async def test_post_fork_coinbase_carries_flat_precommitments(self):
         from yadacoin.core import pqcrypto
+        from yadacoin.core.pqaddress import encode_pq_address
 
         pq_priv, pq_pub = pqcrypto.pq_keypair_from_seed(bytes([31]) * 32)
         triplet = MagicMock()
@@ -675,14 +676,27 @@ class TestBlockCoinbaseNonKel(AsyncTestCase):
             627000, triplet, node_pq_keypair=(pq_priv, pq_pub)
         )
         assert txn.version == CHAIN.MULTI_ROTATION_TXN_VERSION
-        assert txn.rotations == []
-        assert txn.public_key_hash == ""
-        assert txn.prerotated_key_hash == ""
-        assert txn.twice_prerotated_key_hash == ""
+        assert len(txn.rotations) == 2
+        assert txn.public_key_hash == encode_pq_address(pq_pub)
+        assert txn.prerotated_key_hash.startswith("yada1")
+        assert txn.twice_prerotated_key_hash.startswith("yada1")
+        assert txn.prerotated_key_hash != txn.public_key_hash
+        assert txn.twice_prerotated_key_hash not in (
+            txn.public_key_hash,
+            txn.prerotated_key_hash,
+        )
         assert txn.prev_public_key_hash == ""
-        assert getattr(txn, "inception_public_key_hash", None) in (None, "")
-        assert not getattr(txn, "template_kel", False)
-        assert "rotations" not in txn.to_dict()
+        assert txn.inception_public_key_hash == encode_pq_address(pq_pub)
+        assert txn.confirming_public_key_hash
+        assert txn.confirming_prerotated_key_hash
+        assert txn.confirming_twice_prerotated_key_hash
+        assert getattr(txn, "template_kel", False)
+        serialized = txn.to_dict()
+        assert "rotations" not in serialized
+        assert serialized["public_key_hash"] == txn.public_key_hash
+        assert serialized["prerotated_key_hash"] == txn.prerotated_key_hash
+        assert serialized["twice_prerotated_key_hash"] == txn.twice_prerotated_key_hash
+        assert serialized["confirming_public_key_hash"] == txn.confirming_public_key_hash
 
     async def test_pre_fork_coinbase_sets_kel_scalar_fields(self):
         from coincurve import PrivateKey

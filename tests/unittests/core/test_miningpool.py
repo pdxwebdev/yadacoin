@@ -1248,3 +1248,46 @@ class TestPendingWonAndInvalidate(AsyncTestCase):
         with patch.object(StratumServer, "config", cfg):
             await StratumServer.send_job(stream)
         stream.write.assert_not_called()
+
+
+class TestV8BlockSigningPair(AsyncTestCase):
+    async def test_signing_pair_uses_coinbase_chain_counter(self):
+        from yadacoin.core import pqcrypto
+
+        root_priv, root_pub = pqcrypto.pq_keypair_from_seed(bytes([24]) * 32)
+        cfg = _mk_config()
+        cfg.kel_manager = MagicMock()
+        cfg.kel_manager.node_pq_keypair = MagicMock(return_value=(root_priv, root_pub))
+        pool = _mk_pool(cfg)
+        chain_priv, chain_pub = pqcrypto.pq_chain_keypair_at(root_priv, 2)
+
+        block = MagicMock()
+        block.public_key = chain_pub.hex()
+        coinbase = MagicMock()
+        coinbase.counter = 2
+        block.get_coinbase = MagicMock(return_value=coinbase)
+        pair = pool._v8_block_signing_pair(block)
+        self.assertEqual(pair[1], chain_pub)
+
+        # Missing/zero counter falls back to root pair.
+        coinbase.counter = None
+        self.assertEqual(pool._v8_block_signing_pair(block)[1], root_pub)
+        coinbase.counter = 0
+        self.assertEqual(pool._v8_block_signing_pair(block)[1], root_pub)
+
+        # Public key mismatch falls back to root pair.
+        block.get_coinbase = MagicMock(side_effect=RuntimeError("no coinbase"))
+        self.assertEqual(pool._v8_block_signing_pair(block)[1], root_pub)
+
+        block.get_coinbase = MagicMock(return_value=coinbase)
+        coinbase.counter = 2
+        block.public_key = "00" * 1952
+        self.assertEqual(pool._v8_block_signing_pair(block)[1], root_pub)
+
+        # Derivation failure falls back to root pair.
+        block.public_key = chain_pub.hex()
+        with patch("yadacoin.core.pqcrypto.pq_chain_keypair_at", side_effect=RuntimeError("x")):
+            self.assertEqual(pool._v8_block_signing_pair(block)[1], root_pub)
+
+        cfg.kel_manager.node_pq_keypair = MagicMock(return_value=None)
+        self.assertIsNone(pool._v8_block_signing_pair(block))

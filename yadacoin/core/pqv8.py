@@ -40,10 +40,11 @@ async def build_pq_v8_transaction(
 ):
     """Build and sign a v8 transaction with one ML-DSA transaction signature.
 
-    A plain v8 transfer carries no KEL data and no rotations.  Passing any KEL
-    hash/rotation fields produces a rotation-only KEL transaction: a single
-    rotation element for a standalone one-step event (for example a wallet
-    inception), or the supplied multi-element rotation array.
+    Every v8 transaction carries non-empty flat precommitment fields.  Passing
+    explicit KEL hash/rotation fields keeps that rotation step; a plain spend
+    gets a single-step root element whose ``public_key_hash`` is the signer's
+    PQ address and whose ``prerotated_key_hash`` / ``twice_prerotated_key_hash``
+    are the next two keys derived from the signer's ML-DSA seed.
     """
     input_items = []
     for item in inputs:
@@ -85,11 +86,35 @@ async def build_pq_v8_transaction(
             from yadacoin.core.pqaddress import encode_pq_address
 
             resolved_pkh = encode_pq_address(bytes.fromhex(_public_hex(public_key)))
+        if not prerotated_key_hash or not twice_prerotated_key_hash:
+            derived_pre, derived_twice = pqcrypto.pq_precommitment_addresses(
+                private_key, 2
+            )
+            prerotated_key_hash = prerotated_key_hash or derived_pre
+            twice_prerotated_key_hash = (
+                twice_prerotated_key_hash or derived_twice
+            )
         rotation_items = [
             KELRotationElement(
                 public_key_hash=resolved_pkh,
                 prerotated_key_hash=prerotated_key_hash,
                 twice_prerotated_key_hash=twice_prerotated_key_hash,
+                prev_public_key_hash=prev_public_key_hash,
+                public_key=_public_hex(public_key),
+            )
+        ]
+    else:
+        from yadacoin.core.dualrotation import KELRotationElement
+        from yadacoin.core.pqaddress import encode_pq_address
+
+        pre_addr, twice_addr = pqcrypto.pq_precommitment_addresses(private_key, 2)
+        rotation_items = [
+            KELRotationElement(
+                public_key_hash=encode_pq_address(
+                    bytes.fromhex(_public_hex(public_key))
+                ),
+                prerotated_key_hash=pre_addr,
+                twice_prerotated_key_hash=twice_addr,
                 prev_public_key_hash=prev_public_key_hash,
                 public_key=_public_hex(public_key),
             )
@@ -138,6 +163,9 @@ async def build_pq_v8_coinbase(
     fee=0,
 ):
     """Build and sign the single v8 coinbase transaction."""
+    from yadacoin.core.dualrotation import KELRotationElement
+    from yadacoin.core.pqaddress import encode_pq_address
+
     output_items = [
         Output(
             to=item["to"] if isinstance(item, dict) else item.to,
@@ -145,6 +173,15 @@ async def build_pq_v8_coinbase(
         )
         for item in outputs
     ]
+    pub_bytes = bytes.fromhex(_public_hex(public_key))
+    pre_addr, twice_addr = pqcrypto.pq_precommitment_addresses(private_key, 2)
+    rotation_item = KELRotationElement(
+        public_key_hash=encode_pq_address(pub_bytes),
+        prerotated_key_hash=pre_addr,
+        twice_prerotated_key_hash=twice_addr,
+        prev_public_key_hash="",
+        public_key=_public_hex(public_key),
+    )
     txn = Transaction(
         txn_time=txn_time,
         public_key=_public_hex(public_key),
@@ -153,6 +190,7 @@ async def build_pq_v8_coinbase(
         inputs=[],
         outputs=output_items,
         coinbase=True,
+        rotations=[rotation_item],
     )
     hash_value = await txn.generate_hash()
     txn.sign_pq_transaction(hash_value, private_key, public_key)

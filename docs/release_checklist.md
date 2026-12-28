@@ -8,6 +8,13 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] All production activation heights are at or below `628000` (`SECRET_ANNOUNCEMENT_FORK`, `KEL_BRANCH_DEVICE_FORK`, `KEL_ROTATION_PAIR_REMOVAL_FORK`).
 - [x] PQ-only v8: single ML-DSA transaction signatures (no per-input signatures), PQ KEL
   keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
+- [x] Pool payout v8: every v8 coinbase/payout carries non-empty flat
+  precommitments and fused two-rotation chain steps spending coinbase outputs
+  to the pool's precommitted `yada1` keys; settlement runs in both legacy and
+  `tree_rules` template paths, preserves `pool_settlement_meta` through
+  `Block.copy()` for `share_payout` recording, and is covered by unit tests
+  plus `Block.generate`/`Blockchain.test_block` round trips at 627xxx and
+  628xxx.
 - [x] v8 block headers commit to the ML-DSA block public key with a 33-byte
   domain-separated SHA-256 value, preserving the 282-byte rx/yada mining header
   and nonce offset 147 at and after `627000`.
@@ -49,6 +56,29 @@ Status as of the `feat/quadruple-implementation` branch.
 - [ ] Independent security audit.
 - [ ] Public testnet activation rehearsal.
 
+## Protocol-change inventory
+
+Check every item on any major change (new transaction/coinbase format, fork,
+header change, address type, or signature scheme). Update this inventory and
+the matching checklists in `docs/quadruple_implementation_plan.md` §2.12 and
+`docs/kel_dual_rotation_v8.md` P3.3 when the surface changes.
+
+- [ ] Block header, hash preimage, block signature, and XMRig/stratum job
+  compatibility (header length, nonce offset 147, blob `< 408` bytes).
+- [ ] Coinbase construction, reward/address detection, fee bump and re-sign.
+- [ ] Pool payout/settlement end to end: won-block recognition, unpaid-win
+  discovery, spent-coinbase detection, payout transaction builder, template
+  attach in every block-generation path, and settlement metadata propagation to
+  `share_payout` / share cleanup.
+- [ ] Pool job/share protocol and accounting surfaces: `tcpsocket/pool.py`,
+  `miningpool.py`, `plugins/yadacoinpool_plugin`, explorer pool views, and any
+  code reading `prerotated_key_hash` or `inception_public_key_hash`.
+- [ ] Wallets, operator sends, announcements, tokens, and credentials that
+  construct or parse transactions.
+- [ ] Assert a real pool win at `h-1/h/h+1` carries payout txn ids and settled
+  indexes; a verified template with no payout must fail the gate, not pass
+  silently.
+
 ## Independent audit scope
 
 - ML-DSA-65 key derivation, address domain separation, and seed handling.
@@ -56,6 +86,9 @@ Status as of the `feat/quadruple-implementation` branch.
 - KEL v8 fused rotation expansion, hash links, element signatures, and one-way
   secp-to-PQ transition.
 - v8 coinbase construction, block signing, and coinbase matching.
+- Pool payout v8: coinbase reward detection, fused miner-chain payout ownership
+  and precommitments, value conservation, fee bump/re-sign, spent detection,
+  catch-up batches, and `share_payout` record integrity.
 - Token permit domain, nonce monotonicity, expiry, caps, and reorg state.
 - Verifier claim/revocation carriers and trust-anchor pinning.
 - DoS review: batch/size limits, ML-DSA verification cost, mempool admission.
@@ -89,6 +122,9 @@ Full-cluster variant requires `YADA_REGNET_FULL=1`. Soak passes when:
 - Exercise a KEL upgrade, a token permit, and a reorg across `h`.
 - Verify the pool job to an XMRig `rx/yada` miner has a 282-byte header, nonce
   offset 147 and blob under 408 bytes, and that a submitted share validates.
+- Verify a pool win at `h-1`, `h` and `h+1` attaches a payout transaction
+  paying miner shares and pool change, records `share_payout` rows with the
+  payout txn ids, and settles any previously unpaid wins.
 - Verify all nodes converge and restart cleanly.
 
 ## Deferred
