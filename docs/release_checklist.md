@@ -8,6 +8,10 @@ Status as of the `feat/quadruple-implementation` branch.
 - [x] All production activation heights are at or below `628000` (`SECRET_ANNOUNCEMENT_FORK`, `KEL_BRANCH_DEVICE_FORK`, `KEL_ROTATION_PAIR_REMOVAL_FORK`).
 - [x] PQ-only v8: single ML-DSA transaction signatures (no per-input signatures), PQ KEL
   keys/rotations, `yada1` precommitments, PQ block signatures, v8 coinbase.
+- [x] V8 precommitment fork at **627330**
+  (`CHAIN.KEL_V8_PRECOMMITMENT_REQUIRED_FORK`): transaction and block
+  verification reject v8 transactions with blank `public_key_hash`,
+  `prerotated_key_hash`, or `twice_prerotated_key_hash` from that height.
 - [x] Pool payout v8: every v8 coinbase/payout carries non-empty flat
   precommitments and fused two-rotation chain steps spending coinbase outputs
   to the pool's precommitted `yada1` keys; settlement runs in both legacy and

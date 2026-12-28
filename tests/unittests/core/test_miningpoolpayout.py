@@ -2474,3 +2474,57 @@ class TestKelSelectionCoverage(AsyncTestCase):
             Block, "_find_kel_parent", new=AsyncMock(side_effect=RuntimeError("x"))
         ):
             await Block.ensure_kel_tags([txn])
+
+
+class TestV8PrecommitmentFork(AsyncTestCase):
+    async def test_fork_boundary_and_verify_rule(self):
+        import types
+        from yadacoin.core.chain import CHAIN
+        from yadacoin.core.transaction import (
+            InvalidTransactionException,
+            Transaction,
+        )
+
+        self.assertFalse(CHAIN.v8_precommitments_required(627329))
+        self.assertTrue(CHAIN.v8_precommitments_required(627330))
+        self.assertFalse(CHAIN.v8_precommitments_required(None))
+        self.assertFalse(CHAIN.v8_precommitments_required("bad"))
+
+        txn = Transaction(version=8, inputs=[], outputs=[])
+        txn.public_key_hash = ""
+        txn.prerotated_key_hash = ""
+        txn.twice_prerotated_key_hash = ""
+        with self.assertRaises(InvalidTransactionException):
+            await txn.verify(block=types.SimpleNamespace(index=627330))
+        # Pre-fork height does not trigger the precommitment rule.
+        try:
+            await txn.verify(block=types.SimpleNamespace(index=627329))
+        except Exception as exc:
+            self.assertNotIn(
+                "non-empty precommitment fields", str(exc)
+            )
+
+    async def test_block_verify_rejects_blank_v8_precommitments(self):
+        import types
+        from unittest.mock import patch
+        from yadacoin.core.block import Block
+        from yadacoin.core.chain import CHAIN
+        from yadacoin.core.transaction import Output, Transaction
+
+        blank = Transaction(version=8, inputs=[], outputs=[Output("yada1x", 1.0)])
+        blank.transaction_signature = "blank-sig"
+        blank.public_key_hash = ""
+        blank.prerotated_key_hash = ""
+        blank.twice_prerotated_key_hash = ""
+        block = Block()
+        block.index = 627330
+        block.version = CHAIN.get_version_for_height(627330)
+        block.transactions = [blank]
+        block.public_key = "00" * 1952
+        block.nonce = "0"
+        block.hash = "00" * 32
+        block.merkle_root = "00" * 32
+        block.config = types.SimpleNamespace()
+        with patch.object(Block, "get_coinbase", return_value=None):
+            with self.assertRaisesRegex(Exception, "non-empty precommitment fields"):
+                await block._verify()

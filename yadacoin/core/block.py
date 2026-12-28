@@ -2059,6 +2059,20 @@ class Block(object):
                 f"Block contains {len(self.transactions)} transactions, maximum is 1000"
             )
 
+        if CHAIN.v8_precommitments_required(self.index):
+            for txn in self.transactions:
+                if (
+                    getattr(txn, "version", None)
+                    == CHAIN.MULTI_ROTATION_TXN_VERSION
+                    and not (
+                        getattr(txn, "public_key_hash", None)
+                        and getattr(txn, "prerotated_key_hash", None)
+                        and getattr(txn, "twice_prerotated_key_hash", None)
+                    )
+                ):
+                    raise Exception(
+                        "Version 8 transaction requires non-empty precommitment fields"
+                    )
         if self.index >= CHAIN.KEL_TREE_SPENDING_FORK:
             for txn in self.transactions:
                 txn.coinbase = Block.is_coinbase(self, txn)

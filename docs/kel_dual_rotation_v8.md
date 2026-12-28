@@ -97,7 +97,9 @@ Invariant rules (implemented in `yadacoin/core/dualrotation.py`, enforced in
 1. `version == CHAIN.MULTI_ROTATION_TXN_VERSION` (8) transactions always carry
    non-empty flat precommitments derived from the signer PQ chain; coinbase and
    value-bearing pool payouts are fused two-rotation events, and single-step
-   events leave only the optional `confirming_*` half blank.
+   events leave only the optional `confirming_*` half blank. Blank v8
+   precommitment fields are rejected consensus-wide from
+   `CHAIN.KEL_V8_PRECOMMITMENT_REQUIRED_FORK` (627330).
 2. `1 ≤ len(rotations) ≤ CHAIN.MAX_ROTATIONS_PER_TXN` (currently 2). Two
    elements represent a fused unconfirmed+confirming advance; one element is a
    standalone one-step event.

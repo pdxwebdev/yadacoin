@@ -183,6 +183,11 @@ class CHAIN(object):
     # Phase B: version 8 becomes the only accepted rotation format and
     # standalone unconfirmed/confirming pairs are rejected.  Active at 628000.
     KEL_ROTATION_PAIR_REMOVAL_FORK = 628000
+    # Consensus-wide: every version 8 transaction must carry non-empty
+    # precommitment fields (public_key_hash, prerotated_key_hash,
+    # twice_prerotated_key_hash). Blank pre-rotation v8 fields are rejected
+    # from this height onward.
+    KEL_V8_PRECOMMITMENT_REQUIRED_FORK = 627330
     # Transaction version that carries the ``rotations`` array.
     MULTI_ROTATION_TXN_VERSION = 8
     # Upper bound on rotations per version 8 transaction, so verification cost
@@ -193,6 +198,13 @@ class CHAIN(object):
     def multi_rotation_fork_active(cls, height) -> bool:
         try:
             return int(height) >= cls.KEL_MULTI_ROTATION_FORK
+        except (TypeError, ValueError):
+            return False
+
+    @classmethod
+    def v8_precommitments_required(cls, height) -> bool:
+        try:
+            return int(height) >= cls.KEL_V8_PRECOMMITMENT_REQUIRED_FORK
         except (TypeError, ValueError):
             return False
 

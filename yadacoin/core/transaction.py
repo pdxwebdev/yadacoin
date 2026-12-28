@@ -1692,6 +1692,18 @@ class Transaction(object):
                 or 0
             ) + (1 if mempool else 0)
         tree_rules = _pq_gate_height >= CHAIN.KEL_TREE_SPENDING_FORK
+        if (
+            self.version == CHAIN.MULTI_ROTATION_TXN_VERSION
+            and CHAIN.v8_precommitments_required(_pq_gate_height)
+            and not (
+                self.public_key_hash
+                and self.prerotated_key_hash
+                and self.twice_prerotated_key_hash
+            )
+        ):
+            raise InvalidTransactionException(
+                "Version 8 transaction requires non-empty precommitment fields"
+            )
         if tree_rules:
             output_units = sum(amount_units(o.value) for o in self.outputs)
             fee_units = amount_units(self.fee) + amount_units(self.masternode_fee)
