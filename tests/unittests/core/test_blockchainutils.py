@@ -1238,6 +1238,24 @@ class TestBlockchainUtilsCoverage(AsyncTestCase):
         result = await bu.get_reverse_public_key(real_addr)
         self.assertIsNone(result)
 
+    async def test_get_reverse_public_key_skips_invalid_pubkey(self):
+        bu, config = _make_bu()
+        from bitcoin.wallet import P2PKHBitcoinAddress
+
+        real_pk_hex = (
+            "02a9225bc5deb4d66262c34cfe3e40c7ba3ff12768540e9b69729978b850a3cabb"
+        )
+        real_addr = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(real_pk_hex)))
+        config.mongo.async_db.reversed_public_keys.find_one = mock.AsyncMock(
+            return_value=None
+        )
+        bu.get_public_key_address_pairs = mock.AsyncMock(
+            return_value=[{"unique_public_keys": ["not-a-pubkey", real_pk_hex]}]
+        )
+        config.mongo.async_db.reversed_public_keys.update_one = mock.AsyncMock()
+        result = await bu.get_reverse_public_key(real_addr)
+        self.assertEqual(result, real_pk_hex)
+
     async def test_get_wallet_unspent_transactions_for_dusting(self):
         bu, _ = _make_bu()
         sentinel = object()

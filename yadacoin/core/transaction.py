@@ -1693,7 +1693,7 @@ class Transaction(object):
             ) + (1 if mempool else 0)
         tree_rules = _pq_gate_height >= CHAIN.KEL_TREE_SPENDING_FORK
         if (
-            self.version == CHAIN.MULTI_ROTATION_TXN_VERSION
+            getattr(self, "version", None) == CHAIN.MULTI_ROTATION_TXN_VERSION
             and CHAIN.v8_precommitments_required(_pq_gate_height)
             and not (
                 self.public_key_hash
