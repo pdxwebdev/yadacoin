@@ -4944,31 +4944,25 @@ class KeyEventLog:
             "transactions": 1,
         }
         for field in fields:
-            queries = (
-                {
-                    f"transactions.rotations.0.{field}": address,
-                    "transactions.inception_public_key_hash": {"$gt": ""},
-                },
-                {
-                    f"transactions.{field}": address,
-                    "transactions.inception_public_key_hash": {"$gt": ""},
-                },
+            query = {
+                "$and": [
+                    {"$or": mongo_field_clauses("transactions", field, address)},
+                    {"transactions.inception_public_key_hash": {"$gt": ""}},
+                ]
+            }
+            doc = await config.mongo.async_db.blocks.find_one(query, projection)
+            inception = KeyEventLog._inception_on_matching_txn(
+                (doc or {}).get("transactions") or [], field, address
             )
-            for query in queries:
-                doc = await config.mongo.async_db.blocks.find_one(query, projection)
-                inception = KeyEventLog._inception_on_matching_txn(
-                    (doc or {}).get("transactions") or [], field, address
-                )
-                if inception:
-                    return inception
+            if inception:
+                return inception
         for field in fields:
             doc = await config.mongo.async_db.miner_transactions.find_one(
                 {
-                    "$or": [
-                        {f"rotations.0.{field}": address},
-                        {field: address},
-                    ],
-                    "inception_public_key_hash": {"$gt": ""},
+                    "$and": [
+                        {"$or": mongo_field_clauses("", field, address)},
+                        {"inception_public_key_hash": {"$gt": ""}},
+                    ]
                 }
             )
             if isinstance(doc, dict):

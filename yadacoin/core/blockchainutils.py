@@ -1400,8 +1400,13 @@ class BlockChainUtils(object):
         if not public_key_address_pairs:
             return
 
+        from yadacoin.core.keyeventlog import public_key_address
+
         for public_key in public_key_address_pairs[0]["unique_public_keys"]:
-            xaddress = str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key)))
+            try:
+                xaddress = public_key_address(public_key)
+            except Exception:
+                continue
             if xaddress == address:
                 await self.mongo.async_db.reversed_public_keys.update_one(
                     {"address": address, "public_key": public_key},
@@ -1638,11 +1643,9 @@ class BlockChainUtils(object):
             if mempool_txn["id"] in pending_used_inputs:
                 continue
 
-            xaddress = str(
-                P2PKHBitcoinAddress.from_pubkey(
-                    bytes.fromhex(mempool_txn["public_key"])
-                )
-            )
+            from yadacoin.core.keyeventlog import public_key_address
+
+            xaddress = public_key_address(mempool_txn["public_key"])
             if address == xaddress and mempool_txn.get("inputs"):
                 for x in mempool_txn.get("inputs"):
                     pending_used_inputs[x["id"]] = mempool_txn
@@ -1713,8 +1716,10 @@ class BlockChainUtils(object):
             sum += txn["transactions"]["masternode_fee"]
 
         if sum == 0:
+            from yadacoin.core.keyeventlog import public_key_address
+
             async for txn in self.get_wallet_masternode_fees_delegated_transactions(
-                str(P2PKHBitcoinAddress.from_pubkey(bytes.fromhex(public_key))),
+                public_key_address(public_key),
                 from_block,
             ):
                 sum += txn["transactions"]["masternode_fee"]
