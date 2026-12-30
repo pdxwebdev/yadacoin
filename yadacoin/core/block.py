@@ -505,18 +505,28 @@ class Block(object):
                 )
                 miner_address = encode_pq_address(chain_pub)
                 if prev_pkh and expected and miner_address != expected:
-                    # Stored counters can lag the key index (legacy chained
-                    # pool payouts recorded the first-rotation counter). The
-                    # committed hash link is authoritative: the base key must
-                    # match prev_pkh and the next derived key must match
-                    # expected.
-                    if miner_address == prev_pkh:
-                        lag_priv, lag_pub = _pqcrypto.pq_chain_keypair_at(
-                            pq_priv, chain_index + 1
+                    # Stored counters are metadata and can lag the key index
+                    # (fused v8 entries / legacy retags). Resolve the next key
+                    # index from the committed hash link instead.
+                    resolved = None
+                    for candidate in range(
+                        max(1, chain_index + 1), chain_index + 17
+                    ):
+                        cand_priv, cand_pub = _pqcrypto.pq_chain_keypair_at(
+                            pq_priv, candidate
                         )
-                        if encode_pq_address(lag_pub) == expected:
-                            chain_index += 1
-                            chain_priv, chain_pub = lag_priv, lag_pub
+                        cand_address = encode_pq_address(cand_pub)
+                        if cand_address == expected:
+                            resolved = (candidate, cand_priv, cand_pub)
+                            break
+                    if resolved is not None:
+                        candidate, cand_priv, cand_pub = resolved
+                        _prev_priv, prev_pub = _pqcrypto.pq_chain_keypair_at(
+                            pq_priv, candidate - 1
+                        )
+                        if encode_pq_address(prev_pub) == prev_pkh:
+                            chain_index = candidate
+                            chain_priv, chain_pub = cand_priv, cand_pub
                             miner_address = expected
                 if prev_pkh and expected and miner_address != expected:
                     raise KelMiningRatchetNotReady(
@@ -904,13 +914,19 @@ class Block(object):
             else:
                 entry.inception_public_key_hash = inception_pkh
 
+            rotations = getattr(entry, "rotations", None)
+            span = (
+                len(rotations)
+                if isinstance(rotations, (list, tuple)) and rotations
+                else 1
+            )
             existing_c = getattr(entry, "counter", None)
             if existing_c is not None:
-                next_counter = existing_c + 1
+                next_counter = existing_c + span
             else:
                 if next_counter is not None:
                     entry.counter = next_counter
-                    next_counter = next_counter + 1
+                    next_counter = next_counter + span
 
     @staticmethod
     def clear_untrusted_kel_tags(txns):

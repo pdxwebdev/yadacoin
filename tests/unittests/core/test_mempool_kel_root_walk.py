@@ -1664,6 +1664,30 @@ class TestTagKelChainEntries(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conf.inception_public_key_hash, "K0")
         self.assertEqual(conf.counter, 1)
 
+    def test_advances_counter_by_multi_rotation_span(self):
+        from yadacoin.core.block import Block
+
+        class T:
+            def __init__(
+                self, pkh, prev="", pre="", inc=None, counter=None, rotations=None
+            ):
+                self.public_key_hash = pkh
+                self.prev_public_key_hash = prev
+                self.prerotated_key_hash = pre
+                if inc is not None:
+                    self.inception_public_key_hash = inc
+                if counter is not None:
+                    self.counter = counter
+                if rotations is not None:
+                    self.rotations = rotations
+
+        root = T("K0", pre="K2", inc="K0", counter=0, rotations=[object(), object()])
+        child = T("K2", prev="K1", pre="K4", rotations=[object(), object()])
+        Block.tag_kel_chain_entries([root, child], onchain_parent=None)
+        self.assertEqual(root.counter, 0)
+        self.assertEqual(child.inception_public_key_hash, "K0")
+        self.assertEqual(child.counter, 2)
+
 
 class TestEnsureKelTags(unittest.IsolatedAsyncioTestCase):
     async def test_ensure_tags_inception_pair(self):
