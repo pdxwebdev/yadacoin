@@ -503,15 +503,29 @@ class Block(object):
                 chain_priv, chain_pub = _pqcrypto.pq_chain_keypair_at(
                     pq_priv, chain_index
                 )
-                confirming_priv, confirming_pub = _pqcrypto.pq_chain_keypair_at(
-                    pq_priv, chain_index + 1
-                )
                 miner_address = encode_pq_address(chain_pub)
+                if prev_pkh and expected and miner_address != expected:
+                    # Stored counters can lag the key index (legacy chained
+                    # pool payouts recorded the first-rotation counter). The
+                    # committed hash link is authoritative: the base key must
+                    # match prev_pkh and the next derived key must match
+                    # expected.
+                    if miner_address == prev_pkh:
+                        lag_priv, lag_pub = _pqcrypto.pq_chain_keypair_at(
+                            pq_priv, chain_index + 1
+                        )
+                        if encode_pq_address(lag_pub) == expected:
+                            chain_index += 1
+                            chain_priv, chain_pub = lag_priv, lag_pub
+                            miner_address = expected
                 if prev_pkh and expected and miner_address != expected:
                     raise KelMiningRatchetNotReady(
                         "v8 miner PQ chain link mismatch: "
                         f"expected {expected}, derived {miner_address}"
                     )
+                confirming_priv, confirming_pub = _pqcrypto.pq_chain_keypair_at(
+                    pq_priv, chain_index + 1
+                )
                 precommit_1, precommit_2, precommit_3 = (
                     _pqcrypto.pq_chain_precommitment_addresses(
                         pq_priv, chain_index, 3

@@ -2386,6 +2386,49 @@ class TestV8PrecommitmentCoverage(AsyncTestCase):
             with self.assertRaises(Exception):
                 await block.pay_masternodes([], None, 100)
 
+    async def test_pay_masternodes_resolves_lagging_payout_counter(self):
+        import types
+        from unittest.mock import AsyncMock, patch
+
+        from yadacoin.core import pqcrypto
+        from yadacoin.core.block import Block
+        from yadacoin.core.pqaddress import encode_pq_address
+
+        cfg, priv, pub, addr = _mk_v8_config()
+        cfg.LatestBlock = types.SimpleNamespace(index=627000)
+        import yadacoin.core.block as block_module
+
+        def at(index):
+            _priv, key_pub = pqcrypto.pq_chain_keypair_at(priv, index)
+            return encode_pq_address(key_pub)
+
+        # Legacy chained payout tip: the stored counter lags the key index.
+        tip = {
+            "counter": 13,
+            "public_key_hash": at(14),
+            "prerotated_key_hash": at(15),
+            "twice_prerotated_key_hash": at(16),
+            "confirming_public_key_hash": at(15),
+            "confirming_prerotated_key_hash": at(16),
+        }
+        block = Block()
+        block.config = cfg
+        block.index = 627000
+        block.time = 1700000000
+        with patch.object(
+            Block,
+            "_miner_pq_chain_tip",
+            new=AsyncMock(return_value=tip),
+        ), patch.object(block_module.NodesTester, "successful_nodes", []):
+            coinbase = await block.pay_masternodes([], None, 100)
+        self.assertEqual(int(coinbase.counter), 16)
+        self.assertEqual(coinbase.public_key_hash, at(16))
+        self.assertEqual(coinbase.prev_public_key_hash, at(15))
+        self.assertEqual(coinbase.prerotated_key_hash, at(17))
+        self.assertEqual(coinbase.twice_prerotated_key_hash, at(18))
+        self.assertEqual(coinbase.confirming_public_key_hash, at(17))
+        self.assertEqual(coinbase.confirming_prerotated_key_hash, at(18))
+
     async def test_plain_precommitted_helper_false_without_kel_fields(self):
         from yadacoin.core.transaction import Transaction
 
